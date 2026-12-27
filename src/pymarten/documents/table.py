@@ -6,7 +6,8 @@ from typing import Any
 
 from psycopg import AsyncConnection, sql
 
-from pymarten.documents.expressions import DOCUMENT, column_type, field_sql, value_sql
+from pymarten.documents.expressions import DOCUMENT, column_type, value_sql
+from pymarten.documents.index_sql import index_statements
 from pymarten.documents.mapping import (
     ROOT_TYPE,
     CascadeAction,
@@ -113,29 +114,11 @@ def document_table(registry: DocumentRegistry, mapping: DocumentMapping[Any], se
     key_name = shorten(f"pkey_{mapping.table}_{'_'.join(key)}")
     primary_key = f"constraint {key_name} primary key ({', '.join(key)})"
 
-    indexes = [
-        f"create index {shorten(f'{mapping.table}_idx_{column}')} on {table} ({column})"
-        for column, path in mapping.duplicated_columns.items()
-        if path not in mapping.not_indexed
-    ]
-    if any(key.field == mapping.id_field and not isinstance(key.references, str) for key in mapping.foreign_keys):
-        indexes.append(f"create index {mapping.table}_idx_id on {table} (id)")
-    for index in mapping.indexes:
-        kind = "uidx" if index.unique else "idx"
-        name = index.name or f"{mapping.table}_{kind}_{''.join(field.replace('.', '_') for field in index.fields)}"
-        expressions = ", ".join(field_sql(mapping, field, serializer, TEMPORARY) for field in index.fields)
-        indexes.append(f"create {'unique ' if index.unique else ''}index {name} on {table} ({expressions})")
-    if mapping.gin_index:
-        indexes.append(f"create index {mapping.table}_idx_data on {table} using gin (data jsonb_path_ops)")
-    if mapping.hierarchy:
-        indexes.append(f"create index {mapping.table}_idx_mt_doc_type on {table} (mt_doc_type)")
-    if mapping.soft_deleted:
-        indexes.append(f"create index {mapping.table}_idx_mt_deleted on {table} (mt_deleted)")
     references = tuple(_reference(registry, mapping, key, serializer) for key in mapping.foreign_keys)
     if len({reference.name for reference in references}) < len(references):
         raise ConfigurationError(f"two foreign keys of {mapping.model.__name__} have the same name; give one another")
     return SchemaPart(
-        (f"create table {table} ({body}, {primary_key})", *indexes),
+        (f"create table {table} ({body}, {primary_key})", *index_statements(mapping, serializer)),
         table=mapping.table,
         refills={
             column: value_sql(mapping, path, serializer, TEMPORARY)

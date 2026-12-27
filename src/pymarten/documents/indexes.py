@@ -1,0 +1,181 @@
+"""The indexes that a document type can have."""
+
+import re
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass, field
+from enum import Enum
+
+from pymarten.errors import ConfigurationError
+from pymarten.metadata import Metadata
+
+# PostgreSQL gets these as part of the SQL, where only plain names can do no harm.
+_CONFIGURATION = re.compile(r"[a-zA-Z_][a-zA-Z0-9_]{0,62}(\.[a-zA-Z_][a-zA-Z0-9_]{0,62})?")
+_NAME = re.compile(r"[a-z_][a-z0-9_]*")
+
+
+class IndexMethod(Enum):
+    """How PostgreSQL organises an index."""
+
+    BTREE = "btree"
+    HASH = "hash"
+    GIST = "gist"
+    GIN = "gin"
+    BRIN = "brin"
+
+
+class IndexCasing(Enum):
+    """How the text in an index is changed."""
+
+    LOWER = "lower"
+    """For conditions such as `istartswith`, which compare the text in lower case."""
+    UPPER = "upper"
+
+
+@dataclass(frozen=True, slots=True, init=False)
+class Index:
+    """An index on one or more fields::
+
+        Index("address.city")
+        Index("name", unique=True, casing=IndexCasing.LOWER)
+        Index(Metadata.LAST_MODIFIED)
+
+    - `per_tenant` lets documents of different tenants have the same `unique` values.
+    - `where` is SQL that limits the index to some rows: ``where="(data ->> 'Total')::int > 100"``.
+    - `include` are duplicated fields that are copied to the index.
+    - `nulls_distinct=False` allows only one document without a value in a `unique` index.
+    """
+
+    fields: tuple[str | Metadata, ...]
+    unique: bool
+    name: str | None
+    casing: IndexCasing | None
+    method: IndexMethod
+    descending: bool
+    nulls_first: bool | None
+    nulls_distinct: bool
+    per_tenant: bool
+    where: str | None
+    include: tuple[str, ...]
+    collation: str | None
+    fill_factor: int | None
+
+    def __init__(
+        self,
+        *fields: str | Metadata,
+        unique: bool = False,
+        name: str | None = None,
+        casing: IndexCasing | None = None,
+        method: IndexMethod = IndexMethod.BTREE,
+        descending: bool = False,
+        nulls_first: bool | None = None,
+        nulls_distinct: bool = True,
+        per_tenant: bool = False,
+        where: str | None = None,
+        include: Iterable[str] = (),
+        collation: str | None = None,
+        fill_factor: int | None = None,
+    ) -> None:
+        if not fields:
+            raise ConfigurationError("an index needs at least one field")
+        if method is not IndexMethod.BTREE and (unique or descending or nulls_first is not None):
+            raise ConfigurationError(f"a {method.value} index has no order and cannot be unique")
+        _check_name(name)
+        values = {
+            "fields": fields,
+            "unique": unique,
+            "name": name,
+            "casing": casing,
+            "method": method,
+            "descending": descending,
+            "nulls_first": nulls_first,
+            "nulls_distinct": nulls_distinct,
+            "per_tenant": per_tenant,
+            "where": where,
+            "include": tuple(include),
+            "collation": collation,
+            "fill_factor": fill_factor,
+        }
+        for key, value in values.items():
+            object.__setattr__(self, key, value)
+
+
+@dataclass(frozen=True, slots=True)
+class GinIndex:
+    """A GIN index on one list or object in the documents, which finds what it contains.
+
+    .NET Marten uses it for conditions on lists. PyMarten does so only for `contains`, and only with `gin_index`, which
+    covers whole documents. This is for tables that .NET uses too.
+    """
+
+    field: str
+    name: str | None = None
+
+    def __post_init__(self) -> None:
+        _check_name(self.name)
+
+
+class TextWeight(Enum):
+    """How much a match in a field counts for the rank of a document, from `A` for the most to `D` for the least."""
+
+    A = "A"
+    B = "B"
+    C = "C"
+    D = "D"
+
+
+@dataclass(frozen=True, slots=True, init=False)
+class FullTextIndex:
+    """An index for `text_search`, on some fields or on all text of the documents::
+
+        FullTextIndex("title", "body")
+        FullTextIndex({"title": TextWeight.A, "body": TextWeight.B})
+        FullTextIndex("titolo", config="italian")
+
+    Searches with the same `config`, which is a text search configuration of PostgreSQL, then look at these fields only.
+    As in .NET, documents where one of the fields is null are not found, unless the fields have weights.
+    """
+
+    fields: tuple[str, ...]
+    weights: Mapping[str, TextWeight] = field(hash=False)
+    config: str
+    name: str | None
+
+    def __init__(
+        self, *fields: str | Mapping[str, TextWeight], config: str = "english", name: str | None = None
+    ) -> None:
+        check_configuration(config)
+        _check_name(name)
+        weights: dict[str, TextWeight] = {}
+        names = [given for given in fields if isinstance(given, str)]
+        if len(names) < len(fields):
+            weights = {key: weight for given in fields if not isinstance(given, str) for key, weight in given.items()}
+            if names:
+                raise ConfigurationError("either all fields of a full-text index have weights, or none")
+            if len(set(weights.values())) < 2:
+                raise ConfigurationError("weights only matter if there are at least two different ones")
+        for key, value in {"fields": (*names, *weights), "weights": weights, "config": config, "name": name}.items():
+            object.__setattr__(self, key, value)
+
+
+@dataclass(frozen=True, slots=True)
+class NgramIndex:
+    """An index for `ngram_search`, which finds parts of words in a field."""
+
+    field: str
+    name: str | None = None
+
+    def __post_init__(self) -> None:
+        _check_name(self.name)
+
+
+type DocumentIndex = Index | GinIndex | FullTextIndex | NgramIndex
+
+
+def check_configuration(name: str) -> None:
+    if not _CONFIGURATION.fullmatch(name):
+        raise ConfigurationError(f"{name!r} cannot be the name of a text search configuration")
+
+
+def _check_name(name: str | None) -> None:
+    if name is not None and not _NAME.fullmatch(name):
+        raise ConfigurationError(f"{name!r} cannot be the name of an index; use lower-case letters, digits and _")

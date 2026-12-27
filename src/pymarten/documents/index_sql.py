@@ -1,0 +1,128 @@
+"""The statements that create the indexes of a document table."""
+
+from typing import Any
+
+from pymarten.documents.expressions import column_or_text, field_sql, is_text, json_sql, value_sql
+from pymarten.documents.indexes import DocumentIndex, FullTextIndex, GinIndex, Index, IndexMethod, NgramIndex
+from pymarten.documents.mapping import DocumentMapping
+from pymarten.documents.search import vector_sql
+from pymarten.errors import ConfigurationError
+from pymarten.metadata import Metadata
+from pymarten.naming import shorten
+from pymarten.schema.snapshot import TEMPORARY
+from pymarten.serialization import JsonSerializer
+
+
+def index_statements(mapping: DocumentMapping[Any], serializer: JsonSerializer) -> list[str]:
+    """Create the indexes in the temporary schema, under the names that .NET gives them."""
+    table = mapping.table
+    automatic = {
+        shorten(f"{table}_idx_{column}"): f"({column})"
+        for column, path in mapping.duplicated_columns.items()
+        if path not in mapping.not_indexed
+    }
+    if any(key.field == mapping.id_field and not isinstance(key.references, str) for key in mapping.foreign_keys):
+        automatic[f"{table}_idx_id"] = "(id)"
+    if mapping.gin_index:
+        automatic[f"{table}_idx_data"] = "using gin (data jsonb_path_ops)"
+    if mapping.hierarchy:
+        automatic[f"{table}_idx_mt_doc_type"] = "(mt_doc_type)"
+    if mapping.soft_deleted:
+        automatic[f"{table}_idx_mt_deleted"] = "(mt_deleted)"
+
+    chosen: dict[str, tuple[bool, str]] = {}
+    for index in mapping.indexes:
+        name = shorten(index.name or _default_name(mapping, index, serializer))
+        if name in chosen:
+            raise ConfigurationError(f"two indexes of {mapping.model.__name__} are called {name}; rename one")
+        chosen[name] = isinstance(index, Index) and index.unique, _definition(mapping, index, serializer)
+    # An index that the user describes replaces the one that the field would have had.
+    indexes = {name: (False, definition) for name, definition in automatic.items()} | chosen
+    return [
+        f"create {'unique ' if unique else ''}index {name} on {TEMPORARY}.{table} {definition}"
+        for name, (unique, definition) in indexes.items()
+    ]
+
+
+def _default_name(mapping: DocumentMapping[Any], index: DocumentIndex, serializer: JsonSerializer) -> str:
+    match index:
+        case Index():
+            names = "".join(
+                field.value if isinstance(field, Metadata) else field.replace(".", "_") for field in index.fields
+            )
+            return f"{mapping.table}_{'uidx' if index.unique else 'idx'}_{names}"
+        case GinIndex():
+            names = "_".join(json_sql(mapping, index.field, serializer).split("'")[1::2])
+            return f"{mapping.table}_idx_{names.lower()}_gin"
+        case FullTextIndex():
+            config = "" if index.config == "english" else f"_{index.config}"
+            return f"{mapping.table}{config}_idx_fts"
+        case NgramIndex():
+            column = mapping.own_column(index.field)
+            names = column or "".join(json_sql(mapping, index.field, serializer).split("'")[1::2])
+            return f"{mapping.table}_idx_ngram_{names.lower()}"
+
+
+def _definition(mapping: DocumentMapping[Any], index: DocumentIndex, serializer: JsonSerializer) -> str:
+    match index:
+        case Index():
+            return _columns(mapping, index, serializer)
+        case GinIndex():
+            return f"using gin (({json_sql(mapping, index.field, serializer)}) jsonb_path_ops)"
+        case FullTextIndex():
+            for field in index.fields:
+                _require_text(mapping, field)
+            return f"using gin (({vector_sql(mapping, index, serializer)}))"
+        case NgramIndex():
+            _require_text(mapping, index.field)
+            text = column_or_text(mapping, index.field, serializer)
+            return f"using gin ({TEMPORARY}.mt_grams_vector({text}, FALSE))"
+
+
+def _columns(mapping: DocumentMapping[Any], index: Index, serializer: JsonSerializer) -> str:
+    order = " desc" if index.descending else ""
+    if index.nulls_first is not None:
+        order += f" nulls {'first' if index.nulls_first else 'last'}"
+    if index.collation:
+        order = f' collate "{index.collation.replace('"', '""')}"{order}'
+
+    columns = []
+    for field in index.fields:
+        if isinstance(field, Metadata):
+            columns.append(f"{field.value}{order}")
+        elif index.casing and is_text(mapping, field):
+            columns.append(f"{index.casing.value}({_value(mapping, field, serializer)}){order}")
+        else:
+            columns.append(f"{field_sql(mapping, field, serializer, TEMPORARY)}{order}")
+    if index.per_tenant:
+        if not mapping.conjoined:
+            raise ConfigurationError(f"{mapping.model.__name__} is not multi-tenant, so no index can be `per_tenant`")
+        columns.append(f"tenant_id{order}")
+
+    included = []
+    for field in index.include:
+        if (column := mapping.own_column(field)) is None:
+            raise ConfigurationError(f"{mapping.model.__name__}.{field} has no column that an index could include")
+        included.append(column)
+
+    where = index.where
+    if index.fields == (Metadata.DELETED_AT,) and where is None:
+        where = "mt_deleted"
+    clauses = [
+        *([f"using {index.method.value}"] if index.method is not IndexMethod.BTREE else []),
+        f"({', '.join(columns)})",
+        *([f"include ({', '.join(included)})"] if included else []),
+        *([] if index.nulls_distinct else ["nulls not distinct"]),
+        *([f"with (fillfactor = {index.fill_factor:d})"] if index.fill_factor is not None else []),
+        *([f"where ({where})"] if where else []),
+    ]
+    return " ".join(clauses)
+
+
+def _value(mapping: DocumentMapping[Any], field: str, serializer: JsonSerializer) -> str:
+    return mapping.own_column(field) or value_sql(mapping, field, serializer, TEMPORARY)
+
+
+def _require_text(mapping: DocumentMapping[Any], field: str) -> None:
+    if not is_text(mapping, field):
+        raise ConfigurationError(f"{mapping.model.__name__}.{field} is not text")

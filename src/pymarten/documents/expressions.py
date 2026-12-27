@@ -186,6 +186,27 @@ def field_sql(mapping: DocumentMapping[Any], field: str, serializer: JsonSeriali
     return f"({value_sql(mapping, field, serializer, schema)})"
 
 
+def json_sql(mapping: DocumentMapping[Any], field: str, serializer: JsonSerializer) -> str:
+    """The JSON of a field, as Marten writes it: ``data -> 'Address' -> 'Lines'``."""
+    path, _, _ = _resolve(mapping.owner_of(field), field)
+    return "".join(["data", *(f" -> {_quote(step.stored(serializer))}" for step in path)])
+
+
+def column_or_text(
+    mapping: DocumentMapping[Any], field: str, serializer: JsonSerializer, alias: str | None = None
+) -> str:
+    """The text of a field, from its own column if it has one."""
+    if column := mapping.own_column(field):
+        return f"{alias}.{column}" if alias else column
+    path, _, _ = _resolve(mapping.owner_of(field), field)
+    return _json_text(alias, path, serializer)
+
+
+def is_text(mapping: DocumentMapping[Any], field: str) -> bool:
+    _, python_type, _ = _resolve(mapping.owner_of(field), field)
+    return python_type is str
+
+
 def value_sql(mapping: DocumentMapping[Any], field: str, serializer: JsonSerializer, schema: str) -> str:
     """The value of a field, taken from the JSON."""
     path, python_type, big = _resolve(mapping.owner_of(field), field)
@@ -255,7 +276,7 @@ class Joined:
 type Contents = DocumentMapping[Any] | RecordSource | Joined
 
 
-def _locate(
+def locate(
     alias: str, owner: type[BaseModel] | None, contents: Contents | None
 ) -> tuple[str, DocumentMapping[Any] | RecordSource | None]:
     """The alias of the table that a field is in, and what that holds."""
@@ -268,7 +289,7 @@ def _locate(
     return alias, contents if alias == DOCUMENT else None
 
 
-class _Expression(sa.ColumnElement[Any]):
+class Expression(sa.ColumnElement[Any]):
     """An expression that is written out when the settings of the store are known."""
 
     inherit_cache = False
@@ -277,20 +298,20 @@ class _Expression(sa.ColumnElement[Any]):
         raise NotImplementedError
 
 
-@compiles(_Expression)
-def _write_expression(element: _Expression, compiler: SQLCompiler, **kw: Any) -> str:  # noqa: ANN401
+@compiles(Expression)
+def _write_expression(element: Expression, compiler: SQLCompiler, **kw: Any) -> str:  # noqa: ANN401
     # psycopg reads a single % as the start of a parameter.
     return element.write(compiler, **kw)
 
 
-def _dialect(compiler: SQLCompiler) -> MartenDialect:
+def dialect_of(compiler: SQLCompiler) -> MartenDialect:
     dialect = compiler.dialect
     if not isinstance(dialect, MartenDialect):
         raise ConfigurationError("fields() can only be used in queries of a PyMarten session")
     return dialect
 
 
-class Condition(_Expression):
+class Condition(Expression):
     """A condition, or something else, made of SQL text and other expressions."""
 
     inherit_cache = False
@@ -312,7 +333,20 @@ class Condition(_Expression):
         return self._template.format(*(compiler.process(part, **kw) for part in self._parts))
 
 
-class DatePart(_Expression):
+class _NgramMatch(Condition):
+    inherit_cache = False
+
+    def __init__(self, value: Field, text: sa.ColumnElement[Any]) -> None:
+        super().__init__("{}", value, text)
+
+    @override
+    def write(self, compiler: SQLCompiler, **kw: Any) -> str:
+        value, text = (compiler.process(part, **kw) for part in self._parts)
+        schema = dialect_of(compiler).marten_schema
+        return f"{schema}.mt_grams_vector({value}, FALSE) @@ {schema}.mt_grams_query({text}, FALSE)"
+
+
+class DatePart(Expression):
     """A part of a moment as it was written, so at the offset of the value itself, like Python's own attributes."""
 
     inherit_cache = False
@@ -331,7 +365,7 @@ class DatePart(_Expression):
         return f"floor({extracted})::integer" if self._part == "second" else f"{extracted}::integer"
 
 
-class Field(_Expression):
+class Field(Expression):
     """A single value in a document. It supports SQLAlchemy's operators, such as ``==``, ``>``, ``is_`` and ``desc``."""
 
     inherit_cache = False
@@ -365,9 +399,9 @@ class Field(_Expression):
 
     @override
     def write(self, compiler: SQLCompiler, **kw: Any) -> str:
-        dialect = _dialect(compiler)
+        dialect = dialect_of(compiler)
         owner = self._path[0].model if self._path else self._root
-        alias, contents = _locate(self._alias, owner, kw.get("contents"))
+        alias, contents = locate(self._alias, owner, kw.get("contents"))
         if self._root is not None and contents is None and kw.get("contents") is not None:
             raise ConfigurationError(f"nothing in this query has the alias {alias!r}; join it")
         if column := self._column(contents):
@@ -380,16 +414,16 @@ class Field(_Expression):
     def text(self, compiler: SQLCompiler, **kw: Any) -> str:  # noqa: ANN401
         """The value as it is written in the JSON."""
         owner = self._path[0].model if self._path else self._root
-        alias, contents = _locate(self._alias, owner, kw.get("contents"))
+        alias, contents = locate(self._alias, owner, kw.get("contents"))
         if isinstance(contents, DocumentMapping) and owner and self._path:
             marker = contents.metadata_fields.get(str(self._path[0].key))
             if marker is Metadata.HEADERS:
-                text = _json_text(alias, self._path[1:], _dialect(compiler).serializer, column="headers")
+                text = _json_text(alias, self._path[1:], dialect_of(compiler).serializer, column="headers")
                 return text.replace("%", "%%")
             if marker is not None:
                 column = f"{alias}.{marker.value}"
                 return f"({column} at time zone 'UTC')::text" if isinstance(self, Moment) else f"{column}::text"
-        return _json_text(alias, self._path, _dialect(compiler).serializer).replace("%", "%%")
+        return _json_text(alias, self._path, dialect_of(compiler).serializer).replace("%", "%%")
 
     def _column(self, contents: DocumentMapping[Any] | RecordSource | None) -> str | None:
         """The column that holds this value, if it has one of its own."""
@@ -406,6 +440,15 @@ class Field(_Expression):
         if isinstance(contents, RecordSource):
             return None
         return contents.own_column(".".join(str(step.key) for step in self._path))
+
+    def ngram_search(self, text: str) -> Condition:
+        """Whether this has all parts of up to three letters or digits that the words of the text have.
+
+        So it finds parts of words, but at times also other text that has the same letters. Use an `NgramIndex` with it.
+        """
+        if self.annotation is not str:
+            raise ConfigurationError("ngram_search looks at text")
+        return _NgramMatch(self, sa.literal(text, sa.Text()))
 
     @override
     def in_(self, other: Any) -> Any:
@@ -492,7 +535,7 @@ class Moment(Field):
         return self._part("second", datetime, time)
 
 
-class _Holds(_Expression):
+class _Holds(Expression):
     """Whether a list in a document holds a value. Marten writes this so that a GIN index can answer it."""
 
     inherit_cache = False
@@ -505,14 +548,14 @@ class _Holds(_Expression):
 
     @override
     def write(self, compiler: SQLCompiler, **kw: Any) -> str:
-        serializer = _dialect(compiler).serializer
+        serializer = dialect_of(compiler).serializer
         value: object = [self._value]
         for step in reversed(self._path):
             key = step.stored(serializer)
             if isinstance(key, int):
                 raise ConfigurationError("contains() cannot be used inside a position of a list")
             value = {key: value}
-        alias, _ = _locate(self._alias, self._path[0].model if self._path else None, kw.get("contents"))
+        alias, _ = locate(self._alias, self._path[0].model if self._path else None, kw.get("contents"))
         text = compiler.process(sa.bindparam(None, serializer.dumps(value), sa.Text(), unique=True), **kw)
         return f"({alias}.data @> CAST({text} as jsonb))"
 

@@ -11,6 +11,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, RootModel
 
+from pymarten.documents.indexes import DocumentIndex, FullTextIndex, Index
 from pymarten.errors import ConfigurationError, SchemaMismatchError
 from pymarten.metadata import OPTIONAL_METADATA, Metadata
 from pymarten.naming import MAX_IDENTIFIER, type_alias
@@ -38,22 +39,6 @@ class Concurrency(Enum):
     """Saving fails if the document has changed since it was loaded."""
     REVISIONS = auto()
     """Documents are numbered from 1. Saving fails if the given revision is not higher than the stored one."""
-
-
-@dataclass(frozen=True, slots=True, init=False)
-class Index:
-    """An index on one or more fields. Use dots for nested fields: ``Index("address.city")``."""
-
-    fields: tuple[str, ...]
-    unique: bool
-    name: str | None
-
-    def __init__(self, *fields: str, unique: bool = False, name: str | None = None) -> None:
-        if not fields:
-            raise ConfigurationError("an index needs at least one field")
-        object.__setattr__(self, "fields", fields)
-        object.__setattr__(self, "unique", unique)
-        object.__setattr__(self, "name", name)
 
 
 class CascadeAction(Enum):
@@ -205,7 +190,7 @@ class DocumentMapping[T: BaseModel]:
     metadata: frozenset[Metadata]
     """What is recorded besides that which always is."""
     gin_index: bool
-    indexes: tuple[Index, ...]
+    indexes: tuple[DocumentIndex, ...]
     duplicated: tuple[str, ...]
     id_field: str
     version_field: str | None
@@ -382,7 +367,7 @@ class DocumentRegistry:
         concurrency: Concurrency = Concurrency.NONE,
         metadata: bool | Iterable[Metadata] = False,
         gin_index: bool = False,
-        indexes: Iterable[Index] = (),
+        indexes: Iterable[DocumentIndex] = (),
         duplicated: Iterable[str] = (),
         id_field: str = "id",
         version_field: str = "version",
@@ -433,6 +418,9 @@ class DocumentRegistry:
             Metadata.DELETED_AT: soft_deleted,
             Metadata.STORED_TYPE: hierarchy is not None,
         }
+        for marker in (path for index in indexes for path in _fields_of(index) if isinstance(path, Metadata)):
+            if not requirements.get(marker, True):
+                raise ConfigurationError(f"{model.__name__} has no {marker.name} to put in an index; see `Metadata`")
         for name, marker in metadata_fields.items():
             if not requirements.get(marker, True):
                 raise ConfigurationError(f"{model.__name__} has no {marker.name} for {name}; see `Metadata`")
@@ -445,8 +433,9 @@ class DocumentRegistry:
                 raise ConfigurationError(f"{names} cannot be chosen; see the other settings of {model.__name__}")
         else:
             recorded = OPTIONAL_METADATA if metadata else frozenset()
-        recorded |= OPTIONAL_METADATA & set(metadata_fields.values())
-        for path in (*duplicated, *(path for index in indexes for path in index.fields)):
+        indexed = [path for index in indexes for path in _fields_of(index)]
+        recorded |= OPTIONAL_METADATA & {*metadata_fields.values(), *indexed}
+        for path in (*duplicated, *(path for path in indexed if not isinstance(path, Metadata))):
             _check_path(_owner_of(models, path), path)
         has_version = concurrency is not Concurrency.NONE and version_field in model.model_fields
         if has_version:
@@ -530,6 +519,12 @@ def _owner_of(models: Iterable[type[BaseModel]], path: str) -> type[BaseModel]:
     first, *others = models
     name = path.partition(".")[0]
     return next((model for model in (first, *others) if name in model.model_fields), first)
+
+
+def _fields_of(index: DocumentIndex) -> tuple[str | Metadata, ...]:
+    if isinstance(index, Index):
+        return (*index.fields, *index.include)
+    return index.fields if isinstance(index, FullTextIndex) else (index.field,)
 
 
 def _check_path(model: type[BaseModel], path: str) -> None:

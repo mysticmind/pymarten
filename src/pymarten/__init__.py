@@ -1,8 +1,10 @@
 """Marten for Python: a document database and event store on PostgreSQL."""
 
-from pymarten.documents.mapping import CascadeAction, Concurrency, ForeignKey, Index, Int64
+from pymarten.documents.indexes import FullTextIndex, GinIndex, Index, IndexCasing, IndexMethod, NgramIndex, TextWeight
+from pymarten.documents.mapping import CascadeAction, Concurrency, ForeignKey, Int64
 from pymarten.documents.patching import Patch
 from pymarten.documents.query import DocumentMetadata, Page, Query
+from pymarten.documents.search import TextSearch, text_search
 from pymarten.errors import (
     ArchivedStreamError,
     ConcurrencyError,
@@ -102,7 +104,11 @@ __all__ = [
     "EventStream",
     "FlatTableProjection",
     "ForeignKey",
+    "FullTextIndex",
+    "GinIndex",
     "Index",
+    "IndexCasing",
+    "IndexMethod",
     "Int64",
     "JsonOptions",
     "MartenError",
@@ -115,6 +121,7 @@ __all__ = [
     "MultiStreamProjection",
     "MultipleDocumentsError",
     "NewEvent",
+    "NgramIndex",
     "NoDocumentError",
     "Page",
     "ParkedIdentity",
@@ -149,6 +156,8 @@ __all__ = [
     "SubscriptionController",
     "SubscriptionSession",
     "TenancyStyle",
+    "TextSearch",
+    "TextWeight",
     "TransactionParticipant",
     "UnknownEventTypeError",
     "Updated",
@@ -156,4 +165,5 @@ __all__ = [
     "each",
     "fields",
     "projects",
+    "text_search",
 ]

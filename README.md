@@ -126,6 +126,15 @@ store.documents.register(
 )
 ```
 
+`Index` has the options of PostgreSQL, such as `where`, `casing` and `include`. `FullTextIndex` and `NgramIndex` are for
+searches:
+
+```python
+article = fields(Article)
+match = text_search(article, '"snow fox" -desert')
+await session.query(Article).where(match).order_by(match.rank.desc()).to_list()
+```
+
 A foreign key makes the database check that another document exists. `save_changes` then puts everything in an order that
 this allows:
 
@@ -351,8 +360,7 @@ None of these need the store to be open. They do need the right to create tempor
 ## Not there yet
 
 Parking documents of multi-stream projections (these wait and try again instead), async projections of archived events,
-identity map and dirty-tracking sessions, full-text search, and partitioned
-tables.
+identity map and dirty-tracking sessions, vector search, and partitioned tables.
 
 ## Development
 

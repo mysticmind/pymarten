@@ -73,6 +73,7 @@ public static class Bridge
             else if (request.Command == "typed_ids") TypedIds.Configure(opts, request);
             else if (request.Command == "foreign_keys") ForeignKeys.Configure(opts, request);
             else if (request.Command == "metadata") MappedMetadata.Configure(opts, request);
+            else if (request.Command == "indexes") Indexes.Configure(opts, request);
             else if (request.Setup is not null) Migrations.Configure(opts, request);
             else if (request.Schema is not null)
             {
@@ -264,6 +265,9 @@ public static class Bridge
 
             case "patch":
                 return await Patches.HandleAsync(session, request);
+
+            case "indexes":
+                return await Indexes.HandleAsync(session, request);
 
             case "metadata":
                 return await MappedMetadata.HandleAsync(session, request);
