@@ -37,7 +37,8 @@ async def write_compaction(
     delete = sql.SQL("delete from {} where seq_id = any(%(sequences)s){}")
     await cursor.execute(delete.format(context.table("mt_events"), own), values)
     record = sql.SQL(
-        "update {} set compacted_version = greatest(compacted_version, %(version)s) where id = %(stream)s{}"
+        "update {} set compacted_version = greatest(compacted_version, %(version)s) where id = %(stream)s"
+        " and not is_archived{}"
     )
     await cursor.execute(record.format(context.table("mt_streams"), own), values)
 

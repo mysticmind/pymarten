@@ -11,6 +11,7 @@ from psycopg.rows import tuple_row
 from pymarten.errors import SchemaMismatchError
 from pymarten.events.tags import TagTypes
 from pymarten.options import StoreOptions, StreamIdentity, TagStorage, TenancyStyle
+from pymarten.schema.partitions import BY_ARCHIVED
 from pymarten.schema.tags import HSTORE_PARAMETER
 
 APPEND_FUNCTION = "mt_quick_append_events"
@@ -26,6 +27,8 @@ class EventSchema:
     """What the append function accepts. It depends on how the .NET store is configured."""
 
     append_parameters: frozenset[str]
+    partitioned: bool = False
+    """Whether archived streams have partitions of their own."""
 
     @property
     def tag_parameters(self) -> frozenset[str]:
@@ -81,7 +84,7 @@ async def inspect_schema(connection: AsyncConnection[Any], options: StoreOptions
 
         await cursor.execute(
             """
-            select c.relname, c.relkind = 'p', coalesce(
+            select c.relname, pg_get_partkeydef(c.oid), coalesce(
                 (select array_agg(a.attname::text) from pg_index i
                  join pg_attribute a on a.attrelid = c.oid and a.attnum = any(i.indkey)
                  where i.indrelid = c.oid and i.indisprimary), '{}')
@@ -90,7 +93,7 @@ async def inspect_schema(connection: AsyncConnection[Any], options: StoreOptions
             """,
             (options.schema,),
         )
-        tables = {name: (partitioned, set(key)) for name, partitioned, key in await cursor.fetchall()}
+        tables = {name: (partition_key, set(key)) for name, partition_key, key in await cursor.fetchall()}
 
     if not tables and not functions:
         return None
@@ -111,8 +114,9 @@ async def inspect_schema(connection: AsyncConnection[Any], options: StoreOptions
     if conjoined != (options.tenancy is TenancyStyle.CONJOINED):
         actual = (TenancyStyle.CONJOINED if conjoined else TenancyStyle.SINGLE).name
         problems.append(f"event tenancy is {actual}, not {options.tenancy.name}")
-    if any(partitioned for partitioned, _ in tables.values()):
-        problems.append("partitioned event tables are not supported yet")
+    partition_keys = {partition_key for partition_key, _ in tables.values()}
+    if partition_keys not in ({None}, {BY_ARCHIVED}):
+        problems.append("event tables with partitions by tenant are not supported yet")
     if absent := _REQUIRED - parameters:
         problems.append(f"{APPEND_FUNCTION} has no parameter {', '.join(sorted(absent))}")
     if extra := {name for name in parameters - _SUPPORTED if not _TAGS.fullmatch(name)}:
@@ -122,4 +126,4 @@ async def inspect_schema(connection: AsyncConnection[Any], options: StoreOptions
     if problems:
         raise SchemaMismatchError(f"schema {options.schema!r} does not fit the store options: {'; '.join(problems)}")
 
-    return EventSchema(append_parameters=parameters)
+    return EventSchema(append_parameters=parameters, partitioned=partition_keys == {BY_ARCHIVED})

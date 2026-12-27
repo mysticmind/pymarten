@@ -1,7 +1,7 @@
 # PyMarten design
 
 **Status:** in development. The document store and the event store are usable; the README shows how. Phase 2 lacks some
-suites, append notifications and partitioned tables. Phase 3 lacks identity
+suites, append notifications and partitions for tenants. Phase 3 lacks identity
 sessions. `tests/parity/plan.toml` lists the suites that are ported in full.
 **Reference:** the released Marten 10.7.0 package, which the tests run. The source in `../marten` is commit `f066b68f7`,
 49 commits later, so it can describe fixes that 10.7.0 lacks. File paths below are relative to that repo.
@@ -254,7 +254,7 @@ gives the script to undo a migration. The rules are those of Weasel 10.5, Marten
 - `AutoCreate.NONE` counts as `CREATE_OR_UPDATE` when changes are asked for explicitly.
 
 A migration is one transaction per call, under the advisory lock of .NET (4004). It refuses to touch what .NET made for
-features that PyMarten does not have: partitions, and other parameters of the append
+features that PyMarten does not have: partitions for tenants, and other parameters of the append
 function. `AutoCreate.ALL` never replaces the tables of the event store.
 
 A database has one schema owner. Marten's migration can drop columns it does not expect, as its version 10 migration
@@ -642,6 +642,9 @@ row has not changed, and both use the same advisory locks to divide the work. Th
 - One transaction holds a batch of events, its documents and the progress. So each event is applied exactly once.
 - The high-water mark waits at a gap for as long as an open transaction could fill it, with the evidence .NET uses. It also
   waits for every prepared transaction in the database, because one can have drawn a number without leaving a trace.
+- With partitions for archived streams, an id can belong to an archived stream and a live one, if strict ids are off. The
+  append function may then find either, so PyMarten inserts such events itself. .NET only does so when it starts a stream.
+  PyMarten never removes partitions, because a store in Python that lacks the setting would do that to one of .NET.
 - What was missing when the mark went on is noted as in .NET. With `late_events`, the daemon with the first shard looks for
   events that turn up there, and each daemon repairs its own projections of single streams. The other side can do either.
 - A projection that fails parks the document, with the rows and rules of .NET. What is parked is read from

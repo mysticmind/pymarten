@@ -638,7 +638,7 @@ class DocumentStore:
     async def _open_event_store(self) -> EventSchema:
         async with await AsyncConnection.connect(self._conninfo) as connection:
             tags = find_tag_types(self.options, self.events, self.projections)
-            await update_event_store(connection, self.options, tags)
+            await update_event_store(connection, self.options, tags, self.projections.natural_keys)
             if schema := await inspect_schema(connection, self.options):
                 return schema
         raise SchemaMismatchError(

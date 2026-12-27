@@ -78,6 +78,7 @@ public static class NaturalKeys
     {
         opts.DatabaseSchemaName = request.Schema!;
         opts.AutoCreateSchemaObjects = AutoCreate.CreateOrUpdate;
+        opts.Events.UseArchivedStreamPartitioning = request.Setup?.Contains("partitions") == true;
         opts.Policies.ForAllDocuments(m => m.TenancyStyle = opts.Events.TenancyStyle);
         opts.Events.AddEventType<CabinBuilt>();
         opts.Events.AddEventType<CabinRenamed>();

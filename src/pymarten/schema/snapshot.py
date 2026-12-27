@@ -68,7 +68,10 @@ class TableIndex:
 @dataclass(frozen=True, slots=True)
 class Table:
     name: str
-    partitioned: bool
+    partition_key: str | None
+    """What decides about the partition of a row, if it has any."""
+    partitions: Mapping[str, str]
+    """The quoted names of the partitions, and what belongs there."""
     columns: Mapping[str, Column]
     constraints: Mapping[str, Constraint]
     indexes: Mapping[str, TableIndex]
@@ -76,6 +79,8 @@ class Table:
     """The statements to create it with, if not derived from the rest."""
     references: frozenset[str] = field(default=frozenset(), compare=False)
     """The foreign keys that these statements leave out."""
+    archived: str | None = field(default=None, compare=False)
+    """What `is_archived` has to be when rows move here from the table `old`, which had no partitions."""
 
     @property
     def primary_key(self) -> Constraint | None:
@@ -114,8 +119,11 @@ def rename_schema(text: str, schema: str) -> str:
 
 
 _TABLES = """
-select c.relname, quote_ident(c.relname), c.relkind = 'p' from pg_class c
-where c.relnamespace = %(schema)s and c.relkind in ('r', 'p')
+select c.relname, quote_ident(c.relname), pg_get_partkeydef(c.oid),
+    array(select array[quote_ident(p.relname), pg_get_expr(p.relpartbound, p.oid)] from pg_inherits i
+          join pg_class p on p.oid = i.inhrelid where i.inhparent = c.oid and p.relpartbound is not null order by p.oid)
+from pg_class c
+where c.relnamespace = %(schema)s and c.relkind in ('r', 'p') and not c.relispartition
     and (%(tables)s::text[] is null or c.relname = any(%(tables)s))
 order by c.oid
 """
@@ -129,7 +137,7 @@ where c.relnamespace = %(schema)s and c.relname = any(%(tables)s) and c.relkind 
     and a.attnum > 0 and not a.attisdropped
 order by c.oid, a.attnum
 """
-# PostgreSQL leaves out the schema of a temporary table.
+# PostgreSQL leaves out the schema of a temporary table. It repeats a foreign key for each partition it refers to.
 _CONSTRAINTS = """
 select c.relname, k.conname, quote_ident(k.conname), k.contype::text,
     case when k.contype = 'f' then replace(pg_get_constraintdef(k.oid), 'REFERENCES ' || k.confrelid::regclass || '(',
@@ -138,11 +146,13 @@ select c.relname, k.conname, quote_ident(k.conname), k.contype::text,
     array(select a.attname::text from pg_attribute a where a.attrelid = c.oid and a.attnum = any(k.conkey))
 from pg_class c join pg_constraint k on k.conrelid = c.oid left join pg_class r on r.oid = k.confrelid
 where c.relnamespace = %(schema)s and c.relname = any(%(tables)s) and k.contype in ('p', 'f', 'u', 'c', 'x')
+    and k.conparentid = 0
 order by k.oid
 """
 # Expressions count as well, so the columns of an index are those it depends on.
 _INDEXES = """
-select c.relname, x.relname, quote_ident(x.relname), pg_get_indexdef(i.indexrelid), i.indisvalid,
+select c.relname, x.relname, quote_ident(x.relname),
+    replace(pg_get_indexdef(i.indexrelid), ' ON ONLY ', ' ON '), i.indisvalid,
     array(select a.attname::text from pg_depend d
           join pg_attribute a on a.attrelid = c.oid and a.attnum = d.refobjsubid
           where d.objid = i.indexrelid and d.classid = 'pg_class'::regclass and d.refobjid = c.oid
@@ -227,8 +237,8 @@ async def take_snapshot(
         sequences = {name: (quoted, start) async for name, quoted, start in await cursor.execute(_SEQUENCES, values)}
     return Snapshot(
         tables={
-            name: Table(quoted, partitioned, columns[name], constraints[name], indexes[name])
-            for name, quoted, partitioned in found
+            name: Table(quoted, key, dict(partitions), columns[name], constraints[name], indexes[name])
+            for name, quoted, key, partitions in found
         },
         functions={function.signature: function for function in functions},
         sequences=sequences,

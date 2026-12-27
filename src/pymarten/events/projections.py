@@ -521,6 +521,7 @@ class AggregateSource[T: BaseModel]:
     gate_side_effects_behind_prior_version: bool = True
     natural_keys: NaturalKeys = field(default_factory=NaturalKeys)
     start_from: StartFrom = FROM_BEGINNING
+    include_archived_events: bool = False
 
     @property
     def event_types(self) -> list[type]:
@@ -642,6 +643,7 @@ class ProjectionRegistry:
         version: int = 1,
         by_tag: type[RootModel[Any]] | None = None,
         start_from: StartFrom = FROM_BEGINNING,
+        include_archived_events: bool = False,
     ) -> None:
         """Keep an aggregate as a document, which can be loaded and queried like any other.
 
@@ -655,9 +657,17 @@ class ProjectionRegistry:
             store.events.register_tag(RoomNumber, "room")
             store.projections.snapshot(Room, SnapshotLifecycle.INLINE, by_tag=RoomNumber)
 
-        If it is async, `start_from` says which events are the first.
+        If it is async, `start_from` says which events are the first, and `include_archived_events` whether it also
+        handles those of streams that have been archived in the meantime.
         """
-        source = self.snapshot_source(aggregate, ProjectionLifecycle[lifecycle.name], version, by_tag, start_from)
+        source = self.snapshot_source(
+            aggregate,
+            ProjectionLifecycle[lifecycle.name],
+            version,
+            by_tag,
+            start_from,
+            archived=include_archived_events,
+        )
         self._schedule(source, lifecycle)
 
     def add(self, projection: Projection, lifecycle: ProjectionLifecycle) -> None:
@@ -671,6 +681,7 @@ class ProjectionRegistry:
         version: int = 1,
         gate_side_effects_behind_prior_version: bool = True,
         start_from: StartFrom = FROM_BEGINNING,
+        include_archived_events: bool = False,
     ) -> CompositeProjection:
         """Let the daemon run several projections together. Add them to the result.
 
@@ -680,6 +691,7 @@ class ProjectionRegistry:
         self._claim(name)
         composite = CompositeProjection(name, self, version, gate=gate_side_effects_behind_prior_version)
         composite.start_from = start_from
+        composite.include_archived_events = include_archived_events
         self.asynchronous.append(composite)
         return composite
 
@@ -690,6 +702,8 @@ class ProjectionRegistry:
         version: int,
         by_tag: type[RootModel[Any]] | None = None,
         start_from: StartFrom = FROM_BEGINNING,
+        *,
+        archived: bool = False,
     ) -> AggregateSource[Any]:
         """Register an aggregate, without deciding what runs it."""
         grouping: MultiStreamProjection[Any] | None = None
@@ -704,6 +718,7 @@ class ProjectionRegistry:
             grouping,
             version=version,
             start_from=start_from,
+            include_archived_events=archived,
         )
         return self._add_aggregate(source, None, synthetic=False)
 
@@ -752,6 +767,7 @@ class ProjectionRegistry:
                     version,
                     projection.gate_side_effects_behind_prior_version,
                     start_from=projection.start_from,
+                    include_archived_events=projection.include_archived_events,
                 )
                 return self._add_aggregate(source, projection, synthetic=synthetic and grouping is not None)
             case _:

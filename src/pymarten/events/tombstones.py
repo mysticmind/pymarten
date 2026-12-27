@@ -76,7 +76,7 @@ class TombstoneWriter:
             insert into {} (seq_id, id, stream_id, version, data, type, timestamp, tenant_id, mt_dotnet_type)
             select seq, id, %(stream)s, seq, '{{}}', 'tombstone', '-infinity', %(tenant)s, %(dotnet_type)s
             from unnest(%(sequences)s::bigint[], %(ids)s::uuid[]) as drawn (seq, id)
-            on conflict (seq_id) do nothing
+            on conflict do nothing
             """
         ).format(self._context.table("mt_events"))
         async with self._context.connect() as connection, connection.transaction():

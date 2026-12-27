@@ -17,6 +17,8 @@ class Projection:
 
     start_from: StartFrom = StartFrom.beginning()
     """Which events are the first, if the daemon runs the projection."""
+    include_archived_events: bool = False
+    """Whether the daemon also handles events of streams that have been archived in the meantime."""
 
     @property
     def name(self) -> str:

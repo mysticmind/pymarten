@@ -6,6 +6,7 @@ from pymarten.events.tags import TagType
 from pymarten.naming import shorten
 from pymarten.options import StoreOptions, TagStorage, TenancyStyle
 from pymarten.schema.migration import extension_object
+from pymarten.schema.partitions import by_archived
 
 HSTORE_PARAMETER = "tag_hstores"
 _LAST_PARAMETER = "expected_version bigint DEFAULT"
@@ -36,7 +37,8 @@ def with_tags(script: str, options: StoreOptions, tags: Iterable[TagType]) -> st
     script = _replace(script, _LAST_PARAMETER, parameters + _LAST_PARAMETER)
     inserts = "".join(_insert(tag, conjoined=conjoined) for tag in types)
     script = _replace(script, _END_OF_LOOP, inserts + _END_OF_LOOP)
-    return script + "".join(_table(tag, conjoined=conjoined) for tag in types) + _VERSIONS
+    tables = [_table(tag, conjoined=conjoined, partitioned=options.partition_archived_streams) for tag in types]
+    return script + "".join(tables) + _VERSIONS
 
 
 def _replace(script: str, old: str, new: str) -> str:
@@ -55,17 +57,21 @@ def _insert(tag: TagType, *, conjoined: bool) -> str:
     )
 
 
-def _table(tag: TagType, *, conjoined: bool) -> str:
+def _table(tag: TagType, *, conjoined: bool, partitioned: bool) -> str:
     column, key = ("tenant_id varchar NOT NULL DEFAULT '*DEFAULT*',", "tenant_id, ") if conjoined else ("", "")
-    foreign_key = shorten(f"fkey_{tag.table}_seq_id")
-    return f"""
-CREATE TABLE public.{tag.table} (
+    archived, by_flag = ("seq_id, is_archived", "_is_archived") if partitioned else ("seq_id", "")
+    foreign_key = shorten(f"fkey_{tag.table}_seq_id{by_flag}")
+    body = f"""
     value {tag.column_type} NOT NULL,
     {column}
     seq_id bigint NOT NULL,
-    CONSTRAINT {shorten(f"pk_{tag.table}")} PRIMARY KEY (value, {key}seq_id)
-);
-ALTER TABLE public.{tag.table} ADD CONSTRAINT {foreign_key} FOREIGN KEY (seq_id) REFERENCES public.mt_events(seq_id);
+    {"is_archived bool NOT NULL DEFAULT FALSE," if partitioned else ""}
+    CONSTRAINT {shorten(f"pk_{tag.table}")} PRIMARY KEY (value, {key}{archived})"""
+    create = by_archived("public", tag.table, body) if partitioned else (f"CREATE TABLE public.{tag.table} ({body})",)
+    return f"""
+{";\n".join(create)};
+ALTER TABLE public.{tag.table} ADD CONSTRAINT {foreign_key}
+    FOREIGN KEY ({archived}) REFERENCES public.mt_events({archived});
 CREATE INDEX {shorten(f"idx_{tag.table}_seq_id")} ON public.{tag.table} USING btree (seq_id);
 """
 

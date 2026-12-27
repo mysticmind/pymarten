@@ -20,7 +20,7 @@ from pymarten.options import StreamIdentity
 
 _IN_RANGE = (
     " and e.seq_id > %(after)s and e.seq_id <= %(up_to)s and e.type = any(%(types)s)"
-    " and not e.is_archived and not e.is_skipped order by e.seq_id"
+    " and (%(archived)s or not e.is_archived) and not e.is_skipped order by e.seq_id"
 )
 _STREAM = "select e.*, e.data::text as json from {events} e where e.stream_id = %(id)s and e.tenant_id = %(tenant)s"
 _INDEXED = (
@@ -62,7 +62,15 @@ async def find_events(
 ) -> list[Event[Any]]:
     """The events that may belong to a document of many streams, in order. The rules of the projection decide."""
     types = context.registry.aliases_of(tuple(source.event_types) or (BaseModel,))
-    values = {"id": document_id, "tenant": tenant, "after": after, "up_to": up_to, "types": types}
+    archived = source.include_archived_events
+    values = {
+        "id": document_id,
+        "tenant": tenant,
+        "after": after,
+        "up_to": up_to,
+        "types": types,
+        "archived": archived,
+    }
     rows: dict[int, DictRow] = {}
     tags = TagStore(context, tenant)
     async with connection.cursor(row_factory=dict_row) as cursor:
@@ -79,7 +87,7 @@ async def find_events(
             if grouping.groups_by_stream and is_stream_id:
                 await select(_STREAM)
             for tag_type in grouping.tag_types:
-                found = await tags.fetch(cursor, TagQuery(tag_type(document_id)), types, up_to=up_to)
+                found = await tags.fetch(cursor, TagQuery(tag_type(document_id)), types, up_to=up_to, archived=archived)
                 rows.update((row["seq_id"], row) for row in found if row["seq_id"] > after)
         elif index is not None:
             await select(_INDEXED, index=index.table)

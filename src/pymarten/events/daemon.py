@@ -98,11 +98,11 @@ order by e.seq_id limit %(limit)s
 _LOAD_STREAM = """
 select *, data::text as json from {events}
 where stream_id = %(stream)s and tenant_id = %(tenant)s and seq_id <= %(up_to)s and type = any(%(types)s)
-    and not is_archived and not is_skipped
+    and (%(archived)s or not is_archived) and not is_skipped
 order by seq_id
 """
 _EVERYTHING = 2**63 - 1
-_STREAM_TYPE = "join {streams} s on s.id = e.stream_id and s.type = %(stream_type)s"
+_STREAM_TYPE = "join {streams} s on s.id = e.stream_id and s.type = %(stream_type)s and s.is_archived = e.is_archived"
 
 
 class DaemonMode(Enum):
@@ -832,6 +832,7 @@ class ProjectionDaemon:
     ) -> tuple[list[Event[Any]], list[Failure]]:
         types = self._context.registry.aliases_of(tuple(source.event_types))
         values = {"stream": stream_id, "tenant": tenant, "up_to": up_to, "types": types}
+        values["archived"] = source.include_archived_events
         unreadable: list[Failure] = []
         async with connection.cursor(row_factory=dict_row) as cursor:
             await cursor.execute(sql.SQL(_LOAD_STREAM).format(events=self._context.table("mt_events")), values)
@@ -1272,7 +1273,7 @@ class ProjectionDaemon:
             "after": after,
             "up_to": up_to,
             "types": self._context.registry.aliases_of(types),
-            "archived": subscription is not None and subscription.include_archived_events,
+            "archived": projection.include_archived_events,
             "stream_type": type_alias(stream_type.__name__) if stream_type else None,
             "limit": limit,
         }

@@ -7,7 +7,7 @@ read, and a save of new events fails if one of them is no longer the same.
 
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
-from typing import Any
+from typing import Any, LiteralString
 
 from psycopg import AsyncCursor, sql
 
@@ -124,22 +124,31 @@ class TagStore:
             return sql.SQL("({})").format(sql.SQL(" or ").join(found))
         return sql.SQL("e.seq_id in ({})").format(sql.SQL(" union all ").join(found))
 
-    def _where(self, query: TagQuery, values: Values, event_types: Sequence[str]) -> sql.Composable:
+    def _where(
+        self, query: TagQuery, values: Values, event_types: Sequence[str], *, archived: bool = False
+    ) -> sql.Composable:
         values |= {"tenant": self._tenant, "only": list(event_types)}
-        return sql.SQL("{}{} and not e.is_archived and not coalesce(e.is_skipped, false){}").format(
+        return sql.SQL("{}{}{} and not coalesce(e.is_skipped, false){}").format(
             self.matching(query, values),
             self._own("e"),
+            sql.SQL("" if archived else " and not e.is_archived"),
             sql.SQL(" and e.type = any(%(only)s)" if event_types else ""),
         )
 
     async def fetch(
-        self, cursor: AsyncCursor[Any], query: TagQuery, event_types: Sequence[str] = (), *, up_to: int | None = None
+        self,
+        cursor: AsyncCursor[Any],
+        query: TagQuery,
+        event_types: Sequence[str] = (),
+        *,
+        up_to: int | None = None,
+        archived: bool = False,
     ) -> list[Any]:
         """The rows of all events that the query finds, in order."""
         values: Values = {}
         select = sql.SQL("select e.*, e.data::text as json from {} e where {}{} order by e.seq_id").format(
             self._context.table("mt_events"),
-            self._where(query, values, event_types),
+            self._where(query, values, event_types, archived=archived),
             sql.SQL("" if up_to is None else " and e.seq_id <= %(up_to)s"),
         )
         await cursor.execute(select, values | {"up_to": up_to})
@@ -362,7 +371,7 @@ class TagStore:
                 texts, sequences = found.setdefault(self._context.tag_types.of(tag), ([], []))
                 texts.append(text_of(tag))
                 sequences.append(event.sequence)
-        columns, values = self._tenant_columns()
+        columns, values = self._other_columns("t.seq_id")
         for tag_type, (texts, sequences) in found.items():
             query = sql.SQL(
                 "insert into {} (value{}, seq_id) select t.value::{}{}, t.seq_id"
@@ -371,17 +380,23 @@ class TagStore:
             await cursor.execute(query, {"values": texts, "sequences": sequences, "tenant": self._tenant})
 
     async def _add(self, cursor: AsyncCursor[Any], tag: Tag, sequence: int) -> None:
-        columns, values = self._tenant_columns()
+        columns, values = self._other_columns("%(sequence)s")
         insert = sql.SQL("insert into {} (value{}, seq_id) values (%(tag)s{}, %(sequence)s) on conflict do nothing")
         await cursor.execute(
             insert.format(self._context.table(self._context.tag_types.of(tag).table), columns, values),
             {"tag": plain(tag), "tenant": self._tenant, "sequence": sequence},
         )
 
-    def _tenant_columns(self) -> tuple[sql.SQL, sql.SQL]:
+    def _other_columns(self, sequence: LiteralString) -> tuple[sql.Composable, sql.Composable]:
+        """The rest of what a table of tags needs, for the event with this sequence number."""
+        columns, values = "", sql.SQL("").format()
         if self._context.conjoined:
-            return sql.SQL(", tenant_id"), sql.SQL(", %(tenant)s")
-        return sql.SQL(""), sql.SQL("")
+            columns, values = ", tenant_id", sql.SQL(", %(tenant)s").format()
+        if self._context.schema.partitioned:
+            columns += ", is_archived"
+            flag = sql.SQL(f", (select e.is_archived from {{}} e where e.seq_id = {sequence})")  # noqa: S608
+            values += flag.format(self._context.table("mt_events"))
+        return sql.SQL(columns), values
 
     async def assign(self, cursor: AsyncCursor[Any], tag: Tag, events: sql.Composable, values: Values) -> None:
         """Add a tag to events, given by a query for their sequence numbers and types."""
@@ -393,10 +408,10 @@ class TagStore:
                 " where e.seq_id = found.seq_id"
             ).format(self._context.table("mt_events"), sql.Literal(tag_type.suffix))
         else:
-            columns, tenant = self._tenant_columns()
+            columns, others = self._other_columns("found.seq_id")
             change = sql.SQL(
                 "insert into {} (value{}, seq_id) select %(tag)s::{}{}, seq_id from found on conflict do nothing"
-            ).format(self._context.table(tag_type.table), columns, sql.SQL(tag_type.column_type), tenant)
+            ).format(self._context.table(tag_type.table), columns, sql.SQL(tag_type.column_type), others)
         query = sql.SQL("with found (seq_id, type) as ({}), tagged as ({}) select distinct type from found")
         await cursor.execute(query.format(events, change), values)
         if names := [name for (name,) in await cursor.fetchall()]:

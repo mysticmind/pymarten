@@ -22,7 +22,7 @@ where nk.natural_key_value = %(value)s and not nk.is_archived and not s.is_archi
 _CLAIM = """
 insert into {table} as nk (natural_key_value, {stream}{tenant_column}, is_archived)
 values (%(value)s, %(stream)s{tenant_value}, false)
-on conflict (natural_key_value{tenant_column}) do update set is_archived = false, {stream} = case
+on conflict (natural_key_value{tenant_column}{archived}) do update set is_archived = false, {stream} = case
     when nk.{stream} = excluded.{stream} or nk.is_archived or exists (
         select from {streams} s where s.id = nk.{stream} and s.is_archived{join}
     ) then excluded.{stream} else nk.{stream} end
@@ -32,7 +32,7 @@ returning {stream}
 _REPLACE = """
 insert into {table} (natural_key_value, {stream}{tenant_column}, is_archived)
 values (%(value)s, %(stream)s{tenant_value}, false)
-on conflict (natural_key_value{tenant_column}) do update set is_archived = false, {stream} = excluded.{stream}
+on conflict (natural_key_value{tenant_column}{archived}) do update set is_archived = false, {stream} = excluded.{stream}
 """
 
 _RETIRE = "delete from {table} nk where nk.{stream} = %(stream)s{own}"
@@ -96,6 +96,7 @@ class KeyLookup:
             streams=self._context.table("mt_streams"),
             stream=sql.Identifier(stream_column(self._context.options)),
             tenant_column=sql.SQL(", tenant_id" if conjoined else ""),
+            archived=sql.SQL(", is_archived" if self._context.schema.partitioned else ""),
             tenant_value=sql.SQL(", %(tenant)s" if conjoined else ""),
             join=sql.SQL(" and s.tenant_id = nk.tenant_id" if conjoined else ""),
             own=sql.SQL(" and nk.tenant_id = %(tenant)s" if conjoined else ""),

@@ -13,6 +13,7 @@ from psycopg import AsyncConnection, sql
 
 from pymarten.errors import SchemaMigrationError, SchemaMismatchError
 from pymarten.options import AutoCreate
+from pymarten.schema.partitions import BY_ARCHIVED
 from pymarten.schema.snapshot import (
     Column,
     Constraint,
@@ -24,6 +25,9 @@ from pymarten.schema.snapshot import (
 
 _APPLY_CHANGES_LOCK = 4004
 """The advisory lock .NET Marten takes while it changes a schema."""
+
+_BEFORE = "mt_before_rebuild"
+"""The name of a table while its rows move to a new one."""
 
 _VERSION = "mt_version"
 _NEVER_DROPPED = {
@@ -54,6 +58,10 @@ class SchemaPart:
     """The table, if that is what the statements create."""
     refills: Mapping[str, str] = field(default_factory=dict)
     """For columns that hold a copy of other data: the SQL expression for it."""
+    fills: Mapping[str, str] = field(default_factory=dict)
+    """What to do after creating one of the tables."""
+    archived: Mapping[str, str] = field(default_factory=dict)
+    """For tables with a copy of `is_archived`: the SQL expression for it, when all rows move from the table `old`."""
     ignored_indexes: frozenset[str] = frozenset()
     references: tuple[Reference, ...] = ()
     extensions: frozenset[str] = frozenset()
@@ -154,6 +162,12 @@ async def plan(
     may_replace = {name for name, table in wanted.tables.items() if table.source and auto_create is AutoCreate.ALL}
     replaced = obstacles.keys() & may_replace
     updates = _Changes(quoted, actual, wanted, replaced).statements()
+    updates += [
+        rename_schema(statement, quoted)
+        for part in parts
+        for name, statement in part.fills.items()
+        if name not in actual.tables and name in wanted.tables
+    ]
     if missing and updates:
         updates.insert(0, f"create schema if not exists {quoted}")
     updates[:0] = extensions
@@ -238,8 +252,9 @@ def _check_supported(schema: str, wanted: Snapshot, actual: Snapshot) -> None:
     """Refuse to change what .NET made for features that PyMarten does not have. It would destroy them."""
     problems = []
     for name, table in actual.tables.items():
-        if table.partitioned and not wanted.tables[name].partitioned:
-            problems.append(f"{name} is partitioned")
+        if table.partition_key and table.partition_key != wanted.tables[name].partition_key:
+            hint = "; use `partition_archived_streams`" if table.partition_key == BY_ARCHIVED else ""
+            problems.append(f"{name} is partitioned by {table.partition_key}{hint}")
         extra = table.columns.keys() - wanted.tables[name].columns.keys()
         problems += [f"{name} {problem}" for column, problem in _NEVER_DROPPED.items() if column in extra]
     if problems:
@@ -280,6 +295,8 @@ def _with_sources(
     """Add what PostgreSQL does not know about the tables."""
     tables = dict(wanted.tables)
     for part in parts:
+        for name, expression in part.archived.items():
+            tables[name] = replace(tables[name], archived=rename_schema(expression, schema))
         if part.table is None:
             continue
         table = tables[part.table]
@@ -379,7 +396,10 @@ class _Changes:
         self._old = old
         self._new = new
         self._replaced = replaced
-        self._altered = [name for name in old.tables if name in new.tables and name not in replaced]
+        kept = [name for name in old.tables if name in new.tables and name not in replaced]
+        self._rebuilt = [name for name in kept if old.tables[name].partition_key != new.tables[name].partition_key]
+        """These keep their rows, but have to be created again."""
+        self._altered = [name for name in kept if name not in self._rebuilt]
         self._afresh = {
             name: {
                 column
@@ -390,8 +410,9 @@ class _Changes:
         }
 
     def statements(self) -> list[str]:
-        gone = [name for name in self._old.tables if name not in self._altered]
-        made = [name for name in self._new.tables if name not in self._altered]
+        same = {*self._altered, *self._rebuilt}
+        gone = [name for name in self._old.tables if name not in same]
+        made = [name for name in self._new.tables if name not in same]
         # In an order that never leaves anything without what it depends on.
         return [
             *self._drop_foreign_keys(),
@@ -404,6 +425,7 @@ class _Changes:
             *(f"drop table {self._table(self._old.tables[name])}" for name in reversed(gone)),
             *(statement for name in made for statement in self._create(self._new.tables[name])),
             *(statement for name in self._altered for statement in self._alter(name)),
+            *(statement for name in self._rebuilt for statement in self._rebuild(name)),
             *(
                 f"drop function {signature}"
                 for signature in self._old.functions
@@ -464,7 +486,43 @@ class _Changes:
             if constraint.kind != "f"
         ]
         body = ", ".join([*(column.definition for column in table.columns.values()), *constraints])
-        return [f"create table {self._table(table)} ({body})", *(index.definition for index in table.indexes.values())]
+        split = f" partition by {table.partition_key}" if table.partition_key else ""
+        return [
+            f"create table {self._table(table)} ({body}){split}",
+            *(
+                f"create table {self._schema}.{name} partition of {self._table(table)} {bound}"
+                for name, bound in table.partitions.items()
+            ),
+            *(index.definition for index in table.indexes.values()),
+        ]
+
+    def _rebuild(self, name: str) -> list[str]:
+        """Move all rows to a new table."""
+        old, new = self._old.tables[name], self._new.tables[name]
+        before = f"{self._schema}.{_BEFORE}"
+        columns, values = [], []
+        for key, column in new.columns.items():
+            if key == "is_archived" and new.archived:
+                columns.append(column.name)
+                values.append(new.archived)
+            elif key in old.columns and not column.generated:
+                columns.append(column.name)
+                fallback = column.required and column.default
+                values.append(f"coalesce({column.name}, {column.default})" if fallback else column.name)
+        return [
+            f"alter table {self._table(old)} rename to {_BEFORE}",
+            # Their names are needed again.
+            *(f"drop index {self._schema}.{index.name}" for index in old.indexes.values()),
+            *(
+                f"alter table {before} drop constraint {constraint.name}"
+                for constraint in old.constraints.values()
+                if constraint.kind != "f"
+            ),
+            *(f"alter table {self._schema}.{part} rename to {_BEFORE}_{i}" for i, part in enumerate(old.partitions)),
+            *self._create(new),
+            f"insert into {self._table(new)} ({', '.join(columns)}) select {', '.join(values)} from {before} old",
+            f"drop table {before}",
+        ]
 
     def _alter(self, name: str) -> list[str]:
         old, new, afresh = self._old.tables[name], self._new.tables[name], self._afresh[name]

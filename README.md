@@ -434,6 +434,13 @@ A daemon does not go past an event that is still being saved. If you let it, wit
 or `store.advance_high_water_mark_to_latest()`, then also set `StoreOptions(late_events=LateEventDetection())`. The daemon
 then looks for such events, logs them, and builds the documents of their streams again.
 
+In a large store that archives most of its streams, `StoreOptions(partition_archived_streams=True)` keeps archived
+streams and their events in partitions of their own. The first store with this setting copies the existing ones, so do
+that while nothing else runs. Ids of archived streams stay taken, unless you set `strict_stream_ids=False`.
+
+Projections that the daemon runs do not see events of streams that were archived before it got to them. Set
+`include_archived_events = True` on those that should.
+
 ## Listening to changes
 
 A `SessionListener` learns what sessions save, and can add to it first. A `ChangeListener` does the same for the daemon:
@@ -577,8 +584,7 @@ latter, for when an application starts.
 
 ## Not there yet
 
-Async projections of archived events,
-identity map and dirty-tracking sessions, and partitioned tables.
+Identity map and dirty-tracking sessions, and partitions for documents or tenants.
 
 ## Development
 

@@ -9,6 +9,7 @@ from pymarten.naming import shorten
 from pymarten.options import AutoCreate, StoreOptions, StreamIdentity, TenancyStyle
 from pymarten.schema.creation import table_exists
 from pymarten.schema.migration import Reference, SchemaPart, bring_up_to_date
+from pymarten.schema.partitions import by_archived
 from pymarten.schema.snapshot import TEMPORARY
 
 
@@ -22,25 +23,33 @@ def key_table(name: str, column_type: str, options: StoreOptions) -> SchemaPart:
     stream = stream_column(options)
     tenant, by_tenant = (("tenant_id",), "_tenant") if conjoined else ((), "")
     key = ("natural_key_value", *tenant)
+    partitioned = options.partition_archived_streams
+    archived, by_flag = (("is_archived",), "_is_archived") if partitioned else ((), "")
+    own = " and s.tenant_id = old.tenant_id" if conjoined else ""
+    full_key = (*key, *archived)
     columns = [
         f"natural_key_value {column_type} not null",
         f"{stream} {'uuid' if options.stream_identity is StreamIdentity.GUID else 'varchar(250)'} not null",
         *(["tenant_id varchar not null default '*DEFAULT*'"] if conjoined else []),
-        "is_archived boolean default false",
-        f'constraint "{shorten("_".join(("pkey", name, *key)))}" primary key ({", ".join(key)})',
+        f"is_archived boolean {'not null ' if partitioned else ''}default false",
+        f'constraint "{shorten("_".join(("pkey", name, *full_key)))}" primary key ({", ".join(full_key)})',
     ]
+    body = ", ".join(columns)
+    create = by_archived(TEMPORARY, name, body) if partitioned else (f'create table {TEMPORARY}."{name}" ({body})',)
     return SchemaPart(
         (
-            f'create table {TEMPORARY}."{name}" ({", ".join(columns)})',
+            *create,
             f'create index "{shorten(f"idx_{name}_{stream}")}" on {TEMPORARY}."{name}" ({stream})',
         ),
         table=name,
+        # Without partitions, this column is not kept up to date.
+        archived={name: f"(select s.is_archived from {TEMPORARY}.mt_streams s where s.id = old.{stream}{own})"},  # noqa: S608
         references=(
             Reference(
-                shorten(f"fk_{name}_stream{by_tenant}"),
-                (stream, *tenant),
+                shorten(f"fk_{name}_stream{by_tenant}{by_flag}"),
+                (stream, *tenant, *archived),
                 ("mt_streams",),
-                ("id", *tenant),
+                ("id", *tenant, *archived),
                 " ON DELETE CASCADE",
             ),
         ),

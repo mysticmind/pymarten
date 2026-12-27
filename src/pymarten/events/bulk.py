@@ -79,7 +79,7 @@ class BulkEvents:
                     events.append(self._event(new, stream_id, version))
             await self._write_streams(headers)
             for start in range(0, len(events), 1000):
-                await self._write_events(await self._number(events[start : start + 1000]))
+                await self._add_events(await self._number(events[start : start + 1000]))
             count += len(events)
         return count
 
@@ -121,7 +121,7 @@ class BulkEvents:
                     last = event.sequence
             else:
                 own = await self._number(own)
-            await self._write_events(own)
+            await self._add_events(own)
             count += len(own)
         if keep_sequences and count:
             await self._go_on_after(last)
@@ -131,6 +131,25 @@ class BulkEvents:
         expected = UUID if self.context.options.stream_identity is StreamIdentity.GUID else str
         if not isinstance(stream_id, expected):
             raise ConfigurationError(f"{stream_id!r} is no stream id of this store, which uses {expected.__name__}")
+
+    async def append(
+        self, events: Sequence[Event[Any]], aggregate_type: str | None, *, is_new: bool
+    ) -> list[Event[Any]]:
+        """Write events of one stream, which the caller has locked. Returns them with their sequence numbers.
+
+        Tags are only written if they are in the table of events.
+        """
+        stream_id, version = events[-1].stream_id, events[-1].version
+        if is_new:
+            await self._write_streams([_Header(stream_id, version, aggregate_type)])
+        else:
+            update = sql.SQL("update {} set version = %s, timestamp = now() where id = %s and not is_archived{}")
+            own = sql.SQL(" and tenant_id = %s" if self.context.conjoined else "")
+            values = (version, stream_id, self.tenant) if self.context.conjoined else (version, stream_id)
+            await self.connection.execute(update.format(self.context.table("mt_streams"), own), values)
+        events = await self._number(list(events))
+        await self._write_events(events)
+        return events
 
     def _event(self, new: NewEvent[Any], stream_id: StreamId, version: int) -> Event[Any]:
         return Event(
@@ -225,6 +244,9 @@ class BulkEvents:
                     types = self.context.tag_types
                     row.append(hstore_text({types.of(tag).suffix: text_of(tag) for tag in event.tags or ()}) or None)
                 await copy.write_row(row)
+
+    async def _add_events(self, events: Sequence[Event[Any]]) -> None:
+        await self._write_events(events)
         if self.context.tag_types:
             tags = TagStore(self.context, self.tenant)
             async with self.connection.cursor() as cursor:

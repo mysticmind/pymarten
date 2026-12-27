@@ -156,6 +156,18 @@ class StoreOptions:
     ignored_event_indexes: frozenset[str] = frozenset()
     """Indexes that others have added to `mt_events` or `mt_streams`, and that must stay when the schema is updated."""
 
+    partition_archived_streams: bool = False
+    """Keep archived streams and their events in partitions of their own, so that they slow nothing down.
+
+    This pays off for large event stores that archive most streams, and makes each append a little slower. Turning it on
+    copies all events, so do that while nothing else runs. It cannot be turned off again.
+    """
+    strict_stream_ids: bool | None = None
+    """Remember the ids of all streams, so that nobody can start one with the id of an archived stream.
+
+    Only partitions make that possible, so by default, this is on with them.
+    """
+
     tag_storage: TagStorage = TagStorage.TABLES
     auto_discover_tag_types: bool = True
     """Whether typed ids of aggregates, and types of fields marked with `EventTag`, are tag types too."""
@@ -169,6 +181,10 @@ class StoreOptions:
     """Whether to look for events that daemons have missed."""
     initial_data: tuple[Callable[[DocumentStore], Awaitable[None]], ...] = ()
     """What `DocumentStore.populate_initial_data` calls. These functions must not mind data that is already there."""
+
+    @property
+    def has_strict_stream_ids(self) -> bool:
+        return self.partition_archived_streams if self.strict_stream_ids is None else self.strict_stream_ids
 
     def __post_init__(self) -> None:
         check_schema(self.schema)

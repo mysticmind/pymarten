@@ -57,6 +57,7 @@ public static class Tags
             opts.Events.AddEventType<RoomBooked>();
             opts.Events.AddEventType<RoomLeft>();
             if (setup.Contains("hstore")) opts.Events.DcbStorageMode = DcbStorageMode.HStore;
+            opts.Events.UseArchivedStreamPartitioning = setup.Contains("partitions");
             if (setup.Contains("metadata"))
             {
                 opts.Events.MetadataConfig.EnableAll();
@@ -130,6 +131,12 @@ public static class Tags
                 break;
             case "archive":
                 session.Events.ArchiveStream(Guid.Parse(request.Stream!));
+                break;
+            case "unarchive" when request.StringIds:
+                session.Events.UnArchiveStream(request.Stream!);
+                break;
+            case "unarchive":
+                session.Events.UnArchiveStream(Guid.Parse(request.Stream!));
                 break;
             case "assign" when request.StringIds:
                 session.Events.AssignTagWhere(e => e.StreamKey == request.Stream, new GuestId(guest));

@@ -1,6 +1,6 @@
 """Keeps the database in step with the configuration of the store."""
 
-from collections.abc import AsyncGenerator, Awaitable, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable, Iterable
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
@@ -12,6 +12,7 @@ from pymarten.documents.table import document_parts
 from pymarten.errors import SchemaMigrationError, SchemaMismatchError
 from pymarten.events.context import find_tag_types
 from pymarten.events.flat_tables import TableProjection
+from pymarten.events.natural_keys import LookupKey
 from pymarten.events.projections import AggregateSource, ProjectionRegistry, members_of
 from pymarten.events.registry import EventRegistry
 from pymarten.events.slice_index import slice_index_name
@@ -27,11 +28,21 @@ from pymarten.schema.validation import check_can_update
 from pymarten.serialization import JsonSerializer
 
 
-async def update_event_store(connection: AsyncConnection[Any], options: StoreOptions, tags: TagTypes) -> None:
+async def update_event_store(
+    connection: AsyncConnection[Any], options: StoreOptions, tags: TagTypes, natural_keys: Iterable[LookupKey]
+) -> None:
     """Create or update the event store as far as the options allow, in the current transaction."""
     if options.auto_create in (AutoCreate.CREATE_OR_UPDATE, AutoCreate.ALL):
         await check_can_update(connection, options, tags)
-    await bring_up_to_date(connection, options.schema, [event_store(options, tags)], options.auto_create)
+    await bring_up_to_date(connection, options.schema, _event_parts(options, tags, natural_keys), options.auto_create)
+
+
+def _event_parts(options: StoreOptions, tags: TagTypes, natural_keys: Iterable[LookupKey]) -> list[SchemaPart]:
+    keys = list(natural_keys)
+    return [
+        event_store(options, tags, [key.table for key in keys]),
+        *(key_table(key.table, key.column_type, options) for key in keys),
+    ]
 
 
 class MartenStorage:
@@ -134,8 +145,7 @@ class MartenStorage:
     def _parts(self) -> dict[str, list[SchemaPart]]:
         """What each schema should have."""
         options, serializer = self._options, JsonSerializer(self._options.json)
-        parts: list[SchemaPart] = [event_store(options, self._tags)] if self._has_events else []
-        parts += [key_table(key.table, key.column_type, options) for key in self._projections.natural_keys]
+        parts = _event_parts(options, self._tags, self._projections.natural_keys) if self._has_events else []
         for source in (*self._projections.inline, *self._projections.asynchronous):
             if isinstance(source, AggregateSource) and source.grouping is not None and source.grouping.slice_index:
                 id_type = self._documents.mapping_for(source.aggregate_type).id_type

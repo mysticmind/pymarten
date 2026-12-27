@@ -30,6 +30,7 @@ from pymarten.errors import (
 )
 from pymarten.events.aggregation import Aggregator
 from pymarten.events.boundaries import EventBoundary, route, with_inferred_tags
+from pymarten.events.bulk import BulkEvents
 from pymarten.events.compacting import Compaction, check_progress, write_compaction
 from pymarten.events.context import EventStoreContext
 from pymarten.events.document_events import DocumentEvents, find_events, slice_index_of
@@ -51,6 +52,7 @@ from pymarten.schema.validation import APPEND_FUNCTION
 from pymarten.telemetry import measure_fetch
 
 # Raised by the append function itself.
+_LIVE_STREAM = "MT004"
 _ARCHIVED_STREAM = "MT001"
 _VERSION_MISMATCH = "MT003"
 
@@ -65,7 +67,9 @@ type StreamReference = StreamId | int | RootModel[Any]
 _LOCK_TIMEOUT = "30s"
 _EMPTY = UUID(int=0)
 _STREAM_IDENTITIES = "mt_streams_identity"
-"""Only there if .NET has `EnableStrictStreamIdentityEnforcement`."""
+"""Only there with strict stream ids."""
+_STREAM_TABLES = ("mt_streams", "mt_streams_default", _STREAM_IDENTITIES)
+"""Those of which one refuses a stream that is there already."""
 
 
 class QueryEventStore:
@@ -239,15 +243,21 @@ class QueryEventStore:
         identity = plain(document_id)
         if not self._reader.storage.registry.mapping_for(model).is_own_id(identity):
             raise ConfigurationError(f"{document_id!r} is not an id of {model.__name__}")
+        archived = source.include_archived_events
         if source.grouping is None:
-            events = [event for event in await self.fetch_stream(identity) if source.handles(event)]
+            own = [sql.SQL("stream_id = %(id)s and not is_skipped")]
+            if not archived:
+                own.append(sql.SQL("not is_archived"))
+            rows = await self._fetch_events(own, {"id": identity}, order="seq_id")
+            events = [event for event in [await self._context.read_event(row) for row in rows] if source.handles(event)]
             return DocumentEvents([event for event in events if event.sequence > after][:limit], is_complete=True)
         await self._context.prepare()
         if source.identity_access is IdentityAccess.SCAN_ONLY and scan_window is not None:
             types = self._context.registry.aliases_of(tuple(source.event_types) or (BaseModel,))
-            in_range = sql.SQL("seq_id > %(after)s and type = any(%(types)s) and not is_archived and not is_skipped")
+            in_range = sql.SQL("seq_id > %(after)s and type = any(%(types)s) and not is_skipped")
+            conditions = [in_range] if archived else [in_range, sql.SQL("not is_archived")]
             values = {"after": after, "types": types}
-            rows = await self._fetch_events([in_range], values, order="seq_id", limit=scan_window)
+            rows = await self._fetch_events(conditions, values, order="seq_id", limit=scan_window)
             events = [await self._context.read_event(row) for row in rows]
             if source.grouping.tag_types:
                 async with self._connection() as connection, connection.cursor(row_factory=dict_row) as cursor:
@@ -364,7 +374,7 @@ class QueryEventStore:
         return self._context.projections.source_of(aggregate_type)
 
     async def _fetch_stream_row(self, stream_id: StreamId, *, lock: bool = False) -> DictRow | None:
-        query = sql.SQL("select * from {table} where id = %(id)s{tenant}{lock}").format(
+        query = sql.SQL("select * from {table} where id = %(id)s{tenant} order by is_archived limit 1{lock}").format(
             table=self._context.table("mt_streams"),
             tenant=sql.SQL(" and tenant_id = %(tenant)s" if self._context.conjoined else ""),
             lock=sql.SQL(" for update" if lock else ""),
@@ -942,7 +952,7 @@ class EventStore(QueryEventStore):
             await self._write_changes(cursor)
             appended = await self._append_all(cursor, drawn)
             await self._write_archiving(cursor)
-            if appended and self._archiving:
+            if appended and self._archiving and not self._context.schema.partitioned:
                 query = sql.SQL("update {} set is_archived = false where seq_id = any(%s) and is_archived")
                 table = self._context.table("mt_events")
                 await cursor.execute(query.format(table), ([event.sequence for event in appended],))
@@ -957,7 +967,13 @@ class EventStore(QueryEventStore):
                 function=self._context.table("mt_archive_stream" if archived else "mt_unarchive_stream"),
                 tenant=sql.SQL(", %(tenant)s::varchar" if self._context.conjoined else ""),
             )
-            await cursor.execute(query, {"id": stream_id, "tenant": self._tenant_id})
+            try:
+                await cursor.execute(query, {"id": stream_id, "tenant": self._tenant_id})
+            except DatabaseError as error:
+                # Without strict ids, a stream can have the id of an archived one.
+                if error.sqlstate == _LIVE_STREAM or isinstance(error, UniqueViolation):
+                    raise StreamAlreadyExistsError(stream_id) from error
+                raise
 
     async def _delete_stream(self, cursor: AsyncCursor[Any], stream_id: StreamId) -> None:
         await self._tags.forget_stream(cursor, stream_id)
@@ -1019,7 +1035,7 @@ class EventStore(QueryEventStore):
         self._assignments.clear()
 
     async def _check_version(self, cursor: AsyncCursor[Any], stream: PendingStream) -> None:
-        query = sql.SQL("select version from {table} where id = %(id)s{tenant}").format(
+        query = sql.SQL("select version from {table} where id = %(id)s{tenant} order by is_archived limit 1").format(
             table=self._context.table("mt_streams"),
             tenant=sql.SQL(" and tenant_id = %(tenant)s" if self._context.conjoined else ""),
         )
@@ -1039,6 +1055,9 @@ class EventStore(QueryEventStore):
     async def _append(self, cursor: AsyncCursor[Any], stream: PendingStream) -> tuple[int, list[int]]:
         """Append one stream's events. Returns its new version, and the sequence number of each event."""
         self._context.check_can_append()
+        reuses_ids = self._context.schema.partitioned and not self._context.options.has_strict_stream_ids
+        if reuses_ids and (appended := await self._append_beside_archived(cursor, stream)):
+            return appended[-1].version, [event.sequence for event in appended]
         events, metadata = stream.events, self._metadata
         empty = [None] * len(events)
         contents = [self._context.write_data(event.data) for event in events]
@@ -1073,6 +1092,30 @@ class EventStore(QueryEventStore):
         version, *sequences = result
         return version, sequences
 
+    async def _append_beside_archived(self, cursor: AsyncCursor[Any], stream: PendingStream) -> list[Event[Any]]:
+        """Append to a stream if there is an archived one with its id. The append function cannot tell them apart."""
+        query = sql.SQL("select is_archived, version from {} where id = %(id)s{} for no key update").format(
+            self._context.table("mt_streams"),
+            sql.SQL(" and tenant_id = %(tenant)s" if self._context.conjoined else ""),
+        )
+        await cursor.execute(query, {"id": stream.id, "tenant": self._tenant_id})
+        versions: dict[bool, int] = dict(await cursor.fetchall())
+        if True not in versions:
+            return []
+        live = versions.get(False)
+        if stream.is_new and live is not None:
+            raise StreamAlreadyExistsError(stream.id)
+        if live is None and not stream.is_new:
+            raise ArchivedStreamError(stream.id)
+        first = (live or 0) + 1
+        if stream.expected_version not in (None, first - 1):
+            raise StreamVersionError(stream.id)
+        events = [self._as_event(stream.id, event, first + i, 0) for i, event in enumerate(stream.events)]
+        bulk = BulkEvents(self._context, cursor.connection, self._tenant_id)
+        events = await bulk.append(events, stream.aggregate_type, is_new=live is None)
+        await self._tags.add_all(cursor, events)
+        return events
+
     def _tag_arguments(self, events: Sequence[NewEvent[Any]]) -> dict[str, tuple[str, object]]:
         """The first tag of each type for each event, or `None`."""
         types = self._context.tag_types
@@ -1091,7 +1134,7 @@ def _translate(error: DatabaseError, stream: PendingStream) -> Exception | None:
     if error.sqlstate == _ARCHIVED_STREAM:
         return ArchivedStreamError(stream.id)
     # Two sessions can both find the id free. The later one then fails on the primary key instead.
-    lost_race = isinstance(error, UniqueViolation) and error.diag.table_name == "mt_streams"
+    lost_race = isinstance(error, UniqueViolation) and error.diag.table_name in _STREAM_TABLES
     if error.sqlstate == _VERSION_MISMATCH or lost_race:
         return StreamAlreadyExistsError(stream.id) if stream.is_new else StreamVersionError(stream.id)
     return None

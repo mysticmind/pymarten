@@ -98,9 +98,16 @@ def schemas(dotnet_marten: DotnetMarten, marten_databases: MartenDatabases) -> S
     return Schemas(dotnet_marten, marten_databases.empty())
 
 
-@pytest.fixture
-async def store(schemas: Schemas, options: StoreOptions) -> AsyncIterator[DocumentStore]:
-    options = replace(options, schema=schemas.ours, auto_create=AutoCreate.CREATE_OR_UPDATE)
+@pytest.fixture(params=[False, True], ids=["whole", "partitions"])
+async def store(
+    schemas: Schemas, options: StoreOptions, request: pytest.FixtureRequest
+) -> AsyncIterator[DocumentStore]:
+    options = replace(
+        options,
+        schema=schemas.ours,
+        auto_create=AutoCreate.CREATE_OR_UPDATE,
+        partition_archived_streams=request.param,
+    )
     store = DocumentStore(schemas.conninfo, options)
     models: list[type[BaseModel]] = (
         [KeyedCabin] if options.stream_identity is StreamIdentity.STRING else [Cabin, CabinNumber, CabinSerial]
@@ -140,6 +147,7 @@ async def test_natural_keys(
             stream=stream,
             taken=code,
             number=number,
+            setup=["partitions"] if store.options.partition_archived_streams else [],
         )
 
     keyed = options.stream_identity is StreamIdentity.STRING

@@ -97,6 +97,7 @@ class Dotnet:
         self._tenant = tenant
         self._setup = ["hstore"] if options.tag_storage is TagStorage.HSTORE else []
         self._setup += ["metadata"] if options.event_metadata else []
+        self._setup += ["partitions"] if options.partition_archived_streams else []
 
     def __call__(
         self,
@@ -130,6 +131,7 @@ def schemas(dotnet_marten: DotnetMarten, marten_databases: MartenDatabases) -> S
     return Schemas(dotnet_marten, marten_databases.empty())
 
 
+@pytest.mark.parametrize("partitioned", [True, False])
 @pytest.mark.parametrize("metadata", [True, False])
 async def test_the_schema_is_the_same(
     dotnet_marten: DotnetMarten,
@@ -138,6 +140,7 @@ async def test_the_schema_is_the_same(
     tenant: str | None,
     tag_storage: TagStorage,
     metadata: bool,
+    partitioned: bool,
 ) -> None:
     options = replace(
         options,
@@ -145,6 +148,7 @@ async def test_the_schema_is_the_same(
         auto_create=AutoCreate.CREATE_OR_UPDATE,
         tag_storage=tag_storage,
         event_metadata=metadata,
+        partition_archived_streams=partitioned,
     )
     dotnet = Dotnet(dotnet_marten, schemas.conninfo, options, tenant)
     dotnet("setup", schema=schemas.theirs)
@@ -162,12 +166,24 @@ async def test_the_schema_is_the_same(
 
 def only_tags(rows: list[Any]) -> list[Any]:
     """.NET may have created other things already, such as tables for documents."""
-    return [row for row in rows if "tag" in str(row) or "mt_quick_append_events" in str(row) or "mt_events" in str(row)]
+    return [
+        row
+        for row in rows
+        if any(name in str(row) for name in ("tag", "mt_quick_append_events", "mt_events", "mt_streams"))
+    ]
 
 
-@pytest.fixture
-async def store(schemas: Schemas, options: StoreOptions, tag_storage: TagStorage) -> AsyncIterator[DocumentStore]:
-    options = replace(options, schema=schemas.ours, auto_create=AutoCreate.CREATE_OR_UPDATE, tag_storage=tag_storage)
+@pytest.fixture(params=[False, True], ids=["whole", "partitions"])
+async def store(
+    schemas: Schemas, options: StoreOptions, tag_storage: TagStorage, request: pytest.FixtureRequest
+) -> AsyncIterator[DocumentStore]:
+    options = replace(
+        options,
+        schema=schemas.ours,
+        auto_create=AutoCreate.CREATE_OR_UPDATE,
+        tag_storage=tag_storage,
+        partition_archived_streams=request.param,
+    )
     async with open_store(schemas.conninfo, options) as store:
         await store.storage.apply_all_configured_changes_to_database()
         yield store
@@ -245,3 +261,52 @@ async def test_each_side_can_go_on_after_the_other(store: DocumentStore, dotnet:
             assert boundary.aggregate == Stay(count=expected + 1)
             boundary.append(NewEvent(RoomBooked(name="Ann"), tags=[guest]))
             await session.save_changes()
+
+
+async def test_archived_streams_move_with_their_tags(
+    store: DocumentStore, dotnet: Dotnet, tenant: str | None, options: StoreOptions
+) -> None:
+    guest, stream = GuestId(uuid4()), new_stream_id(options)
+    dotnet("append", guest, stream=stream)
+    for ours in (True, False):
+        for start in ("archive", "unarchive"):
+            if ours:
+                async with store.lightweight_session(tenant=tenant) as session:
+                    change = session.events.archive_stream if start == "archive" else session.events.unarchive_stream
+                    change(stream)
+                    await session.save_changes()
+            else:
+                dotnet(start, guest, stream=stream)
+            async with store.query_session(tenant=tenant) as session:
+                events = await session.events.query_by_tags(TagQuery(guest), include_tags=True)
+                assert [event.tags for event in events] == ([] if start == "archive" else [(guest,)])
+            assert len(dotnet("read", guest)["events"]) == (start == "unarchive")
+
+
+async def test_each_side_adds_partitions_to_what_the_other_has_made(
+    dotnet_marten: DotnetMarten, schemas: Schemas, options: StoreOptions, tenant: str | None, tag_storage: TagStorage
+) -> None:
+    whole = replace(options, auto_create=AutoCreate.CREATE_OR_UPDATE, tag_storage=tag_storage)
+    split = replace(whole, partition_archived_streams=True)
+    guest, stream = GuestId(uuid4()), new_stream_id(options)
+
+    ours = replace(split, schema=schemas.ours)
+    Dotnet(dotnet_marten, schemas.conninfo, replace(whole, schema=schemas.ours), tenant)("append", guest, stream=stream)
+    async with open_store(schemas.conninfo, ours) as store:
+        await store.storage.apply_all_configured_changes_to_database()
+        dotnet = Dotnet(dotnet_marten, schemas.conninfo, ours, tenant)
+        dotnet("check")
+        dotnet("append", guest, stream=stream)
+        assert len(dotnet("read", guest)["events"]) == 2
+
+    theirs = replace(split, schema=schemas.theirs)
+    async with (
+        open_store(schemas.conninfo, replace(whole, schema=schemas.theirs)) as store,
+        store.lightweight_session(tenant=tenant) as session,
+    ):
+        session.events.append(stream, NewEvent(RoomBooked(name="Ann"), tags=[guest]))
+        await session.save_changes()
+    Dotnet(dotnet_marten, schemas.conninfo, theirs, tenant)("setup")
+    async with open_store(schemas.conninfo, theirs) as store, store.query_session(tenant=tenant) as session:
+        await store.storage.assert_database_matches_configuration()
+        assert len(await session.events.query_by_tags(TagQuery(guest))) == 1

@@ -4,6 +4,7 @@ The SQL is .NET Marten's own, exported by tests/compat/dotnet/SchemaExport.
 """
 
 import re
+from collections.abc import Iterable
 from functools import cache
 from importlib.resources import files
 from typing import Any
@@ -13,6 +14,7 @@ from psycopg import AsyncConnection
 from pymarten.events.tags import TagTypes
 from pymarten.options import StoreOptions, StreamIdentity, TagStorage, TenancyStyle
 from pymarten.schema.migration import SchemaPart
+from pymarten.schema.partitions import IDENTITIES, fill_identities, with_partitions, with_strict_ids
 from pymarten.schema.snapshot import TEMPORARY
 from pymarten.schema.tags import with_tags
 
@@ -33,11 +35,24 @@ def _event_script(options: StoreOptions) -> str:
     return _read(f"{identity}_{tenancy}{metadata}").partition("$$;")[2]
 
 
-def event_store(options: StoreOptions, tags: TagTypes) -> SchemaPart:
-    """The event store, with the functions that documents need as well."""
+def event_store(options: StoreOptions, tags: TagTypes, key_tables: Iterable[str] = ()) -> SchemaPart:
+    """The event store, with the functions that documents need as well. `key_tables` are those of natural keys."""
     hstore = bool(tags) and options.tag_storage is TagStorage.HSTORE
+    script = with_tags(_event_script(options), options, tags)
+    fills, archived = {}, {}
+    if options.partition_archived_streams:
+        script = with_partitions(script, options, tags, key_tables)
+        if not hstore:
+            events = _PUBLIC.sub(TEMPORARY, "public.mt_events")
+            flag = f"(select e.is_archived from {events} e where e.seq_id = old.seq_id)"  # noqa: S608
+            archived = {tag.table: flag for tag in tags}
+    if options.has_strict_stream_ids:
+        script = with_strict_ids(script, options)
+        fills[IDENTITIES] = _PUBLIC.sub(TEMPORARY, fill_identities(options))
     return SchemaPart(
-        (_PUBLIC.sub(TEMPORARY, with_tags(_event_script(options), options, tags)),),
+        (_PUBLIC.sub(TEMPORARY, script),),
+        fills=fills,
+        archived=archived,
         ignored_indexes=options.ignored_event_indexes,
         extensions=frozenset({"hstore"}) if hstore else frozenset(),
     )
