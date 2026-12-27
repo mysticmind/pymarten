@@ -85,6 +85,14 @@ class ProjectionsBehindError(MartenError, TimeoutError):
         self.behind = behind
 
 
+class ParkedLimitReachedError(MartenError):
+    """So many documents of a projection failed that the projection itself must be wrong. It stops instead."""
+
+    def __init__(self, projection: str, reason: str) -> None:
+        super().__init__(f"{projection} {reason}. Fix it, or replay or discard what is parked.")
+        self.projection = projection
+
+
 class DocumentAlreadyExistsError(MartenError):
     """A document was inserted with an id, or another unique value, that is already in use."""
 

@@ -524,8 +524,12 @@ row has not changed, and both use the same advisory locks to divide the work. Th
 - One transaction holds a batch of events, its documents and the progress. So each event is applied exactly once.
 - The high-water mark waits at a gap for as long as an open transaction could fill it, with the evidence .NET uses. It also
   waits for every prepared transaction in the database, because one can have drawn a number without leaving a trace.
-- A failing projection is tried again, with growing delays. .NET sets the failing document aside ("parking") and goes
-  on. PyMarten does not run a projection that has parked documents, because it would skip their events.
+- A single-stream projection that fails parks the document, with the rows and rules of .NET. What is parked is read from
+  the database for each batch, so either side can park, replay and discard.
+- **A .NET daemon in Solo mode takes no locks, and remembers what is parked.** Replay or discard there while it runs, or
+  it will not notice, and hold back later events. In HotCold mode PyMarten sees its lock, and asks it to do the work.
+- Other projections are tried again, with growing delays. In .NET, some multi-stream projections can park too. PyMarten
+  does not run those while they have parked documents, because it would skip their events.
 - A subscription that starts from the present skips what was appended while no daemon ran, as in .NET. The present is noted
   before `start()` returns, so later events are never missed. A lost connection does not move it.
 - A floor in `mt_event_projection_floors` applies to all versions of a projection or subscription, and wins over the start

@@ -339,10 +339,17 @@ class AggregateSource[T: BaseModel]:
     lifecycle: ProjectionLifecycle
     grouping: MultiStreamProjection[T] | None = None
     """How events are grouped, unless it is by stream."""
+    projection_type: type | None = None
+    """The class that holds the methods, unless the aggregate has them itself."""
 
     @property
     def event_types(self) -> list[type]:
         return [*self.aggregator.event_types, *(self.grouping.event_types if self.grouping else [])]
+
+    @property
+    def can_park(self) -> bool:
+        """Whether one document can be set aside, because its events can be found again."""
+        return self.grouping is None
 
     def teardown_documents(self) -> list[type[BaseModel]]:
         return [self.aggregate_type]
@@ -393,7 +400,9 @@ class ProjectionRegistry:
                 if grouping and lifecycle is ProjectionLifecycle.LIVE:
                     raise ConfigurationError(f"{projection.name} cannot be live, because it has many streams")
                 self._add_aggregate(
-                    AggregateSource(projection.name, model, Aggregator(model, projection), lifecycle, grouping)
+                    AggregateSource(
+                        projection.name, model, Aggregator(model, projection), lifecycle, grouping, type(projection)
+                    )
                 )
             case _:
                 raise ConfigurationError(f"{projection.name} must derive from one of the projection classes")
@@ -435,7 +444,7 @@ class ProjectionRegistry:
             elif isinstance(runnable, EventProjection):
                 found = type(runnable) is projection
             else:
-                found = projection in (runnable.aggregate_type, type(runnable.grouping))
+                found = projection in (runnable.aggregate_type, runnable.projection_type)
             if found:
                 return runnable
         raise ConfigurationError(f"there is no inline or async projection for {projection!r}")

@@ -1,0 +1,224 @@
+"""Parking: setting aside a document whose projection fails, so that the others can go on.
+
+A parked document stays as it was before the events that failed, and later events wait for it. As in .NET, it is then
+either replayed, once the projection is fixed, or its failing events are discarded.
+"""
+
+from collections.abc import Sequence
+from dataclasses import dataclass
+from datetime import datetime
+from enum import Enum
+from typing import Any
+from uuid import UUID
+
+from psycopg import AsyncConnection, sql
+from psycopg.rows import dict_row, scalar_row
+
+from pymarten.errors import ConfigurationError, SerializationError, StreamId
+from pymarten.events.context import EventStoreContext
+from pymarten.events.model import Event
+
+_TABLE = "mt_parked_identities"
+_OWN = sql.SQL("projection_name = %(name)s and projection_version = 1 and shard_key = 'All'")
+_ONE = sql.SQL("{} and tenant_id = %(tenant)s and identity = %(identity)s").format(_OWN)
+
+
+class ParkedAction(Enum):
+    """What should happen to a parked document."""
+
+    REPLAY = "Replay"
+    """Build it again from all of its events."""
+    DISCARD = "Discard"
+    """The same, but without the events that still fail. Each of them gets a `DeadLetterEvent`."""
+
+
+class ParkedOutcome(Enum):
+    REPLAYED = "Replayed"
+    DISCARDED = "Discarded"
+    FAILED_AGAIN = "FailedAgain"
+    """It is still parked."""
+    NOT_PARKED = "NotParked"
+    REQUESTED = "Requested"
+    """Another process runs the projection. It was asked to do this, which takes a few seconds."""
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ParkedIdentity:
+    """A document that is set aside."""
+
+    projection_name: str
+    tenant_id: str
+    identity: StreamId
+    first_failing_sequence: int
+    resume_after: int
+    """The document has all of its events up to this sequence number."""
+    failure_category: str
+    exception_type: str | None
+    exception_message: str | None
+    event_type: str | None
+    event_id: UUID | None
+    parked_at: datetime
+    replay_attempts: int
+    last_attempt_at: datetime | None
+    last_attempt_error: str | None
+    requested_action: ParkedAction | None
+    """What a daemon was asked to do, and has not done yet."""
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ParkedResult:
+    """What became of a parked document."""
+
+    identity: StreamId
+    tenant_id: str
+    outcome: ParkedOutcome
+    error: Exception | None = None
+    """Why it failed again."""
+
+
+@dataclass(frozen=True, slots=True)
+class Failure:
+    """An event that could not be read, or not be applied. If it could not be read, its data is `None`."""
+
+    event: Event[Any]
+    error: Exception
+
+    @property
+    def category(self) -> str:
+        unreadable = self.event.data is None and isinstance(self.error, SerializationError)
+        return "EventSerialization" if unreadable else "ApplyEvent"
+
+
+class ParkingLot:
+    """The table of parked documents. All methods work within the caller's transaction."""
+
+    def __init__(self, context: EventStoreContext) -> None:
+        self._context = context
+
+    async def fetch(
+        self, connection: AsyncConnection[Any], name: str | None = None, tenant: str | None = None
+    ) -> list[ParkedIdentity]:
+        """The parked documents, starting with the oldest."""
+        if not await self.exists(connection):
+            return []
+        query = sql.SQL(
+            "select * from {} where (%(name)s::text is null or projection_name = %(name)s)"
+            " and (%(tenant)s::text is null or tenant_id = %(tenant)s) order by parked_at, first_failing_seq, identity"
+        ).format(self._table)
+        async with connection.cursor(row_factory=dict_row) as cursor:
+            await cursor.execute(query, {"name": name, "tenant": tenant})
+            return [
+                ParkedIdentity(
+                    projection_name=row["projection_name"],
+                    tenant_id=row["tenant_id"],
+                    identity=UUID(row["identity"]) if row["identity_type"] == "guid" else row["identity"],
+                    first_failing_sequence=row["first_failing_seq"],
+                    resume_after=row["resume_after"],
+                    failure_category=row["failure_category"],
+                    exception_type=row["exception_type"],
+                    exception_message=row["exception_message"],
+                    event_type=row["event_type"],
+                    event_id=row["event_id"],
+                    parked_at=row["parked_at"],
+                    replay_attempts=row["replay_attempts"],
+                    last_attempt_at=row["last_attempt_at"],
+                    last_attempt_error=row["last_attempt_error"],
+                    requested_action=ParkedAction(row["requested_action"]) if row["requested_action"] else None,
+                )
+                for row in await cursor.fetchall()
+            ]
+
+    async def held(self, connection: AsyncConnection[Any], name: str) -> set[tuple[str, str]]:
+        """The tenants and ids of the documents of a projection that are parked."""
+        if not await self.exists(connection):
+            return set()
+        query = sql.SQL("select tenant_id, identity from {} where {}").format(self._table, _OWN)
+        async with connection.cursor(row_factory=dict_row) as cursor:
+            await cursor.execute(query, {"name": name})
+            return {(row["tenant_id"], row["identity"]) for row in await cursor.fetchall()}
+
+    async def is_held(self, connection: AsyncConnection[Any], name: str, tenant: str, identity: StreamId) -> bool:
+        return (tenant, str(identity)) in await self.held(connection, name)
+
+    async def park(
+        self, connection: AsyncConnection[Any], name: str, resume_after: int, failures: Sequence[Failure]
+    ) -> None:
+        if not await self.exists(connection):
+            raise ConfigurationError(f"the event store has no table {_TABLE}; update it with a current version of .NET")
+        query = sql.SQL("""
+            insert into {} (projection_name, projection_version, shard_key, tenant_id, identity, identity_type,
+                first_failing_seq, resume_after, failure_category, exception_type, exception_message, event_type,
+                event_id, failing_stream)
+            values (%(name)s, 1, 'All', %(tenant)s, %(identity)s, %(kind)s, %(sequence)s, %(resume_after)s,
+                %(category)s, %(error_type)s, %(message)s, %(event_type)s, %(event_id)s, %(identity)s)
+            """).format(self._table)
+        async with connection.cursor() as cursor:
+            values = [
+                {
+                    "name": name,
+                    "tenant": failure.event.tenant_id,
+                    "identity": str(failure.event.stream_id),
+                    "kind": "guid" if isinstance(failure.event.stream_id, UUID) else "string",
+                    "sequence": failure.event.sequence,
+                    "resume_after": resume_after,
+                    "category": failure.category,
+                    "error_type": f"{type(failure.error).__module__}.{type(failure.error).__qualname__}",
+                    "message": _storable(failure.error),
+                    "event_type": failure.event.type_name,
+                    "event_id": failure.event.id,
+                }
+                for failure in failures
+            ]
+            await cursor.executemany(query, values)
+        await self._count(connection, name)
+
+    async def unpark(self, connection: AsyncConnection[Any], name: str, tenant: str, identity: StreamId) -> None:
+        query = sql.SQL("delete from {} where {}").format(self._table, _ONE)
+        await connection.execute(query, {"name": name, "tenant": tenant, "identity": str(identity)})
+        await self._count(connection, name)
+
+    async def clear(self, connection: AsyncConnection[Any], name: str) -> None:
+        if await self.exists(connection):
+            await connection.execute(sql.SQL("delete from {} where {}").format(self._table, _OWN), {"name": name})
+            await self._count(connection, name)
+
+    async def note_attempt(
+        self, connection: AsyncConnection[Any], name: str, tenant: str, identity: StreamId, error: Exception
+    ) -> None:
+        """Record that a replay failed. This also answers a request for it."""
+        query = sql.SQL(
+            "update {} set replay_attempts = replay_attempts + 1, last_attempt_at = transaction_timestamp(),"
+            " last_attempt_error = %(error)s, requested_action = null, requested_at = null where {}"
+        ).format(self._table, _ONE)
+        values = {"name": name, "tenant": tenant, "identity": str(identity), "error": _storable(error)}
+        await connection.execute(query, values)
+
+    async def request(
+        self, connection: AsyncConnection[Any], name: str, tenant: str, identity: StreamId, action: ParkedAction
+    ) -> bool:
+        """Ask whoever runs the projection to replay or discard. Returns whether there is such a parked document."""
+        query = sql.SQL(
+            "update {} set requested_action = %(action)s, requested_at = transaction_timestamp() where {}"
+        ).format(self._table, _ONE)
+        values = {"name": name, "tenant": tenant, "identity": str(identity), "action": action.value}
+        return (await connection.execute(query, values)).rowcount > 0
+
+    async def exists(self, connection: AsyncConnection[Any]) -> bool:
+        return await self._context.has_table(connection, _TABLE)
+
+    async def _count(self, connection: AsyncConnection[Any], name: str) -> None:
+        """Keep the number that .NET shows with the progress."""
+        query = sql.SQL(
+            "update {} set parked_count = (select count(*) from {} where {}) where name = %(shard)s"
+        ).format(self._context.table("mt_event_progression"), self._table, _OWN)
+        async with connection.cursor(row_factory=scalar_row) as cursor:
+            await cursor.execute(query, {"name": name, "shard": f"{name}:All"})
+
+    @property
+    def _table(self) -> sql.Identifier:
+        return self._context.table(_TABLE)
+
+
+def _storable(error: Exception) -> str:
+    """The message of an error. PostgreSQL has no text with null characters."""
+    return str(error).replace("\0", "")

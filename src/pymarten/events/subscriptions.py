@@ -92,6 +92,21 @@ class DeadLetterEvent(BaseModel):
     exception_message: str
 
 
+def dead_letter(projection: str, event: Event[Any], error: Exception) -> DeadLetterEvent:
+    data_type = event.type_name if event.data is None else type(event.data).__name__
+    kind = type(error).__name__
+    return DeadLetterEvent(
+        id=uuid7(),
+        projection_name=projection,
+        shard_name="All",
+        timestamp=datetime.now(UTC),
+        event_sequence=event.sequence,
+        tenant_id=event.tenant_id,
+        exception_type=kind,
+        exception_message=f"Failure to apply event #{event.sequence} Id({event.id}) ({data_type}): {kind}: {error}",
+    )
+
+
 class ChangeListener:
     """Learns when the work on a range of events is saved. Override what you need."""
 
@@ -117,20 +132,7 @@ class SubscriptionController:
 
     def record_dead_letter_event(self, event: Event[Any], error: Exception) -> None:
         """Skip an event, and store a `DeadLetterEvent` about it."""
-        kind = type(error).__name__
-        self._session.store(
-            DeadLetterEvent(
-                id=uuid7(),
-                projection_name=self._subscription.name,
-                shard_name="All",
-                timestamp=datetime.now(UTC),
-                event_sequence=event.sequence,
-                tenant_id=event.tenant_id,
-                exception_type=kind,
-                exception_message=f"Failure to apply event #{event.sequence} Id({event.id})"
-                f" ({type(event.data).__name__}): {kind}: {error}",
-            )
-        )
+        self._session.store(dead_letter(self._subscription.name, event, error))
 
     def report_critical_failure(self, error: Exception, last_processed: int) -> None:
         """Stop after the event with this sequence number, and save what was done until then.

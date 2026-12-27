@@ -1,9 +1,10 @@
 """Applies events to projected documents, in a transaction of the caller."""
 
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any, LiteralString
 
+import psycopg
 from psycopg import AsyncConnection
 from pydantic import BaseModel
 
@@ -13,7 +14,9 @@ from pymarten.documents.storage import DocumentId, check_id, known_version, reme
 from pymarten.errors import StreamId
 from pymarten.events.aggregation import Aggregator
 from pymarten.events.model import Event
+from pymarten.events.parking import Failure
 from pymarten.events.projections import AggregateSource, EventProjection, MultiStreamProjection, Runnable
+from pymarten.events.subscriptions import dead_letter
 from pymarten.serialization import JsonSerializer
 
 if TYPE_CHECKING:
@@ -49,13 +52,21 @@ class ProjectionRunner:
     """The changes that some events make to projected documents."""
 
     def __init__(
-        self, session: DocumentSession, reader: Reader, connection: AsyncConnection[Any], *, inline: bool
+        self,
+        session: DocumentSession,
+        reader: Reader,
+        connection: AsyncConnection[Any],
+        *,
+        inline: bool,
+        failures: list[Failure] | None = None,
     ) -> None:
         self._session = session
         self._reader = reader
         self._connection = connection
         self._inline = inline
         """Whether the events were appended just now, by this transaction. Otherwise, they come from the daemon."""
+        self._failures = failures
+        """Collects the failures of single documents, if they are to be parked."""
 
     async def run(self, projection: Runnable, events: Sequence[Event[Any]]) -> list[Change]:
         """Run one projection, and return the changes it asks for. An event projection makes them in the session."""
@@ -97,9 +108,51 @@ class ProjectionRunner:
             elif known + 1 < group[0].version:
                 # The snapshot lacks earlier events, perhaps because they were saved before it was registered.
                 group = await self._session.events.fetch_stream(stream_id, from_version=known + 1)
-            after = fold_onto(self._reader, aggregator, before, group)
+            started: list[Event[Any]] = []
+            try:
+                after = aggregator.fold(_noting(group, started), before)
+            except Exception as error:
+                if self._failures is None or not is_own_fault(error):
+                    raise
+                self._failures.append(Failure(started[-1], error))
+                continue
+            if after is not None:
+                remember_version(self._reader.storage.registry.mapping_for(type(after)), after, group[-1].version)
             changes += self._change(stream_id, before, after)
         return changes
+
+    async def refold[T: BaseModel](
+        self,
+        source: AggregateSource[T],
+        stream_id: StreamId,
+        events: Sequence[Event[Any]],
+        unreadable: Sequence[Failure],
+        *,
+        discard: bool,
+    ) -> list[Change]:
+        """Build one document again from all of its events. What fails is raised, or else dropped with a dead letter."""
+        if unreadable and not discard:
+            raise unreadable[0].error
+        failures = list(unreadable)
+        after: T | None = None
+        applied = 0
+        for event in events:
+            # The method that fails can leave the aggregate half changed.
+            before = after.model_copy(deep=True) if discard and after is not None else None
+            try:
+                after = source.aggregator.fold([as_stored(event, self._reader.storage.serializer)], after)
+            except Exception as error:
+                if not discard or not is_own_fault(error):
+                    raise
+                failures.append(Failure(event, error))
+                after = before
+            else:
+                applied = event.version
+        self._session.store(*[dead_letter(source.name, failure.event, failure.error) for failure in failures])
+        if after is not None:
+            remember_version(self._reader.storage.registry.mapping_for(type(after)), after, applied)
+        stored = await self._stored(source.aggregate_type, [stream_id])
+        return self._change(stream_id, stored.get(stream_id), after)
 
     async def _groups[T: BaseModel](
         self, source: AggregateSource[T], grouping: MultiStreamProjection[T], events: list[Event[Any]]
@@ -140,3 +193,14 @@ class ProjectionRunner:
         if after is not None:
             return [WriteDocument(after, Write.OVERWRITE, expected=version_of(self._reader, after))]
         return [DeleteDocument(type(before), document_id)] if before is not None else []
+
+
+def _noting(events: Sequence[Event[Any]], started: list[Event[Any]]) -> Iterator[Event[Any]]:
+    for event in events:
+        started.append(event)
+        yield event
+
+
+def is_own_fault(error: Exception) -> bool:
+    """Whether an event or the code for it is wrong. Trouble with the database concerns all documents."""
+    return not isinstance(error, psycopg.Error)

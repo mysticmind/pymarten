@@ -5,6 +5,7 @@
 import asyncio
 from collections.abc import AsyncIterator, Callable, Sequence
 from contextlib import AsyncExitStack
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID, uuid4
@@ -25,6 +26,7 @@ from pymarten import (
     EventGrouping,
     EventProjection,
     MultiStreamProjection,
+    ParkedOutcome,
     ProjectionLifecycle,
     ProjectionsBehindError,
     QuerySession,
@@ -555,14 +557,15 @@ async def test_a_failing_projection_stops_alone_and_recovers(open_store: OpenSto
     projection = FragileProjection()
     store: DocumentStore = await open_store(ASYNC, projection)
     stream = await append(store, *added("a", "b", "c", "d", "poison", "e"))
-    async with store.projection_daemon(QUICK) as daemon:
+    options = replace(QUICK, park_failures=False)
+    async with store.projection_daemon(options) as daemon:
         await until(lambda: "Fragile" in daemon.failures)
         with pytest.raises(ProjectionsBehindError) as behind:
             await store.wait_for_non_stale_projection_data(timedelta(seconds=0.5))
         assert behind.value.behind == {"Fragile:All": 3}  # whole batches only
         assert await count(store, Entry) == 6
         with pytest.raises(ValueError, match="poison"):
-            await store.projection_daemon(QUICK).catch_up()
+            await store.projection_daemon(options).catch_up()
         with pytest.raises(ValueError, match="poison"):
             await daemon.rebuild(Fragile)
         kept = await load(store, Fragile, stream)
@@ -577,20 +580,20 @@ async def test_a_failing_projection_stops_alone_and_recovers(open_store: OpenSto
     assert repaired.names == ["a", "b", "c", "d", "poison", "e"]
 
 
-async def test_documents_that_dotnet_parked(store: DocumentStore, database: Database) -> None:
-    stream = await append(store, *added("a"))
+async def test_documents_that_only_dotnet_can_park(store: DocumentStore, database: Database) -> None:
+    await append(store, *added("a"))
     database.run(
         "insert into mt_parked_identities (projection_name, projection_version, shard_key, tenant_id, identity,"
         " identity_type, first_failing_seq, resume_after, failure_category)"
-        " values ('Tally', 1, 'All', '*DEFAULT*', %s, 'Guid', 1, 0, 'Apply')",
-        str(stream),
+        " values ('Item', 1, 'All', '*DEFAULT*', 'a', 'string', 1, 0, 'ApplyEvent')",
     )
     daemon = store.projection_daemon(QUICK)
     with pytest.raises(ConfigurationError, match="parked"):
         await daemon.catch_up()
-    await daemon.rebuild(Tally)
+    assert (await daemon.replay_parked_identity(Items, "a")).outcome is ParkedOutcome.NOT_PARKED
+    await daemon.rebuild(Items)
     await daemon.catch_up()
-    assert await load(store, Tally, stream) == Tally(id=stream, version=1, added=1)
+    assert await load(store, Item, "a") == Item(id="a", version=1, history=["+1"])
 
 
 async def test_what_a_projection_cannot_do(open_store: OpenStore) -> None:

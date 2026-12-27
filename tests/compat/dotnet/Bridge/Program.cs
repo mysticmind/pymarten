@@ -76,6 +76,14 @@ public static class Bridge
                 opts.Projections.StaleSequenceThreshold = TimeSpan.FromHours(1);
             }
 
+            if (request.Command == "routes")
+            {
+                opts.AutoCreateSchemaObjects = AutoCreate.CreateOrUpdate;
+                opts.Policies.ForAllDocuments(m => m.TenancyStyle = opts.Events.TenancyStyle);
+                if (request.StringIds) opts.Projections.Snapshot<KeyedRoute>(SnapshotLifecycle.Async);
+                else opts.Projections.Snapshot<Route>(SnapshotLifecycle.Async);
+            }
+
             if (request.Command == "subscribe")
             {
                 recorder.Version = (uint)Math.Max(request.Number, 1);
@@ -123,6 +131,9 @@ public static class Bridge
 
             case "project":
                 return await ProjectAsync(store, session, request);
+
+            case "routes":
+                return await RoutesAsync(store, request);
 
             case "subscribe":
                 using (var daemon = await store.BuildProjectionDaemonAsync())
@@ -237,6 +248,29 @@ public static class Bridge
         return JsonSerializer.SerializeToNode(new { aggregate = order })!;
     }
 
+    // Runs the daemon, and perhaps replays or discards what is parked.
+    private static async Task<JsonNode> RoutesAsync(DocumentStore store, Request request)
+    {
+        CarrierLog.Broken = request.Broken;
+        using var daemon = await store.BuildProjectionDaemonAsync();
+        await daemon.StartAllAsync();
+        await Task.Delay(TimeSpan.FromSeconds(request.RunSeconds));
+        await daemon.WaitForNonStaleData(TimeSpan.FromSeconds(request.TimeoutSeconds));
+
+        var name = request.StringIds ? nameof(KeyedRoute) : nameof(Route);
+        object id = request.StringIds ? request.Stream! : Guid.Parse(request.Stream!);
+        var result = request.Start switch
+        {
+            "replay" => await daemon.ReplayParkedIdentityAsync(name, request.Tenant, id, CancellationToken.None),
+            "discard" => await daemon.DiscardParkedIdentityAsync(name, request.Tenant, id, CancellationToken.None),
+            _ => null
+        };
+        // What went wrong is noted after the answer.
+        if (result is not null) await Task.Delay(500);
+        await daemon.StopAllAsync();
+        return new JsonObject { ["outcome"] = result?.Outcome.ToString() };
+    }
+
     private static async Task<JsonNode> ReadAsync(IDocumentSession session, Request request)
     {
         var id = request.StringIds ? Guid.Empty : Guid.Parse(request.Stream!);
@@ -261,7 +295,7 @@ public static class Bridge
 public record Request(
     string Command, string Connection, bool StringIds, string? Tenant, string? Stream, string? Taken,
     EventData[]? Events, int Workers, int SavesPerWorker, int StartLock, int TimeoutSeconds, int RunSeconds, string? Schema, int Number,
-    bool Inline, string? Start);
+    bool Inline, string? Start, bool Broken);
 
 public record EventData(string Type, JsonElement Data);
 
@@ -354,4 +388,30 @@ public partial class KeyedOrder
     public OrderSummary Summary { get; set; } = OrderSummary.Empty;
     public void Apply(OrderPlaced e) => Summary = Summary with { Total = Summary.Total + e.Total };
     public void Apply(OrderShipped e) => Summary = Summary with { Carrier = e.Carrier };
+}
+
+// The carriers a parcel went to. While this is broken, "x" cannot be handled.
+public class CarrierLog
+{
+    public static bool Broken { get; set; }
+    public long Version { get; set; }
+    public List<string> Carriers { get; set; } = [];
+
+    protected void Add(OrderShipped e)
+    {
+        if (Broken && e.Carrier == "x") throw new InvalidOperationException("no such carrier");
+        Carriers.Add(e.Carrier);
+    }
+}
+
+public partial class Route : CarrierLog
+{
+    public Guid Id { get; set; }
+    public void Apply(OrderShipped e) => Add(e);
+}
+
+public partial class KeyedRoute : CarrierLog
+{
+    public string Id { get; set; } = "";
+    public void Apply(OrderShipped e) => Add(e);
 }

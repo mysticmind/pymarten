@@ -14,6 +14,7 @@ from pymarten.errors import (
     MartenError,
     MultipleDocumentsError,
     NoDocumentError,
+    ParkedLimitReachedError,
     ProjectionsBehindError,
     SchemaMismatchError,
     SerializationError,
@@ -26,6 +27,7 @@ from pymarten.events.aggregation import applies
 from pymarten.events.daemon import DaemonMode, DaemonOptions, ProjectionDaemon, ProjectionProgress
 from pymarten.events.model import Event, NewEvent, StreamState
 from pymarten.events.operations import EventStream
+from pymarten.events.parking import ParkedIdentity, ParkedOutcome, ParkedResult
 from pymarten.events.projections import (
     EventGrouping,
     EventProjection,
@@ -90,6 +92,10 @@ __all__ = [
     "NewEvent",
     "NoDocumentError",
     "Page",
+    "ParkedIdentity",
+    "ParkedLimitReachedError",
+    "ParkedOutcome",
+    "ParkedResult",
     "ProjectionDaemon",
     "ProjectionLifecycle",
     "ProjectionProgress",

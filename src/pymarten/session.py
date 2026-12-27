@@ -26,11 +26,12 @@ from pymarten.documents.expressions import Predicate
 from pymarten.documents.mapping import Concurrency
 from pymarten.documents.query import DocumentMetadata, Query, Reader
 from pymarten.documents.storage import DocumentId, DocumentStorage, check_id
-from pymarten.errors import ConfigurationError
+from pymarten.errors import ConfigurationError, StreamId
 from pymarten.events.context import EventStoreContext
 from pymarten.events.model import Event
 from pymarten.events.operations import EventStore, QueryEventStore
-from pymarten.events.projections import Runnable
+from pymarten.events.parking import Failure
+from pymarten.events.projections import AggregateSource, Runnable
 from pymarten.events.runner import ProjectionRunner
 from pymarten.events.tombstones import TombstoneWriter
 from pymarten.metadata import SessionMetadata
@@ -323,11 +324,32 @@ class ProjectionSession(DocumentSession):
         )
 
     async def project(
-        self, connection: AsyncConnection[Any], projection: Runnable, events: Sequence[Event[Any]], *, inline: bool
+        self,
+        connection: AsyncConnection[Any],
+        projection: Runnable,
+        events: Sequence[Event[Any]],
+        *,
+        inline: bool,
+        failures: list[Failure] | None = None,
     ) -> None:
         """Run one projection and write what it asks for, so that the next one can read it."""
-        runner = ProjectionRunner(self, self._reader, connection, inline=inline)
+        runner = ProjectionRunner(self, self._reader, connection, inline=inline, failures=failures)
         self._changes.add(*await runner.run(projection, events))
+        await self.flush(connection)
+
+    async def refold(
+        self,
+        connection: AsyncConnection[Any],
+        source: AggregateSource[Any],
+        stream_id: StreamId,
+        events: Sequence[Event[Any]],
+        unreadable: Sequence[Failure],
+        *,
+        discard: bool,
+    ) -> None:
+        """Build one document again, and write it."""
+        runner = ProjectionRunner(self, self._reader, connection, inline=False)
+        self._changes.add(*await runner.refold(source, stream_id, events, unreadable, discard=discard))
         await self.flush(connection)
 
     async def flush(self, connection: AsyncConnection[Any]) -> None:

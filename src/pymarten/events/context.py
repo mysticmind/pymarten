@@ -5,8 +5,9 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any
 
-from psycopg import sql
+from psycopg import AsyncConnection, sql
 from psycopg.rows import DictRow
+from pydantic import BaseModel
 
 from pymarten.connection import Connect
 from pymarten.errors import ConfigurationError
@@ -14,6 +15,7 @@ from pymarten.events.model import Event
 from pymarten.events.projections import ProjectionRegistry
 from pymarten.events.registry import EventRegistry
 from pymarten.options import StoreOptions, TenancyStyle
+from pymarten.schema.creation import table_exists
 from pymarten.schema.validation import EventSchema
 from pymarten.serialization import JsonSerializer
 
@@ -29,6 +31,7 @@ class EventStoreContext:
     """Finds the event store, or creates it if the options allow."""
     found: EventSchema | None = None
     _lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    _tables: set[str] = field(default_factory=set)
 
     async def prepare(self) -> None:
         """Make sure there is an event store. A store that only holds documents need not have one."""
@@ -49,18 +52,32 @@ class EventStoreContext:
     def table(self, name: str) -> sql.Identifier:
         return sql.Identifier(self.options.schema, name)
 
+    async def has_table(self, connection: AsyncConnection[Any], name: str) -> bool:
+        """Whether the schema has a table that early versions of Marten 10 did not create."""
+        if name not in self._tables:
+            if not await table_exists(connection, self.options.schema, name):
+                return False
+            self._tables.add(name)
+        return True
+
     def read_event(self, row: DictRow) -> Event[Any]:
         """An event from its row, which must also have the data as text in a column called ``json``."""
+        return self.describe_event(row, self._read_data(row))
+
+    def _read_data(self, row: DictRow) -> BaseModel:
         if row["bdata"] is not None:
             raise ConfigurationError(f"event {row['seq_id']} has a binary payload, which is not supported yet")
-        event_type = self.registry.type_for(row["type"])
+        return self.serializer.loads(self.registry.type_for(row["type"]), row["json"])
+
+    def describe_event(self, row: DictRow, data: BaseModel | None) -> Event[Any]:
+        """An event from its row, with data that was read elsewhere, or could not be read."""
         return Event(
             id=row["id"],
             sequence=row["seq_id"],
             version=row["version"],
             stream_id=row["stream_id"],
             type_name=row["type"],
-            data=self.serializer.loads(event_type, row["json"]),
+            data=data,
             timestamp=row["timestamp"],
             tenant_id=row["tenant_id"],
             correlation_id=row["correlation_id"],
