@@ -1,8 +1,9 @@
 """The event store as a session sees it."""
 
-from collections.abc import Iterable
+from collections.abc import AsyncGenerator, Iterable
+from contextlib import asynccontextmanager
 from datetime import datetime
-from typing import Any, overload
+from typing import TYPE_CHECKING, Any, overload
 from uuid import UUID, uuid7
 
 from psycopg import AsyncConnection, AsyncCursor, sql
@@ -27,7 +28,6 @@ from pymarten.events.model import Event, NewEvent, PendingStream, StreamState
 from pymarten.events.projections import AggregateSource, ProjectionLifecycle
 from pymarten.events.query import EventQuery, StreamQuery
 from pymarten.events.runner import as_stored, fold_onto, open_tables, version_of
-from pymarten.metadata import SessionMetadata
 from pymarten.naming import type_alias
 from pymarten.options import StreamIdentity
 from pymarten.schema.validation import APPEND_FUNCTION
@@ -35,6 +35,9 @@ from pymarten.schema.validation import APPEND_FUNCTION
 # Raised by the append function itself.
 _ARCHIVED_STREAM = "MT001"
 _VERSION_MISMATCH = "MT003"
+
+if TYPE_CHECKING:
+    from pymarten.session import DocumentSession, QuerySession
 
 _LOCK_TIMEOUT = "30s"
 _STREAM_IDENTITIES = "mt_streams_identity"
@@ -44,11 +47,14 @@ _STREAM_IDENTITIES = "mt_streams_identity"
 class QueryEventStore:
     """Reads streams for one tenant."""
 
-    def __init__(self, context: EventStoreContext, connection: SessionConnection, reader: Reader) -> None:
+    def __init__(
+        self, context: EventStoreContext, connection: SessionConnection, reader: Reader, session: QuerySession
+    ) -> None:
         self._context = context
         self._connection = connection
         self._reader = reader
         self._tenant_id = reader.tenant_id
+        self._session = session
 
     async def fetch_stream(
         self,
@@ -90,14 +96,14 @@ class QueryEventStore:
         Archived events are left out unless you ask for them. This can be slow in a large store, unless a condition on
         the sequence or stream narrows it down.
         """
-        return EventQuery(self._reader, self._context)
+        return EventQuery(self._reader, self._context, self._session)
 
     def query_raw_event_data_only[E: BaseModel](self, event_type: type[E]) -> EventQuery[E]:
         """Search the events of one type by their data, and get only that data.
 
         Conditions can use the fields of the event type, and those of `Event`.
         """
-        return EventQuery(self._reader, self._context, event_type)
+        return EventQuery(self._reader, self._context, self._session, event_type)
 
     def query_stream_states(self) -> StreamQuery:
         """Search the streams, including archived ones. Conditions use the fields of `StreamState`."""
@@ -241,10 +247,15 @@ class EventStore(QueryEventStore):
     """Reads streams, and collects events to append when the session is saved."""
 
     def __init__(
-        self, context: EventStoreContext, connection: SessionConnection, reader: Reader, metadata: SessionMetadata
+        self,
+        context: EventStoreContext,
+        connection: SessionConnection,
+        reader: Reader,
+        session: DocumentSession,
     ) -> None:
-        super().__init__(context, connection, reader)
-        self._metadata = metadata
+        super().__init__(context, connection, reader, session)
+        self._metadata = session.metadata
+        self._save = session.save_changes
         self._pending: list[PendingStream] = []
         self._archiving: dict[StreamId, bool] = {}
         """The streams to archive, or with `False` to make active again."""
@@ -350,6 +361,27 @@ class EventStore(QueryEventStore):
         await self._context.prepare()
         await self._connection.begin()
         return await self._fetch_for_writing(aggregate_type, stream_id, None, lock=True)
+
+    @asynccontextmanager
+    async def write_to_aggregate[T: BaseModel](
+        self, aggregate_type: type[T], stream_id: StreamId, *, expected_version: int | None = None
+    ) -> AsyncGenerator[EventStream[T]]:
+        """Fetch a stream for writing, and save the whole session at the end of the block, unless that fails::
+
+        async with session.events.write_to_aggregate(Order, order_id) as stream:
+            if stream.aggregate and not stream.aggregate.shipped:
+                stream.append(OrderShipped(carrier="DHL"))
+        """
+        yield await self.fetch_for_writing(aggregate_type, stream_id, expected_version=expected_version)
+        await self._save()
+
+    @asynccontextmanager
+    async def write_exclusively_to_aggregate[T: BaseModel](
+        self, aggregate_type: type[T], stream_id: StreamId
+    ) -> AsyncGenerator[EventStream[T]]:
+        """Like `write_to_aggregate`, but other writers of the stream wait. See `fetch_for_exclusive_writing`."""
+        yield await self.fetch_for_exclusive_writing(aggregate_type, stream_id)
+        await self._save()
 
     async def _fetch_for_writing[T: BaseModel](
         self, aggregate_type: type[T], stream_id: StreamId, expected_version: int | None, *, lock: bool

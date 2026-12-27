@@ -563,6 +563,14 @@ class ProjectionRegistry:
             raise ConfigurationError(f"there is already a projection called {name!r}")
         self._names.add(name)
 
+    def registered_source_of[T: BaseModel](self, aggregate: type[T]) -> AggregateSource[T]:
+        """The projection that builds this type, whatever it builds it from."""
+        source = self._aggregates.get(aggregate)
+        if source is None:
+            raise ConfigurationError(f"no registered projection builds {aggregate.__name__}")
+        self._events.register_missing(source.aggregator.event_types)
+        return source
+
     def source_of[T: BaseModel](self, aggregate: type[T]) -> AggregateSource[T]:
         """How to build an aggregate. One that is not registered is built from its stream whenever it is needed."""
         source = self._aggregates.get(aggregate)

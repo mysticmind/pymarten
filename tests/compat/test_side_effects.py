@@ -231,7 +231,7 @@ class Replay:
 
     def _corrupt(self) -> None:
         with psycopg.connect(self._conninfo) as connection:
-            query = sql.SQL("update {} set mt_version = 1, data = jsonb_set(data, '{{Carriers}}', '[\"wrong\"]')")
+            query = sql.SQL("update {} set mt_version = 7, data = jsonb_set(data, '{{Carriers}}', '[\"wrong\"]')")
             connection.execute(query.format(sql.Identifier(f"mt_doc_{self._model.__name__.lower()}")))
 
     def _stored(self) -> list[Any]:

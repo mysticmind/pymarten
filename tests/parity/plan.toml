@@ -7,12 +7,14 @@
 # fails if any of those counterparts goes missing.
 ported = [
     "AggregateToLinqOperatorCompliance",
+    "AggregateToManyCompliance",
     "CompositeProjectionCompliance",
     "DocumentCommitListenerCompliance",
     "DocumentDeleteCompliance",
     "DocumentIdentityAssignmentCompliance",
     "DocumentQueryCompliance",
     "DocumentSessionCompliance",
+    "DocumentSessionEventsCompliance",
     "EventAppendCompliance",
     "EventDataQueryCompliance",
     "EventProjectionEnrichmentCompliance",

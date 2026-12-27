@@ -1,6 +1,6 @@
 """Ports ``FetchForWritingCompliance`` for live aggregates, and ``AlwaysEnforceConsistencyCompliance``.
 
-Batched queries and `fetch_many_for_writing` are not written yet.
+Batched queries are not written yet.
 """
 
 import asyncio
@@ -287,3 +287,41 @@ async def test_enforcing_one_stream_does_not_enforce_another(bank: Bank) -> None
         (await session.events.fetch_for_writing(ComplianceAccount, enforced)).always_enforce_consistency = True
         await bank.append(relaxed, MoneyDeposited(amount=1))
         await session.save_changes()
+
+
+@ports(
+    "write_to_aggregate_with_the_action_overload",
+    "write_to_aggregate_with_the_async_overload",
+    "write_to_aggregate_with_a_stale_expected_version_fails",
+)
+async def test_write_to_aggregate(bank: Bank) -> None:
+    stream_id = await bank.open_account(MoneyDeposited(amount=100))
+    async with bank.store.lightweight_session() as session:
+        async with session.events.write_to_aggregate(ComplianceAccount, stream_id, expected_version=2) as stream:
+            assert stream.aggregate is not None
+            assert stream.aggregate.balance == 100
+            stream.append(MoneyWithdrawn(amount=40))
+        assert (await bank.account(stream_id)).balance == 60
+        with pytest.raises(ConcurrencyError):
+            async with session.events.write_to_aggregate(ComplianceAccount, stream_id, expected_version=99):
+                raise AssertionError
+        with pytest.raises(ZeroDivisionError):
+            async with session.events.write_to_aggregate(ComplianceAccount, stream_id) as stream:
+                stream.append(MoneyWithdrawn(amount=1 // 0))
+        assert (await bank.account(stream_id)).balance == 60
+
+
+async def test_write_exclusively_to_aggregate(bank: Bank) -> None:
+    """None of these fails, because each waits for the one before."""
+    stream_id = await bank.open_account()
+
+    async def deposit() -> None:
+        async with (
+            bank.store.lightweight_session() as session,
+            session.events.write_exclusively_to_aggregate(ComplianceAccount, stream_id) as stream,
+        ):
+            await asyncio.sleep(0.01)
+            stream.append(MoneyDeposited(amount=1))
+
+    await asyncio.gather(*(deposit() for _ in range(5)))
+    assert (await bank.account(stream_id)).balance == 5

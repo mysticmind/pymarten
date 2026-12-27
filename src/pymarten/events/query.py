@@ -1,17 +1,20 @@
 """Queries for events and streams."""
 
-from typing import Any, Self, cast, override
+from typing import TYPE_CHECKING, Any, Self, cast, override
 
 import sqlalchemy as sa
 from pydantic import BaseModel
 
 from pymarten.documents.expressions import DOCUMENT, Predicate, RecordSource
 from pymarten.documents.query import BaseQuery, Reader, Selection, Source
-from pymarten.errors import ConfigurationError
+from pymarten.errors import ConfigurationError, StreamId
 from pymarten.events.context import EventStoreContext
 from pymarten.events.expressions import RECORDS
 from pymarten.events.model import Event, StreamState
 from pymarten.schema.validation import METADATA
+
+if TYPE_CHECKING:
+    from pymarten.session import QuerySession
 
 _EVENT_COLUMNS = (
     *("id", "seq_id", "version", "stream_id", "type", "timestamp", "tenant_id", "correlation_id", "causation_id"),
@@ -45,8 +48,15 @@ class EventQuery[T](_RecordQuery[T]):
     unless `order_by` says otherwise.
     """
 
-    def __init__(self, reader: Reader, context: EventStoreContext, data: type[BaseModel] | None = None) -> None:
+    def __init__(
+        self,
+        reader: Reader,
+        context: EventStoreContext,
+        session: QuerySession,
+        data: type[BaseModel] | None = None,
+    ) -> None:
         super().__init__(reader, context, data or Event)
+        self._session = session
         self._data = data
         self._types: tuple[type[BaseModel], ...] | None = (data,) if data else None
         self._archived: bool | None = False
@@ -78,6 +88,33 @@ class EventQuery[T](_RecordQuery[T]):
             raise ConfigurationError("aggregate_to() needs whole events; use query_all_raw_events() without select()")
         aggregator = self._context.projections.source_of(aggregate_type).aggregator
         return aggregator.fold_query(await self.to_list(), state)  # type: ignore[arg-type]
+
+    async def aggregate_to_many[A: BaseModel](self, aggregate_type: type[A]) -> list[A]:
+        """Build all aggregates that the events of this query result in, without storing them.
+
+        A registered projection must build this type, usually from many streams. It decides which events belong
+        together. Aggregates that it deletes are left out.
+        """
+        if self._data is not None or self._selection:
+            raise ConfigurationError(
+                "aggregate_to_many() needs whole events; use query_all_raw_events() without select()"
+            )
+        source = self._context.projections.registered_source_of(aggregate_type)
+        tenants: dict[str, list[Event[Any]]] = {}
+        for event in cast("list[Event[Any]]", await self.to_list()):
+            tenants.setdefault(event.tenant_id, []).append(event)
+        result: list[A] = []
+        for events in tenants.values():
+            if source.grouping is not None:
+                groups = await source.grouping.group(self._session, events)
+                aggregates = [source.aggregator.fold_as(document_id, group) for document_id, group in groups]
+            else:
+                streams: dict[StreamId, list[Event[Any]]] = {}
+                for event in events:
+                    streams.setdefault(event.stream_id, []).append(event)
+                aggregates = [source.aggregator.fold(group) for group in streams.values()]
+            result += [aggregate for aggregate in aggregates if aggregate is not None]
+        return result
 
     @override
     async def _open(self) -> Source:

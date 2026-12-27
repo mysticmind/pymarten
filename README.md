@@ -123,8 +123,8 @@ store.documents.register(
 | To | Write |
 |---|---|
 | Start or extend a stream | `session.events.start_stream(id, *events)`, `append(id, *events)` |
-| Change a stream safely | `fetch_for_writing(Order, id)`, or `fetch_for_exclusive_writing` to lock it |
-| Search all streams | `query_all_raw_events().where(e.timestamp > yesterday)`, where `e = fields(Event)`. Then as for documents: `to_list()`, `to_page(1, size=20)`, `count()`, ... |
+| Change a stream safely | `fetch_for_writing(Order, id)`, or `fetch_for_exclusive_writing` to lock it. `async with ... write_to_aggregate(Order, id) as stream:` also saves |
+| Search all streams | `query_all_raw_events().where(e.timestamp > yesterday)`, where `e = fields(Event)`. Then as for documents: `to_list()`, `to_page(1, size=20)`, `count()`, ... Also `aggregate_to(Order)` and `aggregate_to_many(CustomerOverview)` |
 | Search one type of event | `query_raw_event_data_only(OrderShipped).where(fields(OrderShipped).carrier == "DHL")` |
 | Search archived events too | add `include_archived()` or `only_archived()` |
 | Find streams | `query_stream_states().where(s.version > 100)`, where `s = fields(StreamState)` |

@@ -79,7 +79,7 @@ class QuerySession:
         self._tenant_id = tenant_id
         self._listeners = tuple(listeners)
         self._reader = Reader(storage, connection, tenant_id, self._loaded)
-        self._events = QueryEventStore(context, connection, self._reader)
+        self._events = QueryEventStore(context, connection, self._reader, self)
 
     @property
     def tenant_id(self) -> str:
@@ -181,7 +181,7 @@ class DocumentSession(QuerySession):
         self._tombstones = tombstones
         self.metadata = metadata or SessionMetadata()
         """Recorded with every change this session saves."""
-        self._events: EventStore = EventStore(context, self._connection, self._reader, self.metadata)
+        self._events: EventStore = EventStore(context, self._connection, self._reader, self)
         self._changes = DocumentChanges(self._reader, self.metadata)
         self._messages: list[tuple[object, MessageMetadata]] = []
 
