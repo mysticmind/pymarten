@@ -159,14 +159,14 @@ def field_sql(mapping: DocumentMapping[Any], field: str, serializer: JsonSeriali
 
 def value_sql(mapping: DocumentMapping[Any], field: str, serializer: JsonSerializer, schema: str) -> str:
     """The value of a field, taken from the JSON."""
-    path, python_type, big = _resolve(mapping.model, field)
+    path, python_type, big = _resolve(mapping.owner_of(field), field)
     text = _json_text(None, path, serializer)
     return _scalar(python_type, big=big, enums=serializer.enums).convert(text, schema)
 
 
 def column_type(mapping: DocumentMapping[Any], field: str, serializer: JsonSerializer) -> str:
     """The type of the column that duplicates a field."""
-    _, python_type, big = _resolve(mapping.model, field)
+    _, python_type, big = _resolve(mapping.owner_of(field), field)
     return _scalar(python_type, big=big, enums=serializer.enums).column
 
 
@@ -259,7 +259,10 @@ class Field(_Expression):
         """The column that holds this value, if it has one of its own."""
         if self._root is None or contents is None:
             return None
-        if not issubclass(contents.model, self._root):
+        known = [contents.model]
+        if isinstance(contents, DocumentMapping):
+            known += [model for model, _ in contents.hierarchy or () if issubclass(model, contents.model)]
+        if not any(issubclass(model, self._root) for model in known):
             raise ConfigurationError(
                 f"a query for {contents.model.__name__} cannot use a field of {self._root.__name__}"
             )

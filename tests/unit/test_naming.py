@@ -11,6 +11,13 @@ from pymarten.naming import json_name, pascal, type_alias
 NAMES = json.loads((Path(__file__).parents[1] / "compat/schema/type_names.json").read_text(encoding="utf-8"))
 
 
+def test_words_start_where_they_do_in_marten() -> None:
+    """For every name of up to four capitals, small letters, digits and underscores, as .NET gave them."""
+    path = Path(__file__).parents[1] / "compat/schema/type_name_patterns.json"
+    patterns: dict[str, str] = json.loads(path.read_text(encoding="utf-8"))
+    assert {name: type_alias(name) for name in patterns} == patterns
+
+
 @pytest.mark.parametrize(("name", "expected"), NAMES.items())
 def test_type_aliases_match_marten(name: str, expected: dict[str, str]) -> None:
     assert {"event": type_alias(name), "aggregate": type_alias(name)} == expected

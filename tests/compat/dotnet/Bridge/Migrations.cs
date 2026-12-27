@@ -1,5 +1,7 @@
 // One document type and an event store, configured in many ways, to compare how both sides change a schema.
 
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using JasperFx.Events;
 using JasperFx.MultiTenancy;
 using Marten;
@@ -44,6 +46,12 @@ public static class Migrations
             });
         }
 
+        if (Has("hierarchy"))
+        {
+            crate.AddSubClassHierarchy(typeof(HeavyCrate), typeof(Special.GlassCrateV2x), new(typeof(SteelCrate), "steel"));
+            crate.Duplicate(x => ((HeavyCrate)x).Lift);
+        }
+
         if (Has("numbered")) opts.Schema.For<Invoice>();
     }
 
@@ -73,8 +81,49 @@ public static class Migrations
         }
     }
 
+    /// Stores one crate of each kind, or changes and deletes what is there, and tells what .NET finds then.
+    public static async Task<JsonNode> HierarchyAsync(IDocumentSession session, Request request)
+    {
+        switch (request.Start)
+        {
+            case "store":
+                session.Store(
+                    new Crate { Id = Id(1), Name = "plain" }, new HeavyCrate { Id = Id(2), Name = "heavy", Lift = 2 },
+                    new SteelCrate { Id = Id(3), Name = "steel", Lift = 3 },
+                    new Special.GlassCrateV2x { Id = Id(4), Name = "glass" });
+                break;
+            case "change":
+                var heavy = await session.LoadAsync<Crate>(Id(2));
+                ((HeavyCrate)heavy!).Lift = 20;
+                session.Store(heavy);
+                break;
+            case "delete_by_the_wrong_class":
+                session.Delete<HeavyCrate>(Id(1));
+                break;
+            case "delete_where":
+                session.DeleteWhere<HeavyCrate>(x => x.Name != "");
+                break;
+        }
+
+        await session.SaveChangesAsync();
+        async Task<string[]> Find<T>() where T : Crate =>
+            (await session.Query<T>().OrderBy(x => x.Id).ToListAsync())
+            .Select(x => $"{x.GetType().Name} {x.Name} {(x as HeavyCrate)?.Lift}").ToArray();
+        return JsonSerializer.SerializeToNode(new
+        {
+            crates = await Find<Crate>(), heavy = await Find<HeavyCrate>(), steel = await Find<SteelCrate>(),
+            glass = await Find<Special.GlassCrateV2x>()
+        })!;
+    }
+
     private static Guid Id(int n) => new(n, 0, 0, new byte[8]);
 }
+
+public class HeavyCrate : Crate { public int Lift { get; set; } }
+
+public class SteelCrate : HeavyCrate;
+
+public class Special { public class GlassCrateV2x : Crate; }
 
 public class Crate
 {

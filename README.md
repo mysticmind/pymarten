@@ -119,6 +119,9 @@ store.documents.register(
 )
 ```
 
+`subclasses=[Company, Person]` stores those in the same table. `session.query(Customer)` then finds all of them, each as
+its own class, and `session.query(Person)` only that class.
+
 ## Events
 
 | To | Write |

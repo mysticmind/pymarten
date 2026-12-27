@@ -258,6 +258,9 @@ public static class Bridge
                         request.Schema!, new ShardName(request.Taken!), 4444)
                 };
 
+            case "hierarchy":
+                return await Migrations.HierarchyAsync(session, request);
+
             case "read":
                 return await ReadAsync(session, request);
 

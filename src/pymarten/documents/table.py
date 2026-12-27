@@ -7,7 +7,7 @@ from typing import Any
 from psycopg import AsyncConnection, sql
 
 from pymarten.documents.expressions import DOCUMENT, column_type, field_sql, value_sql
-from pymarten.documents.mapping import Concurrency, DocumentMapping
+from pymarten.documents.mapping import ROOT_TYPE, Concurrency, DocumentMapping
 from pymarten.errors import SchemaMismatchError
 from pymarten.naming import shorten
 from pymarten.options import AutoCreate, StoreOptions
@@ -25,7 +25,11 @@ _METADATA = {
     "headers": "jsonb null",
 }
 _SOFT_DELETE = {"mt_deleted": "boolean null default false", "mt_deleted_at": f"{_TIMESTAMP} null"}
-_BUILT_IN = {"tenant_id", "id", "data", "mt_last_modified", "mt_version", "mt_dotnet_type", *_METADATA, *_SOFT_DELETE}
+_BUILT_IN = {
+    *("tenant_id", "id", "data", "mt_last_modified", "mt_version", "mt_dotnet_type", "mt_doc_type"),
+    *_METADATA,
+    *_SOFT_DELETE,
+}
 
 
 def document_parts(
@@ -61,6 +65,7 @@ def document_table(mapping: DocumentMapping[Any], serializer: JsonSerializer) ->
             column: f"{column_type(mapping, path, serializer)} null"
             for column, path in mapping.duplicated_columns.items()
         },
+        **({"mt_doc_type": f"varchar null default '{ROOT_TYPE}'"} if mapping.hierarchy else {}),
         **(_SOFT_DELETE if mapping.soft_deleted else {}),
     }
     body = ", ".join(f"{name} {definition}" for name, definition in columns.items())
@@ -78,6 +83,8 @@ def document_table(mapping: DocumentMapping[Any], serializer: JsonSerializer) ->
         indexes.append(f"create {'unique ' if index.unique else ''}index {name} on {table} ({expressions})")
     if mapping.gin_index:
         indexes.append(f"create index {mapping.table}_idx_data on {table} using gin (data jsonb_path_ops)")
+    if mapping.hierarchy:
+        indexes.append(f"create index {mapping.table}_idx_mt_doc_type on {table} (mt_doc_type)")
     if mapping.soft_deleted:
         indexes.append(f"create index {mapping.table}_idx_mt_deleted on {table} (mt_deleted)")
     return SchemaPart(
@@ -137,13 +144,13 @@ def _problems(mapping: DocumentMapping[Any], columns: dict[str, str]) -> list[st
         problems.append(f"it {'uses' if revisions else 'does not use'} numeric revisions")
     if not has("mt_version") and mapping.concurrency is not Concurrency.NONE:
         problems.append("it has no version column")
-    if has("mt_doc_type"):
-        problems.append("document hierarchies are not supported yet")
+    if has("mt_doc_type") != (mapping.hierarchy is not None):
+        problems.append(f"it {'has' if has('mt_doc_type') else 'does not have'} a column for subclasses")
     duplicated = set(mapping.duplicated_columns)
     if missing := duplicated - columns.keys():
         problems.append(f"it has no column {', '.join(sorted(missing))}")
     # Writing without these would leave .NET with empty or stale values.
-    if extra := columns.keys() - _BUILT_IN - duplicated - {"mt_doc_type"}:
+    if extra := columns.keys() - _BUILT_IN - duplicated:
         problems.append(f"it has more columns than were registered: {', '.join(sorted(extra))}")
     return problems
 
@@ -164,7 +171,8 @@ class DocumentTable[T: Any]:
     def selected(self) -> tuple[str, ...]:
         """The columns that are read along with a document's JSON."""
         version = ("mt_version",) if self.mapping.concurrency is not Concurrency.NONE else ()
-        return (*version, *(_SOFT_DELETE if self.mapping.soft_deleted else ()))
+        doc_type = ("mt_doc_type",) if self.mapping.hierarchy else ()
+        return (*doc_type, *version, *(_SOFT_DELETE if self.mapping.soft_deleted else ()))
 
     @cached_property
     def _values(self) -> dict[str, str]:
@@ -183,6 +191,7 @@ class DocumentTable[T: Any]:
             "last_modified_by": "%(last_modified_by)s",
             "headers": "%(headers)s::jsonb",
             **{column: f"%({column})s" for column in self.mapping.duplicated_columns},
+            "mt_doc_type": "%(doc_type)s",
             "mt_deleted": "false",
             "mt_deleted_at": "null",
         }
@@ -261,7 +270,18 @@ class DocumentTable[T: Any]:
         """Documents by id."""
         tenant = f"{DOCUMENT}.tenant_id = %(tenant)s and " if self.mapping.conjoined else ""
         columns = ", ".join([f"{DOCUMENT}.data::text", *(f"{DOCUMENT}.{column}" for column in self.selected)])
-        return _sql(f"select {columns} from {self.name} as {DOCUMENT} where {tenant}{DOCUMENT}.id = any(%(ids)s)")
+        return _sql(
+            f"select {columns} from {self.name} as {DOCUMENT} where {tenant}{DOCUMENT}.id = any(%(ids)s)"
+            f"{f' and {self.narrowing}' if self.narrowing else ''}"
+        )
+
+    @property
+    def narrowing(self) -> str | None:
+        """The condition that finds only a subclass, if this is for one."""
+        names = self.mapping.narrowed_to
+        if names is None:
+            return None
+        return f"{DOCUMENT}.mt_doc_type in ({', '.join(f"'{name}'" for name in names)})"
 
 
 def _sql(text: str) -> sql.SQL:

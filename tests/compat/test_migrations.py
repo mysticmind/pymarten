@@ -1,7 +1,7 @@
 """PyMarten changes a schema that .NET Marten 10.7 made as .NET itself does, and .NET accepts the result."""
 
 import re
-from datetime import datetime
+from datetime import UTC, datetime
 from decimal import Decimal
 from enum import IntEnum
 from typing import Any
@@ -15,12 +15,14 @@ from pydantic import BaseModel
 from pymarten import (
     AutoCreate,
     Concurrency,
+    DocumentSession,
     DocumentStore,
     Index,
     SchemaMismatchError,
     StoreOptions,
     StreamIdentity,
     TenancyStyle,
+    fields,
 )
 from tests.compat.bridge import DotnetError, DotnetMarten
 from tests.database import MartenDatabases
@@ -46,6 +48,19 @@ class Crate(BaseModel):
     packed_at: datetime
     owner_id: UUID | None
     to: Destination | None
+
+
+class HeavyCrate(Crate):
+    lift: int = 0
+
+
+class SteelCrate(HeavyCrate):
+    pass
+
+
+class Special:
+    class GlassCrateV2x(Crate):
+        pass
 
 
 class Invoice(BaseModel):
@@ -76,6 +91,7 @@ def new_store(conninfo: str, schema: str, setup: set[str]) -> DocumentStore:
         "changed_index": [Index("weight", name="crate_index")],
     }
     duplicated = ["name", "weight", "packed_at", "priority", "owner_id", "sealed", "to.city"]
+    subclasses: dict[type[Crate], str | None] = {HeavyCrate: None, Special.GlassCrateV2x: None, SteelCrate: "steel"}
     store.documents.register(
         Crate,
         soft_deleted="soft_deleted" in setup,
@@ -87,7 +103,11 @@ def new_store(conninfo: str, schema: str, setup: set[str]) -> DocumentStore:
         metadata="metadata" in setup,
         gin_index="gin" in setup,
         indexes=[index for name, indexes in names.items() if name in setup for index in indexes],
-        duplicated=duplicated if "duplicated" in setup else [],
+        duplicated=[
+            *(duplicated if "duplicated" in setup else []),
+            *(["lift"] if "hierarchy" in setup else []),
+        ],
+        subclasses=subclasses if "hierarchy" in setup else None,
     )
     if "numbered" in setup:
         store.documents.register(Invoice, concurrency=Concurrency.REVISIONS)
@@ -172,6 +192,8 @@ CHANGES = [
     ("soft_deleted metadata", ""),
     ("optimistic", "revisions"),
     ("", "tenants"),
+    ("", "hierarchy"),
+    ("hierarchy soft_deleted", "hierarchy soft_deleted duplicated optimistic"),
     ("duplicated indexes soft_deleted", "tenants duplicated indexes soft_deleted"),
     ("", "event_metadata"),
     ("event_metadata", ""),
@@ -235,9 +257,75 @@ async def test_dotnet_accepts_a_schema_that_python_made(schemas: Schemas) -> Non
         "metadata",
         "event_metadata",
         "numbered",
+        "hierarchy",
     }
     store = new_store(schemas.conninfo, schemas.ours, setup)
     script = await store.storage.to_database_script()
     with psycopg.connect(schemas.conninfo) as connection:
         connection.execute(script.encode())
     schemas.dotnet("assert_schema", schemas.ours, setup)
+
+
+@pytest.mark.parametrize("soft", [False, True])
+async def test_both_sides_use_a_hierarchy_alike(schemas: Schemas, soft: bool) -> None:
+    """Each step is taken by one side in each schema. Then, both sides find the same in both."""
+    setup = {"hierarchy", *(["soft_deleted"] if soft else [])}
+    options = StoreOptions()
+
+    def dotnet(schema: str, step: str = "") -> dict[str, Any]:
+        return schemas._bridge("hierarchy", schemas.conninfo, options, schema=schema, setup=sorted(setup), start=step)
+
+    ids = [UUID(int=n << 96) for n in range(5)]
+    c, h = fields(Crate), fields(HeavyCrate)
+
+    def crate[T: Crate](model: type[T], number: int, name: str, **more: Any) -> T:  # noqa: ANN401
+        moment = datetime(1, 1, 1, tzinfo=UTC)
+        return model(
+            id=ids[number], name=name, label="", checked_at=moment, weight=Decimal(0), priority=Priority.NORMAL,
+            sealed=False, packed_at=moment, owner_id=None, to=None, **more,
+        )  # fmt: skip
+
+    async def python(session: DocumentSession, step: str) -> None:
+        match step:
+            case "store":
+                session.store(
+                    crate(Crate, 1, "plain"),
+                    crate(HeavyCrate, 2, "heavy", lift=2),
+                    crate(SteelCrate, 3, "steel", lift=3),
+                    crate(Special.GlassCrateV2x, 4, "glass"),
+                )
+            case "change":
+                heavy = await session.load(Crate, ids[2])
+                assert isinstance(heavy, HeavyCrate)
+                heavy.lift = 20
+                session.store(heavy)
+            case "delete_by_the_wrong_class":
+                session.delete(HeavyCrate, ids[1])
+            case "delete_where":
+                session.delete_where(HeavyCrate, h.name != "")
+        await session.save_changes()
+
+    async def found(session: DocumentSession) -> dict[str, list[str]]:
+        models = {"crates": Crate, "heavy": HeavyCrate, "steel": SteelCrate, "glass": Special.GlassCrateV2x}
+        return {
+            name: [
+                f"{type(crate).__name__} {crate.name} {crate.lift if isinstance(crate, HeavyCrate) else ''}"
+                for crate in await session.query(model).order_by(c.id).to_list()
+            ]
+            for name, model in models.items()
+        }
+
+    async with (
+        new_store(schemas.conninfo, schemas.ours, setup) as ours,
+        new_store(schemas.conninfo, schemas.theirs, setup) as theirs,
+        ours.lightweight_session() as in_ours,
+        theirs.lightweight_session() as in_theirs,
+    ):
+        for schema in (schemas.ours, schemas.theirs):
+            schemas.dotnet("migrate", schema, setup)
+        for step in ("store", "change", "delete_by_the_wrong_class", "delete_where"):
+            await python(in_ours, step)
+            expected = dotnet(schemas.theirs, step)
+            assert (step, dotnet(schemas.ours)) == (step, expected)
+            assert (step, await found(in_ours)) == (step, expected)
+            assert (step, await found(in_theirs)) == (step, expected)

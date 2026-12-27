@@ -155,8 +155,11 @@ class QuerySession:
         table = await self._reader.table(model)
         columns = sql.SQL(", ").join([sql.SQL("d.data::text"), *(sql.Identifier("d", c) for c in table.selected)])
         source = sql.SQL("{}").format(sql.Identifier(table.schema, table.mapping.table))
+        conditions: list[sql.Composable] = [sql.SQL(table.narrowing)] if table.narrowing else []
         if table.mapping.conjoined:
-            source = sql.SQL("(select * from {} where tenant_id = {})").format(source, sql.Literal(self._tenant_id))
+            conditions.append(sql.SQL("d.tenant_id = {}").format(sql.Literal(self._tenant_id)))
+        if conditions:
+            source = sql.SQL("(select * from {} as d where {})").format(source, sql.SQL(" and ").join(conditions))
         clauses = t"" if clauses is None else clauses
         async with self._connection() as connection, connection.cursor(row_factory=tuple_row) as cursor:
             await cursor.execute(t"select {columns:q} from {source:q} as d {clauses:q}")
@@ -181,6 +184,7 @@ class QuerySession:
             created_at=row.get("mt_created_at"),
             tenant_id=row.get("tenant_id"),
             dotnet_type=row.get("mt_dotnet_type"),
+            stored_type=row.get("mt_doc_type"),
             correlation_id=row.get("correlation_id"),
             causation_id=row.get("causation_id"),
             last_modified_by=row.get("last_modified_by"),

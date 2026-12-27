@@ -26,7 +26,10 @@ _APPLY_CHANGES_LOCK = 4004
 """The advisory lock .NET Marten takes while it changes a schema."""
 
 _VERSION = "mt_version"
-_UNSUPPORTED_COLUMNS = {"mt_doc_type": "document hierarchies", "mt_binary": "binary documents"}
+_NEVER_DROPPED = {
+    "mt_doc_type": "holds documents of several classes; register its model with `subclasses`",
+    "mt_binary": "uses binary documents, which are not supported yet",
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -181,9 +184,9 @@ def _check_supported(schema: str, wanted: Snapshot, actual: Snapshot) -> None:
         if table.partitioned and not wanted.tables[name].partitioned:
             problems.append(f"{name} is partitioned")
         extra = table.columns.keys() - wanted.tables[name].columns.keys()
-        problems += [f"{name} uses {feature}" for column, feature in _UNSUPPORTED_COLUMNS.items() if column in extra]
+        problems += [f"{name} {problem}" for column, problem in _NEVER_DROPPED.items() if column in extra]
     if problems:
-        raise SchemaMismatchError(f"schema {schema!r} has features that are not supported yet: {'; '.join(problems)}")
+        raise SchemaMismatchError(f"schema {schema!r} cannot be used as it is: {'; '.join(problems)}")
 
 
 def _with_sources(wanted: Snapshot, parts: Sequence[SchemaPart], schema: str) -> Snapshot:

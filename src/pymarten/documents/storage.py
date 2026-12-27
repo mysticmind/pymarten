@@ -2,6 +2,7 @@
 
 import asyncio
 from collections.abc import Sequence
+from dataclasses import replace
 from datetime import datetime
 from typing import Any
 from uuid import UUID
@@ -73,6 +74,10 @@ class DocumentStorage:
         if model in self._tables:
             return self._tables[model]
         mapping = self.registry.mapping_for(model)
+        if mapping.root is not model:
+            shared = await self.table(mapping.root)
+            self._tables[model] = replace(shared, mapping=mapping)
+            return self._tables[model]
         async with self._lock:
             if model not in self._tables:
                 # Not from the pool, because every connection in it may belong to a session that waits for this.
@@ -94,7 +99,7 @@ class DocumentStorage:
                 self._flat_tables.add(table)
 
     async def next_id(self, mapping: DocumentMapping[Any]) -> int:
-        entity = mapping.model.__name__
+        entity = mapping.root.__name__
         sequence = self._sequences.setdefault(entity, _Sequence())
         return await sequence.next(self._conninfo, self.options.schema, entity)
 
@@ -102,8 +107,9 @@ class DocumentStorage:
         """A document from its JSON and the columns in `table.selected`."""
         text, *values = row
         mapping = table.mapping
-        document = self.serializer.load_document(mapping.model, text)
         columns = dict(zip(table.selected, values, strict=True))
+        model: Any = mapping.class_of(columns["mt_doc_type"]) if mapping.hierarchy else mapping.model
+        document: T = self.serializer.load_document(model, text)
         if "mt_version" in columns:
             remember_version(mapping, document, columns["mt_version"])
         if mapping.soft_deleted:

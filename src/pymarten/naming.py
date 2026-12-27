@@ -8,16 +8,12 @@ MAX_IDENTIFIER = 63
 
 
 def _starts_word(previous: str, current: str, following: str) -> bool:
-    # Marten treats digits like capitals: Order2Placed -> order_2_placed, but OrderV2 -> order_v2.
-    if previous.isalnum() != current.isalnum():
-        return True
-    if previous.islower():
-        return current.isupper() or current.isdigit()
-    return current.isupper() and following.islower()
+    # Marten treats digits and underscores like capitals: Order2Placed -> order_2_placed, but OrderV2 -> order_v2.
+    return not current.islower() and (previous.islower() or following.islower())
 
 
 def type_alias(name: str) -> str:
-    """The alias Marten stores for an event or aggregate type: ``OrderShipped`` becomes ``order_shipped``."""
+    """The alias Marten stores for an event, aggregate or subclass: ``OrderShipped`` becomes ``order_shipped``."""
     starts = [i for i in range(1, len(name)) if _starts_word(name[i - 1], name[i], name[i + 1 : i + 2])]
     words = [name[start:end] for start, end in pairwise([0, *starts, len(name)])]
     return "_".join(words).lower()

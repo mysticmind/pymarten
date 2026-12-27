@@ -1,7 +1,8 @@
 """How each document type is stored."""
 
-from collections.abc import Iterable
-from dataclasses import dataclass
+import re
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass, replace
 from enum import Enum, auto
 from types import NoneType, UnionType
 from typing import Annotated, Any, TypeAliasType, Union, get_args, get_origin
@@ -9,8 +10,8 @@ from uuid import UUID
 
 from pydantic import BaseModel
 
-from pymarten.errors import ConfigurationError
-from pymarten.naming import MAX_IDENTIFIER
+from pymarten.errors import ConfigurationError, SchemaMismatchError
+from pymarten.naming import MAX_IDENTIFIER, type_alias
 from pymarten.options import StoreOptions, TenancyStyle
 
 
@@ -21,6 +22,10 @@ class _BigInt:
 type_is_bigint = _BigInt()
 Int64 = Annotated[int, type_is_bigint]
 """An integer that may not fit in 32 bits: a `long` in .NET, and a `bigint` in PostgreSQL."""
+
+
+ROOT_TYPE = "BASE"
+"""What the rows of a hierarchy have for documents of its base class."""
 
 
 class Concurrency(Enum):
@@ -93,6 +98,39 @@ class DocumentMapping[T: BaseModel]:
     ignored_indexes: frozenset[str] = frozenset()
     projected: bool = False
     """Whether a projection writes these documents, with the version of the stream as their revision."""
+    hierarchy: tuple[tuple[type[BaseModel], str], ...] | None = None
+    """The classes that share the table, starting with the base class, and what their rows are marked with."""
+
+    @property
+    def root(self) -> type[BaseModel]:
+        """The class whose name the table has."""
+        return self.hierarchy[0][0] if self.hierarchy else self.model
+
+    @property
+    def stored_type(self) -> str:
+        """What marks the rows of documents of this very class."""
+        return dict(self.hierarchy or ()).get(self.model, ROOT_TYPE)
+
+    @property
+    def narrowed_to(self) -> list[str] | None:
+        """The marks of the rows that belong to this class and its subclasses, or `None` if all rows do."""
+        if self.model is self.root:
+            return None
+        return [name for model, name in self.hierarchy or () if issubclass(model, self.model)]
+
+    def class_of(self, stored_type: str) -> type[BaseModel]:
+        """The class of a document in a hierarchy."""
+        for model, name in self.hierarchy or ():
+            if name.lower() == stored_type.lower():
+                return model
+        raise SchemaMismatchError(
+            f"{self.table} has a document of type {stored_type!r}, which is not among the subclasses of"
+            f" {self.root.__name__} that were registered"
+        )
+
+    def owner_of(self, path: str) -> type[BaseModel]:
+        """The first class in the hierarchy that has this field."""
+        return _owner_of([model for model, _ in self.hierarchy or ()] or [self.model], path)
 
     @property
     def table(self) -> str:
@@ -140,6 +178,7 @@ class DocumentRegistry:
     def __init__(self, options: StoreOptions) -> None:
         self._options = options
         self._mappings: dict[type[BaseModel], DocumentMapping[Any]] = {}
+        self._subclasses: dict[type[BaseModel], DocumentMapping[Any]] = {}
         self._projected: dict[type[BaseModel], int] = {}
         """The documents that projections write, with the version of the projection."""
 
@@ -149,7 +188,7 @@ class DocumentRegistry:
 
     @property
     def models(self) -> list[type[BaseModel]]:
-        """Every type that is known to be stored."""
+        """Every type that is known to be stored in a table of its own."""
         return [*self._mappings, *(self._projected.keys() - self._mappings.keys())]
 
     def project(self, model: type[BaseModel], version: int = 1) -> None:
@@ -157,7 +196,7 @@ class DocumentRegistry:
 
         Those of later versions of the projection get a table of their own.
         """
-        if model in self._mappings or model in self._projected:
+        if model in self._mappings or model in self._subclasses or model in self._projected:
             raise ConfigurationError(
                 f"{model.__name__} is already registered or in use; call store.projections.snapshot() once, and first"
             )
@@ -179,6 +218,7 @@ class DocumentRegistry:
         version_field: str = "version",
         dotnet_type: str | None = None,
         ignored_indexes: Iterable[str] = (),
+        subclasses: Iterable[type[T]] | Mapping[type[T], str | None] | None = None,
     ) -> None:
         """Choose how a document type is stored. The settings must match those of any .NET store on the same database.
 
@@ -191,8 +231,11 @@ class DocumentRegistry:
         - `duplicated` fields are copied to columns of their own.
         - `dotnet_type` is the full name of the .NET class, if .NET needs to see it.
         - `ignored_indexes` are the names of indexes that others have added, and that must stay when tables are updated.
+        - `subclasses` are stored in the same table. Loading or querying one class also finds its subclasses, each
+          document as what it was stored as. A mapping can give them
+          other names than those .NET would.
         """
-        if model in self._mappings:
+        if model in self._mappings or model in self._subclasses:
             raise ConfigurationError(f"{model.__name__} is already registered or in use")
         if model in self._projected:
             concurrency = Concurrency.REVISIONS
@@ -200,18 +243,20 @@ class DocumentRegistry:
                 raise ConfigurationError(f"{model.__name__} is a snapshot, which cannot use soft deletes")
             if (tenancy or self._options.tenancy) is not self._options.tenancy:
                 raise ConfigurationError(f"{model.__name__} is a snapshot, so its tenancy must be that of the events")
+            if subclasses is not None:
+                raise ConfigurationError(f"{model.__name__} is a snapshot, which cannot have subclasses")
+        hierarchy = None if subclasses is None else self._hierarchy(model, subclasses)
+        models = [member for member, _ in hierarchy or ()] or [model]
         indexes, duplicated = tuple(indexes), tuple(duplicated)
         for path in (*duplicated, *(field for index in indexes for field in index.fields)):
-            _check_path(model, path)
+            _check_path(_owner_of(models, path), path)
         has_version = concurrency is not Concurrency.NONE and version_field in model.model_fields
         if has_version:
             expected = int if concurrency is Concurrency.REVISIONS else UUID
             if field_type(model, version_field)[0] is not expected:
                 raise ConfigurationError(f"{model.__name__}.{version_field} must be of type {expected.__name__}")
 
-        # Marten puts the names of enclosing classes first.
-        qualified = model.__qualname__.rpartition("<locals>.")[2].replace(".", "_")
-        alias = (alias or qualified).lower()
+        alias = (alias or _qualified_name(model)).lower()
         if (version := self._projected.get(model, 1)) > 1:
             alias = f"{alias.removesuffix(f'_{version}')}_{version}"
         mapping = DocumentMapping(
@@ -229,6 +274,7 @@ class DocumentRegistry:
             dotnet_type=dotnet_type,
             ignored_indexes=frozenset(ignored_indexes),
             projected=model in self._projected,
+            hierarchy=hierarchy,
         )
         if len(mapping.table) > MAX_IDENTIFIER:
             raise ConfigurationError(f"{mapping.table} is too long for a table name; give {model.__name__} an alias")
@@ -237,11 +283,52 @@ class DocumentRegistry:
                 raise ConfigurationError(f"{model.__name__} and {other.model.__name__} would share {mapping.table}")
         mapping.id_type  # noqa: B018 - checks the id field
         self._mappings[model] = mapping
+        shared: DocumentMapping[Any] = mapping
+        self._subclasses |= {
+            member: replace(shared, model=member, dotnet_type=None) for member in models if member is not model
+        }
+
+    def _hierarchy[T: BaseModel](
+        self, model: type[T], subclasses: Iterable[type[T]] | Mapping[type[T], str | None]
+    ) -> tuple[tuple[type[BaseModel], str], ...]:
+        given = subclasses if isinstance(subclasses, Mapping) else dict.fromkeys(subclasses)
+        members: list[tuple[type[BaseModel], str]] = [(model, ROOT_TYPE)]
+        for member, given_name in given.items():
+            if not issubclass(member, model) or member is model:
+                raise ConfigurationError(f"{member.__name__} is not a subclass of {model.__name__}")
+            if member in self._mappings or member in self._subclasses or member in self._projected:
+                raise ConfigurationError(f"{member.__name__} is already registered or in use")
+            name = given_name or type_alias(_qualified_name(member))
+            if not re.fullmatch(r"\w+", name):
+                raise ConfigurationError(f"{name!r} cannot be the name of a subclass")
+            if name.lower() in {other.lower() for _, other in members}:
+                raise ConfigurationError(f"two classes of the hierarchy of {model.__name__} are called {name!r}")
+            members.append((member, name))
+        return tuple(members)
 
     def mapping_for[T: BaseModel](self, model: type[T]) -> DocumentMapping[T]:
+        if model in self._subclasses:
+            return self._subclasses[model]
         if model not in self._mappings:
+            for base in model.__mro__[1:]:
+                if base in self._subclasses or (base in self._mappings and self._mappings[base].hierarchy):
+                    raise ConfigurationError(
+                        f"{model.__name__} is not among the registered subclasses of {base.__name__}; add it to them,"
+                        " or register it to give it a table of its own"
+                    )
             self.register(model)
         return self._mappings[model]
+
+
+def _qualified_name(model: type) -> str:
+    # Marten puts the names of enclosing classes first.
+    return model.__qualname__.rpartition("<locals>.")[2].replace(".", "_")
+
+
+def _owner_of(models: Iterable[type[BaseModel]], path: str) -> type[BaseModel]:
+    first, *others = models
+    name = path.partition(".")[0]
+    return next((model for model in (first, *others) if name in model.model_fields), first)
 
 
 def _check_path(model: type[BaseModel], path: str) -> None:

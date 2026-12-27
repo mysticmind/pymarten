@@ -114,15 +114,16 @@ def check_tenant(options: StoreOptions, mapping: DocumentMapping[Any], tenant_id
 
 
 def table_clause(mapping: DocumentMapping[Any], schema: str) -> sa.Alias:
-    names = ("tenant_id", "id", "data", "mt_last_modified", "mt_version", "mt_deleted", "mt_deleted_at")
+    """The table of a document type, under the alias that Marten gives it."""
+    names = ("tenant_id", "id", "data", "mt_last_modified", "mt_version", "mt_doc_type", "mt_deleted", "mt_deleted_at")
     types: dict[str, sa.types.TypeEngine[Any]] = {
         "tenant_id": sa.String(),
         "data": JSONB(),
         "mt_last_modified": sa.DateTime(timezone=True),
+        "mt_doc_type": sa.String(),
         "mt_deleted": sa.Boolean(),
         "mt_deleted_at": sa.DateTime(timezone=True),
     }
-    """The table of a document type, under the alias that Marten gives it."""
     columns = [sa.column(name, types.get(name)) for name in names]
     return cast("sa.Alias", sa.alias(sa.table(mapping.table, *columns, schema=schema), name=DOCUMENT))
 
@@ -407,8 +408,10 @@ class Query[T](BaseQuery[T]):
         return [*self._hiding(table, mapping), *(condition(table) for condition in self._filters), *self._conditions]
 
     def _hiding(self, table: sa.FromClause, mapping: DocumentMapping[Any]) -> list[Predicate]:
-        """The conditions that keep tenants apart and hide deleted documents."""
+        """The conditions that keep tenants apart, and hide other classes of a hierarchy and deleted documents."""
         clauses = self._tenant_clauses(table) if mapping.conjoined else []
+        if names := mapping.narrowed_to:
+            clauses.append(table.c.mt_doc_type == sa.any_(sa.literal(names, sa.ARRAY(sa.String()))))
         if mapping.soft_deleted and self._deleted is not None:
             clauses.append(table.c.mt_deleted == sa.literal(self._deleted, sa.Boolean()))
         return clauses
@@ -443,6 +446,8 @@ class DocumentMetadata:
     created_at: datetime | None = None
     tenant_id: str | None = None
     dotnet_type: str | None = None
+    stored_type: str | None = None
+    """What marks the class of the document, if it is in a hierarchy."""
     correlation_id: str | None = None
     causation_id: str | None = None
     last_modified_by: str | None = None

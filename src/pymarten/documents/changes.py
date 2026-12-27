@@ -205,6 +205,7 @@ class DocumentChanges:
             "expected": expected,
             "revision": revision or 0,
             "dotnet_type": mapping.dotnet_type,
+            "doc_type": mapping.stored_type,
             "correlation_id": metadata.correlation_id,
             "causation_id": metadata.causation_id,
             "last_modified_by": metadata.last_modified_by,
@@ -217,7 +218,7 @@ class DocumentChanges:
         for name in path.split("."):
             if value is None:
                 return None
-            value = getattr(value, name)
+            value = getattr(value, name, None)  # It may be a field of another subclass.
         return self._reader.storage.serializer.enum_value(value) if isinstance(value, Enum) else value
 
     async def _delete_where(self, cursor: AsyncCursor[Any], change: DeleteWhere) -> None:

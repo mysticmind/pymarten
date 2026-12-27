@@ -1,7 +1,7 @@
 # PyMarten design
 
 **Status:** in development. The document store and the event store are usable; the README shows how. Phase 2 lacks some
-suites, append notifications and partitioned tables. Phase 3 lacks identity sessions, hierarchies, joins, grouping and
+suites, append notifications and partitioned tables. Phase 3 lacks identity sessions, joins, grouping and
 patching. `tests/parity/plan.toml` lists the suites that are ported in full.
 **Reference:** the released Marten 10.7.0 package, which the tests run. The source in `../marten` is commit `f066b68f7`,
 49 commits later, so it can describe fixes that 10.7.0 lacks. File paths below are relative to that repo.
@@ -242,7 +242,7 @@ gives the script to undo a migration. The rules are those of Weasel 10.5, Marten
 - `AutoCreate.NONE` counts as `CREATE_OR_UPDATE` when changes are asked for explicitly.
 
 A migration is one transaction per call, under the advisory lock of .NET (4004). It refuses to touch what .NET made for
-features that PyMarten does not have: partitions, hierarchies, binary documents, and other parameters of the append
+features that PyMarten does not have: partitions, binary documents, and other parameters of the append
 function. `AutoCreate.ALL` never replaces the tables of the event store.
 
 A database has one schema owner. Marten's migration can drop columns it does not expect, as its version 10 migration

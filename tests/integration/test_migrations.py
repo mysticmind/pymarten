@@ -295,7 +295,7 @@ async def test_features_of_dotnet_are_not_destroyed(database: Database, auto_cre
     storage = database.products(auto_create, indexes=[Index("name")]).storage
     await database.products().storage.apply_all_configured_changes_to_database()
     database.execute("alter table mt_doc_product add column mt_doc_type varchar default 'BASE'")
-    with pytest.raises(SchemaMismatchError, match="mt_doc_product uses document hierarchies"):
+    with pytest.raises(SchemaMismatchError, match="mt_doc_product holds documents of several classes"):
         await storage.apply_all_configured_changes_to_database()
     database.execute("drop table mt_doc_product; create table mt_doc_product (id uuid) partition by hash (id)")
     with pytest.raises(SchemaMismatchError, match="mt_doc_product is partitioned"):
