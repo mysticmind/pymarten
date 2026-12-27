@@ -84,13 +84,6 @@ public static class Bridge
                 else opts.Projections.Snapshot<Route>(SnapshotLifecycle.Async);
             }
 
-            if (request.Command is "routes" or "views" or "subscribe")
-            {
-                // These compare results, not timing.
-                opts.Projections.FastPollingTime = TimeSpan.FromMilliseconds(25);
-                opts.Projections.SlowPollingTime = TimeSpan.FromMilliseconds(50);
-            }
-
             if (request.Command == "views")
             {
                 opts.AutoCreateSchemaObjects = AutoCreate.CreateOrUpdate;
@@ -313,7 +306,7 @@ public static class Bridge
             _ => null
         };
         // What went wrong is noted after the answer.
-        if (result is not null) await Task.Delay(500);
+        if (result?.Outcome.ToString() == "FailedAgain") await Task.Delay(500);
         await daemon.StopAllAsync();
         return new JsonObject { ["outcome"] = result?.Outcome.ToString() };
     }
