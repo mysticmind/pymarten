@@ -26,6 +26,7 @@ from pymarten.events.natural_keys import LookupKey, NaturalKeys, read_natural_ke
 from pymarten.events.registry import EventRegistry
 from pymarten.events.side_effects import EventSlice
 from pymarten.events.signatures import event_option, signature_of
+from pymarten.events.starting import FROM_BEGINNING, StartFrom, StartKind
 from pymarten.events.subscriptions import Subscription
 from pymarten.options import StoreOptions, StreamIdentity
 
@@ -441,6 +442,7 @@ class AggregateSource[T: BaseModel]:
     version: int = 1
     gate_side_effects_behind_prior_version: bool = True
     natural_keys: NaturalKeys = field(default_factory=NaturalKeys)
+    start_from: StartFrom = FROM_BEGINNING
 
     @property
     def event_types(self) -> list[type]:
@@ -501,6 +503,8 @@ class CompositeProjection(Projection):
                 f"{member.aggregate_type.__name__} has a natural key, so its projection cannot be a part of"
                 f" {self.name}; register it on its own, or use a MappedNaturalKey"
             )
+        if isinstance(member, AggregateSource):
+            _check_start(self.name, member, self.start_from)
         self._stages.setdefault(stage, []).append(member)
 
     @property
@@ -517,6 +521,14 @@ class CompositeProjection(Projection):
 type SingleProjection = AggregateSource[Any] | EventProjection | TableProjection
 type Runnable = SingleProjection | CompositeProjection
 """A projection that stores something."""
+
+
+def _check_start(name: str, source: AggregateSource[Any], start: StartFrom) -> None:
+    if start.kind is StartKind.PRIOR_VERSION and source.version > 1:
+        raise ConfigurationError(
+            f"{name} cannot start where its prior version is, because the documents of version {source.version} of"
+            f" {source.aggregate_type.__name__} are in a new table, and would lack the events before that"
+        )
 
 
 def members_of(projection: Runnable) -> list[SingleProjection]:
@@ -547,6 +559,7 @@ class ProjectionRegistry:
         *,
         version: int = 1,
         by_tag: type[RootModel[Any]] | None = None,
+        start_from: StartFrom = FROM_BEGINNING,
     ) -> None:
         """Keep an aggregate as a document, which can be loaded and queried like any other.
 
@@ -559,8 +572,10 @@ class ProjectionRegistry:
 
             store.events.register_tag(RoomNumber, "room")
             store.projections.snapshot(Room, SnapshotLifecycle.INLINE, by_tag=RoomNumber)
+
+        If it is async, `start_from` says which events are the first.
         """
-        source = self.snapshot_source(aggregate, ProjectionLifecycle[lifecycle.name], version, by_tag)
+        source = self.snapshot_source(aggregate, ProjectionLifecycle[lifecycle.name], version, by_tag, start_from)
         self._schedule(source, lifecycle)
 
     def add(self, projection: Projection, lifecycle: ProjectionLifecycle) -> None:
@@ -568,7 +583,12 @@ class ProjectionRegistry:
         self._schedule(self.prepare(projection, lifecycle, version=projection.version), lifecycle)
 
     def composite(
-        self, name: str, *, version: int = 1, gate_side_effects_behind_prior_version: bool = True
+        self,
+        name: str,
+        *,
+        version: int = 1,
+        gate_side_effects_behind_prior_version: bool = True,
+        start_from: StartFrom = FROM_BEGINNING,
     ) -> CompositeProjection:
         """Let the daemon run several projections together. Add them to the result.
 
@@ -577,6 +597,7 @@ class ProjectionRegistry:
         _check_version(name, version)
         self._claim(name)
         composite = CompositeProjection(name, self, version, gate=gate_side_effects_behind_prior_version)
+        composite.start_from = start_from
         self.asynchronous.append(composite)
         return composite
 
@@ -586,6 +607,7 @@ class ProjectionRegistry:
         lifecycle: ProjectionLifecycle,
         version: int,
         by_tag: type[RootModel[Any]] | None = None,
+        start_from: StartFrom = FROM_BEGINNING,
     ) -> AggregateSource[Any]:
         """Register an aggregate, without deciding what runs it."""
         grouping: MultiStreamProjection[Any] | None = None
@@ -593,7 +615,13 @@ class ProjectionRegistry:
             grouping = MultiStreamProjection()
             grouping.identity_from_tag(by_tag)
         source = AggregateSource(
-            aggregate.__name__, aggregate, aggregator_for(aggregate), lifecycle, grouping, version=version
+            aggregate.__name__,
+            aggregate,
+            aggregator_for(aggregate),
+            lifecycle,
+            grouping,
+            version=version,
+            start_from=start_from,
         )
         return self._add_aggregate(source, None, synthetic=False)
 
@@ -641,6 +669,7 @@ class ProjectionRegistry:
                     projection.raise_side_effects if projection.has_side_effects else None,
                     version,
                     projection.gate_side_effects_behind_prior_version,
+                    start_from=projection.start_from,
                 )
                 return self._add_aggregate(source, projection, synthetic=synthetic and grouping is not None)
             case _:
@@ -657,6 +686,8 @@ class ProjectionRegistry:
     ) -> AggregateSource[Any]:
         model = source.aggregate_type
         _check_version(source.name, source.version)
+        if source.lifecycle is ProjectionLifecycle.ASYNC:
+            _check_start(source.name, source, source.start_from)
         _check_synthetic(source.name, source.event_types, synthetic=synthetic)
         if source.grouping is None:
             expected = UUID if self._options.stream_identity is StreamIdentity.GUID else str

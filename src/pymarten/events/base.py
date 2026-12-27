@@ -2,6 +2,8 @@
 
 from typing import Protocol
 
+from pymarten.events.starting import StartFrom
+
 
 class Projection:
     version: int = 1
@@ -12,6 +14,9 @@ class Projection:
     """
     gate_side_effects_behind_prior_version: bool = True
     """Whether a new version has no side effects for the events that the previous one has handled."""
+
+    start_from: StartFrom = StartFrom.beginning()
+    """Which events are the first, if the daemon runs the projection."""
 
     @property
     def name(self) -> str:

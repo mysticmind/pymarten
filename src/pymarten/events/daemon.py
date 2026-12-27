@@ -34,7 +34,16 @@ from pymarten.events.key_lookup import KeyLookup, open_lookups
 from pymarten.events.model import Event
 from pymarten.events.natural_keys import LookupKey
 from pymarten.events.parking import Failure, ParkedAction, ParkedIdentity, ParkedOutcome, ParkedResult, ParkingLot
-from pymarten.events.progress import ShardState, beat, last_event, note_state, pin_floor, read_floor
+from pymarten.events.progress import (
+    ShardState,
+    beat,
+    last_event,
+    last_issued,
+    note_state,
+    pin_floor,
+    pin_mark,
+    read_floor,
+)
 from pymarten.events.projections import (
     AggregateSource,
     CompositeProjection,
@@ -45,13 +54,8 @@ from pymarten.events.projections import (
 )
 from pymarten.events.runner import is_own_fault, open_tables
 from pymarten.events.side_effects import SideEffects
-from pymarten.events.subscriptions import (
-    EventRange,
-    StartFrom,
-    StartKind,
-    Subscription,
-    SubscriptionController,
-)
+from pymarten.events.starting import StartFrom, StartKind
+from pymarten.events.subscriptions import EventRange, Subscription, SubscriptionController
 from pymarten.events.tag_storage import TagStore
 from pymarten.events.tags import TagQuery
 from pymarten.events.tombstones import TombstoneWriter
@@ -340,7 +344,8 @@ class ProjectionDaemon:
                     target = max(position, await self._high_water.detect(watcher))
             for member in members_of(runnable):
                 await self._tear_down(connection, member, runnable.version)
-            position = await read_floor(self._context, connection, runnable.name) or 0
+            floor = await read_floor(self._context, connection, runnable.name)
+            position = await self._configured_floor(connection, runnable.start_from, target) if floor is None else floor
             while position < target:
                 page = await self._load(connection, runnable, position, target)
                 await self._project(held, connection, runnable, page)
@@ -791,11 +796,12 @@ class ProjectionDaemon:
         projection = shard.projection
         await self._context.prepare()
         async with self._transaction(connect) as (_, connection):
+            is_new = not await self._has_progress(connection, shard.name)
             position = await self._claim(connection, shard.name)
             if isinstance(projection, CompositeProjection):
                 await self._check_parts(connection, projection, position)
             shard.gate = await self._gate(connection, projection)
-            start = projection.start_from if isinstance(projection, Subscription) else StartFrom.beginning()
+            start = projection.start_from
             if start.kind is StartKind.PRESENT:
                 floor = None if catching_up and position else mark
             elif (floor := await read_floor(self._context, connection, projection.name)) is None:
@@ -803,14 +809,28 @@ class ProjectionDaemon:
                 match start.kind:
                     case StartKind.FIRST_RUN:
                         floor = await pin_floor(self._context, connection, projection.name, mark)
-                    case StartKind.SEQUENCE:
-                        floor = start.after
-                    case StartKind.TIME if start.since is not None and not position:
-                        floor = await self._before(connection, start.since, mark)
+                    case StartKind.AFTER_INLINE if is_new:
+                        floor = await last_issued(self._context, connection)
+                    case StartKind.PRIOR_VERSION:
+                        prior = await self._prior_progress(connection, projection)
+                        key = f"backfill:{projection.name}:{start.name}"  # as .NET names it
+                        floor = await pin_mark(self._context, connection, key, position if prior is None else prior)
+                    case StartKind.SEQUENCE | StartKind.TIME if not position:
+                        floor = await self._configured_floor(connection, start, mark)
             if floor is not None and floor > position:
                 position = floor
                 await self._record(connection, projection, position)
         return position
+
+    async def _configured_floor(self, connection: AsyncConnection[Any], start: StartFrom, otherwise: int) -> int:
+        """Where the settings say that a projection starts, also when it is rebuilt."""
+        if start.kind is StartKind.TIME and start.since is not None:
+            return await self._before(connection, start.since, otherwise)
+        return start.after
+
+    async def _has_progress(self, connection: AsyncConnection[Any], name: str) -> bool:
+        query = sql.SQL("select from {} where name = %s").format(self._context.table("mt_event_progression"))
+        return await (await connection.execute(query, (name,))).fetchone() is not None
 
     async def _gate(self, connection: AsyncConnection[Any], projection: Runnable | Subscription) -> int:
         """How far the last version before this one has come, if this one must stay silent until then."""
@@ -820,13 +840,20 @@ class ProjectionDaemon:
             or not projection.gate_side_effects_behind_prior_version
         ):
             return 0
+        return await self._prior_progress(connection, projection) or 0
+
+    async def _prior_progress(
+        self, connection: AsyncConnection[Any], projection: Runnable | Subscription
+    ) -> int | None:
+        """How far the last version before this one has come, if there is one."""
         earlier = [shard_name(_Part(projection.name, version)) for version in range(1, projection.version)]
         query = sql.SQL(
             "select last_seq_id from {} where name = any(%(names)s) order by array_position(%(names)s, name) desc"
         ).format(self._context.table("mt_event_progression"))
         async with connection.cursor(row_factory=scalar_row) as cursor:
             await cursor.execute(query, {"names": earlier})
-            return int(await cursor.fetchone() or 0)
+            progress: int | None = await cursor.fetchone()
+        return progress
 
     async def _before(self, connection: AsyncConnection[Any], since: datetime, otherwise: int) -> int:
         """The sequence number before the first event since a time."""

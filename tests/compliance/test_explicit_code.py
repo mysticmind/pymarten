@@ -526,6 +526,12 @@ async def test_other_projections_do_not_continue_a_deleted_document(
     assert latest == Account(id=stream, owner="Bob", version=7)
     async with store.query_session() as session:
         assert len(await session.query(Account).to_list()) == 1
+    async with store.lightweight_session() as session:
+        session.delete(Account, stream)
+        await session.save_changes()
+        session.events.append(stream, Posted(amount=1))
+        await session.save_changes()
+        assert await session.events.fetch_latest(Account, stream) is None
 
 
 async def test_live_aggregates_can_decide_too(open_store: OpenStore) -> None:

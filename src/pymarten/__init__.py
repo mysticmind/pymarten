@@ -87,13 +87,8 @@ from pymarten.events.projections import (
 from pymarten.events.query import EventQuery, StreamQuery
 from pymarten.events.rewriting import RewriteCursor, RewriteProgress
 from pymarten.events.side_effects import EventSlice, MessageBatch, MessageMetadata, MessageOutbox
-from pymarten.events.subscriptions import (
-    DeadLetterEvent,
-    EventRange,
-    StartFrom,
-    Subscription,
-    SubscriptionController,
-)
+from pymarten.events.starting import StartFrom
+from pymarten.events.subscriptions import DeadLetterEvent, EventRange, Subscription, SubscriptionController
 from pymarten.events.tags import EventTag, TagQuery
 from pymarten.events.vectors import Embedder, VectorProjection, VectorTextMatch
 from pymarten.events.write_cache import AggregateKey, AggregateWriteCache, CachedAggregate, RecentlyUsedAggregates

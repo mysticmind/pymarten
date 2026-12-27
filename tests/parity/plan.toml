@@ -75,6 +75,7 @@ ported = [
     "PendingStreamActionsCompliance",
     "ProjectionFloorCompliance",
     "ProjectionStatusCompliance",
+    "ProjectionValidationCompliance",
     "ReadYourWritesCompliance",
     "SelfAggregatingEvolveCompliance",
     "SingleStreamRebuildCompliance",

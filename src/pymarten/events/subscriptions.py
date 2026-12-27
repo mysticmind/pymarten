@@ -4,8 +4,7 @@ from abc import ABC, abstractmethod
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from enum import Enum, auto
-from typing import TYPE_CHECKING, Any, Self
+from typing import TYPE_CHECKING, Any
 from uuid import UUID, uuid7
 
 from pydantic import BaseModel
@@ -13,60 +12,11 @@ from pydantic import BaseModel
 from pymarten.errors import ConfigurationError
 from pymarten.events.base import versioned_name
 from pymarten.events.model import Event
+from pymarten.events.starting import StartFrom
 
 if TYPE_CHECKING:
     from pymarten.listeners import ChangeListener
     from pymarten.session import SubscriptionSession
-
-
-class StartKind(Enum):
-    BEGINNING = auto()
-    PRESENT = auto()
-    FIRST_RUN = auto()
-    SEQUENCE = auto()
-    TIME = auto()
-
-
-@dataclass(frozen=True, slots=True)
-class StartFrom:
-    """Where a subscription begins. One that has been further than that goes on from there."""
-
-    kind: StartKind
-    after: int = 0
-    since: datetime | None = None
-
-    @classmethod
-    def beginning(cls) -> Self:
-        """With the first event in the store."""
-        return cls(StartKind.BEGINNING)
-
-    @classmethod
-    def present(cls) -> Self:
-        """With the events that are appended while a daemon runs it. Those of any other time are never seen.
-
-        `ProjectionDaemon.catch_up` does this only the first time, and later goes on from there.
-        """
-        return cls(StartKind.PRESENT)
-
-    @classmethod
-    def first_run(cls) -> Self:
-        """With the events that are appended after it runs for the first time.
-
-        The database remembers where that was, also for later versions of the subscription.
-        """
-        return cls(StartKind.FIRST_RUN)
-
-    @classmethod
-    def sequence(cls, after: int) -> Self:
-        """With the events after this sequence number."""
-        return cls(StartKind.SEQUENCE, after=after)
-
-    @classmethod
-    def time(cls, since: datetime) -> Self:
-        """With the first event that was appended at this time or later."""
-        if since.tzinfo is None:
-            raise ConfigurationError("the time to start from needs a time zone")
-        return cls(StartKind.TIME, since=since)
 
 
 @dataclass(frozen=True, slots=True)

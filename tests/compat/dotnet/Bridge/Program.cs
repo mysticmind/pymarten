@@ -153,6 +153,8 @@ public static class Bridge
                 recorder.Version = (uint)Math.Max(request.Number, 1);
                 if (request.Start == "present") recorder.Options.SubscribeFromPresent();
                 if (request.Start == "first_run") recorder.Options.SubscribeFromFirstRun();
+                if (request.Start == "after_inline") recorder.Options.SubscribeAsInlineToAsync();
+                if (request.Start == "prior_version") recorder.Options.SubscribeFromPriorVersionMark("history");
                 if (long.TryParse(request.Start, out var sequence)) recorder.Options.SubscribeFromSequence(sequence);
                 opts.Projections.Subscribe(recorder);
             }

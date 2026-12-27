@@ -231,9 +231,11 @@ async def test_each_version_parks_its_own(world: World) -> None:
 
 
 async def test_a_composite(world: World) -> None:
-    async def run(version: int, trips: Trips, **settings: bool) -> None:
+    async def run(version: int, trips: Trips, *, gate: bool = True) -> None:
         def configure(store: DocumentStore) -> None:
-            composite = store.projections.composite("Travel", version=version, **settings)
+            composite = store.projections.composite(
+                "Travel", version=version, gate_side_effects_behind_prior_version=gate
+            )
             composite.add(trips)
 
         async with world.store(configure) as store:
@@ -243,7 +245,7 @@ async def test_a_composite(world: World) -> None:
     await run(1, first := Trips())
     await world.drive(1)
     await run(3, third := Trips())
-    await run(4, fourth := Trips(4), gate_side_effects_behind_prior_version=False)
+    await run(4, fourth := Trips(4), gate=False)
     assert (first.seen, third.seen, fourth.seen) == ([1, 2], [3], [1, 2, 3])
     assert world.tables() == {"mt_doc_trip", "mt_doc_trip_3", "mt_doc_trip_4"}
     assert world.progress() == {

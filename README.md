@@ -380,6 +380,9 @@ What it stores in the session is saved together with its progress. If that fails
 elsewhere must bear repetition. `controller.record_dead_letter_event` skips an event, and `daemon.rewind_subscription`
 repeats them.
 
+Projections that the daemon runs have a `start_from` as well, such as `StartFrom.after_inline()` for one that was inline
+until now, and need not be rebuilt.
+
 An application that only reads must name its event types first: `store.events.register(OrderPlaced, OrderShipped)`.
 When an event type has changed, `store.events.upcast(OldOrderPlaced, OrderPlaced, convert)` reads the old events as new ones.
 

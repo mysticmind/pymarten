@@ -43,6 +43,8 @@ STARTS = {
     "present": StartFrom.present(),
     "first_run": StartFrom.first_run(),
     "2": StartFrom.sequence(2),
+    "after_inline": StartFrom.after_inline(),
+    "prior_version": StartFrom.prior_version("history"),
 }
 
 
@@ -99,6 +101,62 @@ async def test_both_sides_do_the_same(
         assert len(letters) == len(dotnet_letters) > 0
         for letter, dotnet_type in letters:
             assert (letter.keys(), dotnet_type) == (dotnet_letters[0][0].keys(), dotnet_letters[0][1])
+
+
+async def test_starting_after_others(
+    dotnet_marten: DotnetMarten,
+    marten_databases: MartenDatabases,
+    options: StoreOptions,
+    tenant: str | None,
+    stream_id: StreamId,
+) -> None:
+    """Where the version before was, or an inline projection, also if the other side has noted that."""
+
+    async def run(turns: str) -> list[object]:
+        conninfo = marten_databases.new(options)
+        results: list[object] = []
+
+        async def save() -> None:
+            async with DocumentStore(conninfo, options) as store, store.lightweight_session(tenant=tenant) as session:
+                session.events.append(stream_id, OrderShipped(carrier="a"), OrderShipped(carrier="b"))
+                await session.save_changes()
+
+        async def subscribe(side: str, version: int, start: str) -> None:
+            if side == "n":
+                answer = dotnet_marten(
+                    "subscribe", conninfo, options, tenant=tenant, number=version, start=start, timeoutSeconds=20
+                )
+                results.append((version, start, answer["received"]))
+                return
+            recorder = Recorder(version, STARTS[start])
+            async with DocumentStore(conninfo, options) as store:
+                store.projections.subscribe(recorder)
+                store.events.register(OrderShipped)
+                async with store.projection_daemon():
+                    await store.wait_for_non_stale_projection_data(TIMEOUT)
+            results.append((version, start, recorder.received))
+
+        await save()
+        await subscribe(turns[0], 1, "beginning")
+        await save()
+        await subscribe(turns[1], 2, "prior_version")
+        await subscribe(turns[1], 3, "after_inline")
+        await save()
+        # The mark of version 2 also counts for this one.
+        await subscribe(turns[2], 4, "prior_version")
+        await subscribe(turns[2], 3, "after_inline")
+        with psycopg.connect(conninfo) as connection:
+            results += connection.execute(
+                "select name, last_seq_id from mt_event_progression where name like 'Recorder%' order by name"
+            ).fetchall()
+            results += connection.execute("select name, tenant_id, mark from mt_event_range_marks").fetchall()
+        return results
+
+    expected, *others = [await run(turns) for turns in ("nnn", "ppp", "npn", "pnp")]
+    assert (2, "prior_version", [3, 4]) in expected
+    assert (4, "prior_version", [3, 4, 5, 6]) in expected
+    assert (3, "after_inline", [5, 6]) in expected
+    assert others == [expected] * 3
 
 
 async def test_reading_a_dead_letter_of_dotnet(

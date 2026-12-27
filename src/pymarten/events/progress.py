@@ -30,6 +30,7 @@ from pymarten.events.projections import ProjectionLifecycle
 
 _POLLING = 0.1
 _FLOORS = "mt_event_projection_floors"
+_MARKS = "mt_event_range_marks"
 
 
 @dataclass(frozen=True, slots=True)
@@ -343,6 +344,18 @@ async def pin_floor(context: EventStoreContext, connection: AsyncConnection[Any]
     await connection.execute(query.format(context.table(_FLOORS)), (name, floor))
     # Not in one statement, which would not see the floor of another process that was faster.
     return await read_floor(context, connection, name)
+
+
+async def pin_mark(context: EventStoreContext, connection: AsyncConnection[Any], key: str, mark: int) -> int:
+    """Store a place in the event sequence under a name, unless there is one. Returns the one that is stored."""
+    if not await context.has_table(connection, _MARKS):
+        raise ConfigurationError(f"the event store has no table {_MARKS}; update it with a current version of .NET")
+    table = context.table(_MARKS)
+    query = sql.SQL("insert into {} (name, tenant_id, mark) values (%s, '', %s) on conflict do nothing").format(table)
+    await connection.execute(query, (key, mark))
+    async with connection.cursor(row_factory=scalar_row) as cursor:
+        await cursor.execute(sql.SQL("select mark from {} where name = %s and tenant_id = ''").format(table), (key,))
+        return int(await cursor.fetchone() or 0)
 
 
 async def write_floor(
