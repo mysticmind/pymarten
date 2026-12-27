@@ -1,0 +1,75 @@
+// Writes what PyMarten must reproduce exactly: the event store schema, one SQL file per configuration, and the names
+// Marten gives to event and aggregate types.
+// Usage: dotnet run -- <output directory>
+
+using System.Text.Json;
+using JasperFx.Events;
+using JasperFx.MultiTenancy;
+using Marten;
+using Marten.Storage;
+
+var output = Directory.CreateDirectory(args.Single()).FullName;
+
+foreach (var identity in new[] { StreamIdentity.AsGuid, StreamIdentity.AsString })
+foreach (var tenancy in new[] { TenancyStyle.Single, TenancyStyle.Conjoined })
+{
+    using var store = DocumentStore.For(opts =>
+    {
+        // Never opened: the script is built from the configuration alone.
+        opts.Connection("Host=localhost;Database=unused");
+        opts.Events.StreamIdentity = identity;
+        opts.Events.TenancyStyle = tenancy;
+        opts.Events.AddEventType<Placeholder>();
+    });
+
+    var name = $"{(identity == StreamIdentity.AsGuid ? "guid" : "string")}_{tenancy.ToString().ToLowerInvariant()}.sql";
+    await File.WriteAllTextAsync(Path.Combine(output, name), store.Storage.ToDatabaseScript());
+    Console.WriteLine(name);
+}
+
+using (var store = DocumentStore.For("Host=localhost;Database=unused"))
+{
+    Type[] types =
+    [
+        typeof(OrderShipped), typeof(Order), typeof(HTTPRequestSent), typeof(ParsedXML), typeof(Order2Placed),
+        typeof(OrderPlacedV2), typeof(V1), typeof(A), typeof(ABTest), typeof(Order_Cancelled), typeof(lowercase),
+        typeof(ItemABAdded), typeof(Sha256Computed),
+        typeof(OrderV2Placed), typeof(HTTP2Request), typeof(S3Upload), typeof(User1), typeof(iPhoneSold),
+        typeof(Level3Reached), typeof(A1B2), typeof(AB12Cd), typeof(Order2), typeof(X2Y),
+        typeof(Abc1def), typeof(ÉtéStarted)
+    ];
+    var names = types.ToDictionary(t => t.Name, t => new
+    {
+        @event = t.GetEventTypeName(),
+        aggregate = ((IEventRegistry)store.Options.Events).AggregateAliasFor(t)
+    });
+    var json = JsonSerializer.Serialize(names, new JsonSerializerOptions { WriteIndented = true, Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping });
+    await File.WriteAllTextAsync(Path.Combine(output, "type_names.json"), json + "\n");
+}
+
+public record Placeholder;
+public record OrderShipped;
+public record Order;
+public record HTTPRequestSent;
+public record ParsedXML;
+public record Order2Placed;
+public record OrderPlacedV2;
+public record V1;
+public record A;
+public record ABTest;
+public record Order_Cancelled;
+public record lowercase;
+public record ItemABAdded;
+public record Sha256Computed;
+public record OrderV2Placed;
+public record HTTP2Request;
+public record S3Upload;
+public record User1;
+public record iPhoneSold;
+public record Level3Reached;
+public record A1B2;
+public record AB12Cd;
+public record Order2;
+public record X2Y;
+public record Abc1def;
+public record ÉtéStarted;

@@ -1,0 +1,2570 @@
+{
+ "source": "JasperFx.Events.ComplianceTests",
+ "version": "3.38.1",
+ "declared_tests": 1713,
+ "suites": {
+  "ActivityCorrelationCompliance": {
+   "family": "events",
+   "tests": {
+    "session_seeds_correlation_and_causation_from_activity": "fact",
+    "events_appended_in_activity_scope_carry_root_and_parent_ids": "fact",
+    "explicit_caller_value_wins_over_activity": "fact",
+    "no_activity_leaves_correlation_null": "fact"
+   }
+  },
+  "AggregateStreamStatsCompliance": {
+   "family": "events",
+   "tests": {
+    "registered_aggregate_types_lists_a_registered_snapshot": "fact",
+    "registered_aggregate_types_agrees_with_the_projection_graph": "fact",
+    "an_empty_database_has_no_stats": "fact",
+    "streams_are_counted_per_aggregate_type": "fact",
+    "untagged_streams_are_reported_under_no_alias": "fact",
+    "a_stream_length_is_its_version_after_appends": "fact",
+    "length_buckets_count_the_streams_at_or_above_each_threshold": "fact",
+    "no_thresholds_means_no_buckets": "fact",
+    "the_longest_streams_come_back_longest_first_per_type": "fact",
+    "asking_for_no_longest_streams_returns_none": "fact",
+    "archived_streams_are_left_out_unless_asked_for": "fact",
+    "a_tenant_counts_only_its_own_streams": "fact",
+    "string_keyed_streams_report_their_keys": "fact"
+   }
+  },
+  "AggregateToLinqOperatorCompliance": {
+   "family": "events",
+   "tests": {
+    "can_aggregate_events_to_aggregate_type_asynchronously": "fact",
+    "can_aggregate_with_initial_state_asynchronously": "fact",
+    "returns_null_when_the_query_matches_no_events": "fact",
+    "gets_the_id_set": "fact",
+    "gets_the_key_set": "fact"
+   }
+  },
+  "AggregateToManyCompliance": {
+   "family": "events",
+   "tests": {
+    "fans_a_cross_stream_query_out_to_one_aggregate_per_identity": "fact",
+    "excludes_aggregates_that_should_delete": "fact",
+    "enrichment_reads_reference_data_from_the_live_session": "fact",
+    "empty_query_returns_empty_list": "fact",
+    "throws_when_no_projection_produces_the_aggregate_type": "fact"
+   }
+  },
+  "AggregateWriteCacheCompliance": {
+   "family": "events",
+   "tests": {
+    "the_cache_is_actually_consulted_when_a_type_opts_in": "fact",
+    "a_type_that_did_not_opt_in_is_never_cached": "fact",
+    "the_stored_key_identifies_the_aggregate_it_came_from": "fact",
+    "two_streams_of_the_same_type_get_their_own_entries": "fact",
+    "a_cache_hit_returns_the_state_a_cold_fetch_would_have": "fact",
+    "a_cached_baseline_still_sees_events_appended_by_someone_else": "fact",
+    "a_cached_baseline_ahead_of_the_stream_heals_itself": "fact",
+    "an_evicted_entry_falls_back_to_a_correct_uncached_fetch": "fact",
+    "a_cached_baseline_cannot_suppress_a_concurrency_exception": "fact",
+    "a_stale_expected_version_still_fails_against_a_warm_cache": "fact",
+    "a_failed_commit_leaves_no_poisoned_entry_behind": "fact",
+    "an_async_snapshotted_aggregate_is_cached_too": "fact",
+    "an_async_cached_baseline_folds_the_delta_after_it": "fact",
+    "an_async_cached_baseline_cannot_suppress_a_concurrency_exception": "fact"
+   }
+  },
+  "AggregationConventionCompliance": {
+   "family": "events",
+   "tests": {
+    "create_handles_the_first_event_and_apply_only_the_rest": "theory",
+    "without_create_the_default_constructor_starts_and_apply_handles_every_event": "theory",
+    "create_wins_over_the_default_constructor_on_its_own_event": "theory",
+    "an_unhandled_first_event_leaves_create_for_the_event_it_takes": "theory",
+    "an_event_constructor_creates_the_aggregate_beside_should_delete": "theory",
+    "should_delete_still_deletes_beside_an_event_constructor": "theory",
+    "apply_methods_resolve_events_through_their_base_types": "theory",
+    "an_apply_on_an_interface_handles_events_no_closer_apply_takes": "theory",
+    "the_version_member_is_stamped_with_the_stream_version": "theory",
+    "events_the_aggregate_does_not_handle_are_ignored_wherever_they_fall": "theory"
+   }
+  },
+  "AlwaysEnforceConsistencyCompliance": {
+   "family": "events",
+   "tests": {
+    "the_default_is_off": "fact",
+    "the_default_is_off_for_string_identity": "fact",
+    "with_the_flag_off_an_empty_unit_of_work_does_not_check_the_version": "fact",
+    "with_the_flag_on_and_no_drift_an_empty_unit_of_work_still_commits": "fact",
+    "with_the_flag_on_an_empty_unit_of_work_fails_on_version_drift": "fact",
+    "with_the_flag_on_and_events_present_the_write_still_lands": "fact",
+    "with_the_flag_on_and_events_present_the_version_is_still_checked": "fact",
+    "with_the_flag_on_a_never_created_stream_commits": "fact",
+    "with_the_flag_on_and_no_drift_a_string_identified_stream_commits": "fact",
+    "with_the_flag_on_a_string_identified_stream_fails_on_version_drift": "fact",
+    "the_flag_is_scoped_to_the_stream_that_set_it": "fact"
+   }
+  },
+  "AssignTagWhereCompliance": {
+   "family": "events",
+   "tests": {
+    "assign_tag_where_by_event_type_name": "fact",
+    "assign_tag_where_by_stream_id": "fact",
+    "assign_tag_where_with_compound_predicate": "fact",
+    "assign_tag_where_is_idempotent": "fact",
+    "assign_tag_where_does_not_affect_unmatched_events": "fact",
+    "assign_tag_where_throws_for_unregistered_tag_type": "fact"
+   }
+  },
+  "AsyncDaemonCompliance": {
+   "family": "events",
+   "tests": {
+    "async_projection_catches_up_and_persists_the_document": "fact",
+    "rebuild_the_projection_from_the_event_stream": "fact",
+    "an_in_flight_append_below_committed_events_is_not_stepped_over": "fact",
+    "all_projection_progress_carries_each_rows_last_updated": "fact",
+    "the_high_water_rows_last_updated_moves_on_an_idle_daemon": "fact",
+    "registered_shard_names_are_reachable_from_the_non_generic_store": "fact",
+    "a_running_shard_beats_at_the_configured_heartbeat_interval": "fact"
+   }
+  },
+  "AsyncFetchForWritingCompliance": {
+   "family": "events",
+   "tests": {
+    "fetch_for_writing_a_stream_that_does_not_exist_yet": "theory",
+    "fetch_for_writing_an_existing_stream_returns_current_state_and_version": "theory",
+    "appending_to_the_handle_advances_current_version_but_not_starting_version": "theory",
+    "fetch_for_writing_with_a_matching_expected_version_commits": "theory",
+    "fetch_for_writing_with_a_stale_expected_version_fails": "theory",
+    "appending_with_a_stale_expected_version_fails": "fact",
+    "starting_a_stream_a_write_handle_already_created_collides": "theory",
+    "fetching_a_new_stream_for_writing_twice_in_one_session_writes_one_stream": "fact",
+    "fetch_many_for_writing_returns_one_handle_per_id_in_order": "fact",
+    "fetch_many_for_writing_commits_appends_to_every_handle": "fact",
+    "fetch_many_for_writing_guards_each_stream_on_its_own_version": "fact",
+    "fetch_many_for_writing_rejects_a_repeated_id": "fact",
+    "fetch_many_for_writing_with_no_ids_returns_no_handles": "fact",
+    "two_writers_racing_on_the_same_starting_version_lose_the_second_write": "theory",
+    "a_write_committed_behind_a_handle_fails_its_save": "theory",
+    "fetch_for_exclusive_writing_returns_the_same_state_and_commits": "theory",
+    "write_to_aggregate_with_the_action_overload": "fact",
+    "write_to_aggregate_with_the_async_overload": "fact",
+    "write_to_aggregate_with_a_stale_expected_version_fails": "fact",
+    "an_appends_expected_version_is_the_version_after_the_append": "fact",
+    "an_append_is_refused_when_the_stream_is_already_at_the_expected_version": "fact",
+    "an_append_refuses_an_expected_version_below_its_own_event_count": "fact",
+    "append_optimistic_against_an_existing_stream": "fact",
+    "append_exclusive_against_an_existing_stream": "fact",
+    "fetch_for_writing_an_async_aggregate_the_daemon_has_caught_up": "theory",
+    "fetch_for_writing_an_async_aggregate_the_daemon_has_not_caught_up": "theory",
+    "an_expected_version_on_an_async_aggregate_is_the_streams_not_the_snapshots": "theory",
+    "fetch_for_exclusive_writing_an_async_aggregate_the_daemon_has_not_caught_up": "theory"
+   }
+  },
+  "AsyncFetchLatestCompliance": {
+   "family": "events",
+   "tests": {
+    "fetch_latest_returns_the_current_aggregate": "theory",
+    "fetch_latest_for_an_unknown_stream_is_null": "theory",
+    "fetch_latest_after_fetch_for_writing_and_save_is_not_stale": "theory",
+    "fetch_latest_after_fetch_for_writing_a_new_stream_and_save_is_not_stale": "theory",
+    "fetch_latest_agrees_with_a_live_fold_of_the_same_stream": "fact",
+    "fetch_latest_reflects_a_later_append": "theory",
+    "one_batch_answers_fetch_latest_for_several_streams": "fact",
+    "project_latest_agrees_with_fetch_latest": "fact",
+    "project_latest_includes_events_pending_in_the_session": "fact",
+    "project_latest_merges_committed_and_pending_events": "fact",
+    "project_latest_with_no_pending_events_behaves_like_fetch_latest": "fact",
+    "project_latest_for_an_unknown_stream_with_nothing_pending_is_null": "fact",
+    "fetch_latest_an_async_aggregate_the_daemon_has_caught_up": "theory",
+    "fetch_latest_an_async_aggregate_the_daemon_has_not_caught_up": "theory",
+    "a_batched_fetch_latest_on_an_async_aggregate_first_in_its_batch": "fact",
+    "a_batched_fetch_latest_on_an_async_aggregate_after_other_items_in_its_batch": "fact",
+    "project_latest_on_an_async_aggregate_the_daemon_has_not_caught_up": "fact"
+   }
+  },
+  "AutoDiscoveredAggregateCompliance": {
+   "family": "events",
+   "tests": {
+    "self_aggregating_types_are_auto_discovered": "fact",
+    "auto_discovered_type_works_for_live_aggregation": "fact"
+   }
+  },
+  "BackfillCompliance": {
+   "family": "events",
+   "tests": {
+    "the_live_version_and_the_backfill_split_history_at_exactly_one_sequence": "fact",
+    "whichever_side_captures_the_mark_first_the_other_uses_it": "fact",
+    "a_stopped_backfill_resumes_after_its_cursor_without_applying_an_event_twice": "fact",
+    "events_after_the_ceiling_are_left_to_the_live_version": "fact",
+    "a_completed_backfill_does_nothing_when_run_again": "fact",
+    "the_marks_survive_a_rebuild_of_the_projection": "fact",
+    "each_tenant_runs_to_its_own_ceiling": "fact",
+    "a_backfill_without_a_job_host_is_refused_at_startup": "fact"
+   }
+  },
+  "BinaryDocumentCompliance": {
+   "family": "documents",
+   "tests": {
+    "the_payload_round_trips_with_the_document": "fact",
+    "a_null_payload_loads_as_null": "fact",
+    "an_empty_payload_is_not_null": "fact",
+    "storing_again_replaces_and_clears_the_payload": "fact",
+    "a_large_payload_round_trips": "fact",
+    "load_many_carries_each_payload": "fact",
+    "a_linq_query_for_the_document_carries_the_payload": "fact",
+    "a_projection_of_the_metadata_still_reads": "fact"
+   }
+  },
+  "BinaryEventSerializationCompliance": {
+   "family": "events",
+   "tests": {
+    "a_binary_event_round_trips_through_the_registered_serializer": "fact",
+    "the_registered_serializer_is_actually_the_one_that_ran": "fact",
+    "json_and_binary_events_coexist_in_one_stream": "fact",
+    "an_attribute_marked_event_uses_the_store_wide_default_serializer": "fact",
+    "a_binary_event_is_readable_through_live_aggregation": "fact",
+    "a_binary_payload_survives_bytes_that_are_not_valid_utf8_text": "fact"
+   }
+  },
+  "CompositeKeepUnchangedMembersCompliance": {
+   "family": "events",
+   "tests": {
+    "after_a_composite_bump_a_rebuild_leaves_the_unchanged_members_standing": "fact",
+    "a_rebuild_with_no_bump_rebuilds_every_member": "fact"
+   }
+  },
+  "CompositeProjectionCompliance": {
+   "family": "events",
+   "tests": {
+    "every_stage_materializes_from_one_async_pass": "fact",
+    "rebuilding_the_composite_tears_members_down_rather_than_replaying_over_them": "fact",
+    "a_composite_presents_itself_as_exactly_one_shard": "fact"
+   }
+  },
+  "ConjoinedEventTenancyCompliance": {
+   "family": "events",
+   "tests": {
+    "events_appended_for_one_tenant_are_not_visible_to_another": "fact",
+    "a_tenant_sees_its_own_events": "fact",
+    "the_same_stream_id_lives_independently_in_two_tenants": "fact",
+    "two_tenants_starting_one_stream_id_in_a_single_save_get_two_streams": "fact",
+    "stream_state_is_scoped_to_the_tenant": "fact",
+    "stream_state_is_null_for_a_tenant_that_has_no_such_stream": "fact",
+    "every_event_is_stamped_with_its_tenant": "fact",
+    "live_aggregation_is_scoped_to_the_tenant": "fact",
+    "appending_to_one_tenant_does_not_move_another_tenants_version": "fact",
+    "query_events_filtered_by_tenant_id": "fact",
+    "query_events_composes_the_tenant_filter_with_other_filters": "fact",
+    "query_stream_states_scoped_to_a_tenant": "fact",
+    "every_tenants_streams_are_queryable_store_wide": "fact",
+    "tenant_scoped_stream_states_carry_their_tenant": "fact",
+    "with_the_default_tenant_disabled_streams_are_still_queryable_store_wide": "fact",
+    "read_only_event_store_opened_for_a_tenant_scopes_the_tenant_less_reads": "fact",
+    "inline_and_async_snapshots_of_a_shared_stream_id_stay_isolated_per_tenant": "fact",
+    "archiving_a_stream_in_one_tenant_leaves_the_same_stream_id_live_in_another": "fact",
+    "archiving_is_tenant_scoped_under_string_stream_identity": "fact",
+    "with_the_default_tenant_disabled_every_read_route_is_reachable_through_a_tenant_scope": "fact",
+    "projection_side_effect_messages_carry_the_event_tenant": "fact",
+    "async_rebuild_across_many_tenants_produces_one_document_per_tenant_stream": "fact",
+    "a_tenant_stream_started_for_an_aggregate_records_its_aggregate_type": "fact",
+    "a_stream_started_through_a_session_switched_to_a_tenant_records_its_aggregate_type": "fact",
+    "an_inline_multi_stream_projection_writes_each_tenants_document_into_that_tenant": "fact",
+    "a_rebuilt_multi_stream_projection_puts_each_document_back_into_its_tenant": "fact"
+   }
+  },
+  "DaemonErrorHandlingCompliance": {
+   "family": "events",
+   "tests": {
+    "an_apply_error_under_the_pause_policy_pauses_the_shard_naming_the_failing_event": "fact",
+    "an_unreadable_event_under_the_pause_policy_pauses_the_shard_as_a_serialization_failure": "fact",
+    "an_unreadable_event_under_the_skip_policy_is_dead_lettered_and_the_shard_carries_on": "fact"
+   }
+  },
+  "DatabasePerTenantExplorerCompliance": {
+   "family": "events",
+   "tests": {
+    "the_store_is_genuinely_backed_by_more_than_one_database": "fact",
+    "a_database_scoped_listing_answers_only_that_database": "fact",
+    "a_database_scoped_stream_read_does_not_see_another_databases_stream": "fact",
+    "a_database_scoped_metadata_read_answers_only_that_database": "fact",
+    "a_store_global_listing_is_not_a_silent_partial_answer": "fact",
+    "a_store_global_stream_read_is_not_a_silent_partial_answer": "fact",
+    "a_tenant_scoped_listing_answers_from_that_tenants_database": "fact"
+   }
+  },
+  "DateOnlyIdDocumentCompliance": {
+   "family": "documents",
+   "tests": {
+    "a_document_keyed_by_a_day_round_trips": "fact",
+    "storing_the_same_day_again_updates_the_one_document": "fact",
+    "written_under_one_culture_and_read_under_another": "fact",
+    "a_week_of_days_is_queried_by_range_in_date_order": "fact",
+    "a_document_keyed_by_a_day_is_deleted": "fact",
+    "a_document_keyed_by_a_strong_typed_day_round_trips": "fact",
+    "the_diagnostics_key_a_day_by_its_canonical_text": "fact"
+   }
+  },
+  "DcbAppendConditionCompliance": {
+   "family": "events",
+   "tests": {
+    "two_boundaries_whose_appends_carry_no_tag_the_other_reads_both_commit": "theory",
+    "an_append_matching_the_query_still_conflicts": "theory",
+    "a_plain_append_matching_the_query_conflicts_with_a_boundary_appending_elsewhere": "fact",
+    "concurrent_boundaries_whose_appends_the_others_do_not_read_all_commit": "theory",
+    "crossed_boundaries_lose_with_a_dcb_conflict_not_a_deadlock": "fact",
+    "a_boundary_appending_events_its_own_query_matches_commits_them_all": "fact",
+    "a_rejected_append_writes_nothing": "fact",
+    "an_event_of_a_selected_type_with_another_tag_value_does_not_conflict": "fact",
+    "an_event_of_a_type_the_condition_does_not_name_does_not_conflict": "fact",
+    "an_event_of_a_type_the_condition_names_conflicts": "fact",
+    "a_condition_naming_no_event_type_conflicts_with_any_type": "fact",
+    "a_condition_naming_several_types_conflicts_with_each_of_them_only": "fact",
+    "the_boundary_reads_exactly_the_events_its_condition_selects": "fact",
+    "an_event_in_flight_below_what_the_decision_read_still_conflicts": "fact",
+    "the_same_boundary_fetched_twice_can_still_append": "fact",
+    "two_boundaries_overlapping_on_one_tag_can_still_append": "fact",
+    "a_twice_fetched_boundary_is_still_checked_against_a_concurrent_append": "fact",
+    "the_oldest_read_of_a_boundary_is_the_one_enforced": "fact",
+    "appending_through_both_of_two_boundaries_over_one_tag": "fact",
+    "two_disjoint_boundaries_in_one_session_can_append": "fact",
+    "a_boundary_re_fetched_after_a_committed_save_is_still_enforced": "fact",
+    "two_sessions_that_append_nothing_do_not_conflict": "fact",
+    "a_session_that_appends_nothing_does_not_invalidate_a_concurrent_append": "fact",
+    "a_session_that_appends_nothing_does_not_throw_when_the_boundary_moved": "fact",
+    "a_boundary_re_fetched_after_a_no_op_save_can_append": "fact",
+    "disjoint_boundaries_in_parallel_never_conflict": "fact",
+    "concurrent_decisions_appending_types_the_others_do_not_select_all_commit": "fact",
+    "concurrent_decisions_appending_the_type_they_select_elect_one_winner": "fact",
+    "decisions_crossed_by_event_type_lose_with_a_dcb_conflict_not_a_deadlock": "fact",
+    "a_raced_username_is_claimed_exactly_once": "fact",
+    "concurrently_allocated_invoice_numbers_are_gapless_and_unique": "fact",
+    "raced_course_subscriptions_respect_both_limits": "fact"
+   }
+  },
+  "DcbConjoinedTenancyCompliance": {
+   "family": "events",
+   "tests": {
+    "tag_queries_are_isolated_by_tenant": "fact",
+    "events_exist_is_isolated_by_tenant": "fact",
+    "aggregate_by_tags_is_isolated_by_tenant": "fact",
+    "batched_tag_queries_are_isolated_by_tenant": "fact",
+    "fetch_for_writing_by_tags_is_isolated_by_tenant": "fact",
+    "another_tenants_append_under_the_same_tag_is_not_a_conflict": "fact",
+    "the_same_tenants_append_under_the_tag_is_a_conflict": "fact",
+    "a_tombstone_erases_a_tag_from_its_own_tenant_only": "fact",
+    "archiving_one_tenants_stream_conflicts_with_that_tenants_boundary_only": "fact",
+    "assign_tag_where_tags_only_the_session_tenants_events": "fact",
+    "assign_tag_where_can_tag_an_archived_event": "fact"
+   }
+  },
+  "DcbDateOnlyTagCompliance": {
+   "family": "events",
+   "tests": {
+    "a_date_tag_written_under_one_culture_is_found_under_another": "fact",
+    "a_date_tag_is_read_back_as_the_tag_type": "fact",
+    "the_dcb_check_sees_a_conflict_written_under_another_culture": "fact",
+    "an_unrelated_day_is_not_a_conflict": "fact",
+    "a_projection_keyed_by_the_raw_day_folds_each_days_events": "fact",
+    "the_tag_value_listing_shows_the_canonical_text_in_date_order": "fact"
+   }
+  },
+  "DcbHasTagLinqCompliance": {
+   "family": "events",
+   "tests": {
+    "has_tag_matches_only_events_carrying_that_tag_value": "fact",
+    "has_tag_composes_with_a_normal_event_predicate_in_one_where": "fact",
+    "has_tag_composes_with_a_timestamp_predicate": "fact",
+    "and_of_two_tag_predicates_requires_both_tags": "fact",
+    "has_tag_is_isolated_by_tenant_under_conjoined_tenancy": "fact",
+    "has_tag_for_an_unregistered_tag_type_throws": "fact"
+   }
+  },
+  "DcbIdentityFromTagCompliance": {
+   "family": "events",
+   "tests": {
+    "events_from_many_streams_are_grouped_by_their_tag_inline": "fact",
+    "an_untagged_event_reaches_no_identity": "fact",
+    "a_declared_dcb_tag_groups_the_event": "fact",
+    "the_async_lifecycle_reads_the_stored_tags": "fact",
+    "a_rebuild_reproduces_the_grouping": "fact",
+    "grouping_by_an_unregistered_tag_type_is_refused": "fact"
+   }
+  },
+  "DcbStreamIdentityTagCompliance": {
+   "family": "events",
+   "tests": {
+    "a_boundary_appends_a_voyages_events_to_the_voyages_stream": "fact",
+    "the_document_over_the_tag_can_be_a_plain_single_stream_snapshot": "fact",
+    "a_plain_tag_beside_it_does_not_change_the_stream": "fact",
+    "a_stream_identity_tag_routes_before_a_for_aggregate_tag_written_ahead_of_it": "fact",
+    "an_event_with_no_stream_identity_tag_routes_by_for_aggregate_as_before": "fact",
+    "without_the_declaration_each_event_gets_a_stream_of_its_own": "fact",
+    "a_string_stream_identity_keys_a_string_stream": "fact",
+    "two_stream_identity_values_and_no_primary_are_refused_and_nothing_is_written": "fact",
+    "the_same_value_tagged_twice_is_one_stream": "fact",
+    "the_primary_stream_identity_names_the_stream": "fact",
+    "two_decisions_over_one_voyage_conflict_on_the_dcb_check": "fact",
+    "a_writer_holding_the_stream_still_has_its_version_checked": "fact",
+    "a_string_stream_identity_on_a_guid_store_is_refused": "fact"
+   }
+  },
+  "DcbTagAttributeCompliance": {
+   "family": "events",
+   "tests": {
+    "dcb_tag_members_tag_an_ordinary_append": "fact",
+    "an_envelope_built_first_carries_the_tags": "fact",
+    "a_null_member_adds_no_tag": "fact",
+    "an_explicit_tag_wins_over_the_member": "fact",
+    "a_member_declared_on_a_base_type_tags_the_derived_event": "fact",
+    "a_field_can_carry_the_tag": "fact",
+    "a_dcb_tag_member_type_is_discovered_without_registering_it": "fact",
+    "a_member_of_an_unregistered_tag_type_is_refused": "fact",
+    "an_explicit_tag_of_an_unregistered_tag_type_is_refused": "fact",
+    "a_boundary_appends_by_the_declared_tags": "fact",
+    "a_declared_tag_is_part_of_the_consistency_boundary": "fact",
+    "declared_tags_compose_with_tag_rules": "fact"
+   }
+  },
+  "DcbTagLifecycleCompliance": {
+   "family": "events",
+   "tests": {
+    "a_stale_read_cannot_match_the_tag_written_again_after_a_tombstone": "fact",
+    "a_tag_value_goes_from_tag_reads_with_the_last_stream_carrying_it": "fact",
+    "the_same_value_under_another_tag_type_survives_a_tombstone": "fact",
+    "a_boundary_over_a_tag_another_stream_still_carries_loses_and_the_retry_saves": "fact",
+    "a_boundary_that_read_a_tombstoned_streams_events_loses_and_the_retry_starts_empty": "fact",
+    "a_boundary_fetched_in_a_batch_loses_to_a_tombstone_too": "fact",
+    "tombstoning_a_stream_the_boundary_did_not_read_leaves_it_alone": "fact",
+    "a_boundary_over_a_new_tag_and_an_old_one_saves": "fact",
+    "a_boundary_over_a_new_tag_and_a_tombstoned_one_loses": "fact",
+    "two_boundaries_in_one_session_either_side_of_a_tombstone_lose": "fact",
+    "a_tag_assigned_after_the_fact_still_conflicts_with_a_tombstone": "fact",
+    "an_archived_stream_still_carries_the_tag_through_a_tombstone": "fact",
+    "an_append_in_the_same_save_keeps_the_tag": "fact",
+    "an_append_to_the_tombstoned_stream_in_the_same_save_does_not_keep_the_tag": "fact",
+    "two_tombstones_in_one_save_erase_the_tag_they_share": "fact",
+    "every_kind_of_tag_value_is_erased": "fact",
+    "a_string_keyed_stream_is_erased_the_same_way": "fact",
+    "a_tombstoned_value_is_no_longer_listed": "fact",
+    "a_boundary_that_read_a_stream_conflicts_when_it_is_archived": "theory",
+    "a_boundary_that_read_while_the_stream_was_archived_conflicts_with_the_un_archive": "theory",
+    "archiving_reaches_a_boundary_over_any_tag_type_on_the_stream": "fact",
+    "archiving_leaves_a_boundary_over_another_tag_value_alone": "fact",
+    "archiving_and_un_archiving_an_untagged_stream_still_works": "fact",
+    "a_boundary_conflicts_with_a_tag_assigned_to_events_it_did_not_read": "theory",
+    "a_boundary_over_a_tag_nothing_carried_conflicts_with_its_first_assignment": "fact",
+    "an_assignment_that_matches_nothing_leaves_a_boundary_alone": "fact",
+    "compacting_a_tagged_stream_leaves_its_survivor_and_its_neighbour_in_the_tag_reads": "fact",
+    "tags_queries_and_the_boundary_work_from_an_explicit_registration": "fact"
+   }
+  },
+  "DcbTagQueryAndConsistencyCompliance": {
+   "family": "events",
+   "tests": {
+    "can_query_events_by_single_tag": "fact",
+    "can_query_events_by_multiple_tags_with_or": "fact",
+    "can_query_events_across_distinct_tag_types_with_or": "fact",
+    "can_query_events_by_tag_with_event_type_filter": "fact",
+    "query_returns_empty_when_no_matching_tags": "fact",
+    "can_aggregate_events_by_tags": "fact",
+    "aggregate_by_tags_returns_null_when_no_events": "fact",
+    "can_aggregate_by_tags_into_identity_less_boundary_aggregate": "fact",
+    "can_fetch_for_writing_by_tags_with_identity_less_boundary_aggregate": "fact",
+    "can_fetch_for_writing_by_tags_with_a_boundary_aggregate_inferred_from_its_use": "fact",
+    "can_fetch_for_writing_by_tags_happy_path": "fact",
+    "fetch_for_writing_appends_to_existing_tag_derived_stream_without_collision": "fact",
+    "fetch_for_writing_by_tags_detects_concurrency_violation": "fact",
+    "fetch_for_writing_by_tags_no_violation_when_unrelated_events_appended": "fact",
+    "events_across_multiple_streams_can_be_queried_by_tag": "fact",
+    "query_events_ordered_by_sequence": "fact",
+    "fetch_for_writing_with_empty_result_still_enforces_consistency": "fact",
+    "can_fetch_for_writing_by_tags_via_batch_query": "fact",
+    "batch_query_fetch_for_writing_by_tags_detects_concurrency_violation": "fact",
+    "events_exist_returns_true_when_matching_events_found": "fact",
+    "events_exist_returns_false_when_no_matching_events": "fact",
+    "events_exist_with_event_type_filter": "fact",
+    "events_exist_via_batch_query_positive": "fact",
+    "events_exist_via_batch_query_negative": "fact",
+    "query_and_aggregate_by_tags_in_a_query_session_batch": "fact",
+    "a_batched_aggregate_by_tags_adds_no_boundary_check_to_the_save": "fact",
+    "a_batched_tag_query_needs_a_condition": "fact",
+    "fetch_for_writing_by_tags_throws_on_empty_query": "fact",
+    "append_event_with_inferred_tags_from_properties": "fact",
+    "append_event_with_no_tags_and_no_inferable_properties_throws": "fact",
+    "append_already_wrapped_event_with_explicit_tags_works": "fact",
+    "append_event_with_tag_having_no_aggregate_type_creates_new_stream": "fact",
+    "a_concurrency_violation_names_the_conflicting_sequence_and_event_type": "fact",
+    "a_concurrency_violation_names_only_the_tags_that_moved": "fact",
+    "a_concurrency_violation_reports_the_first_conflicting_event_and_every_tag_that_moved": "fact",
+    "a_batched_boundary_violation_names_the_conflicting_sequence": "fact",
+    "a_violation_of_an_empty_boundary_names_the_event_that_appeared": "fact",
+    "a_projection_identity_can_be_queried_as_a_tag_without_registering_it": "fact",
+    "a_discovered_tag_type_bounds_the_projected_aggregate": "fact",
+    "tag_queries_answer_through_a_plain_query_session": "fact",
+    "a_query_session_reads_tags_back_when_asked": "fact"
+   }
+  },
+  "DcbTagRuleCompliance": {
+   "family": "events",
+   "tests": {
+    "a_rule_tags_an_ordinary_append": "fact",
+    "an_event_no_rule_matches_is_left_alone": "fact",
+    "a_rule_that_returns_null_leaves_the_event_untagged": "fact",
+    "a_typed_rule_tags_exactly_like_an_untyped_one": "fact",
+    "an_explicit_tag_wins_over_the_rule": "fact",
+    "a_rule_and_an_explicit_tag_of_another_type_both_land": "fact",
+    "one_store_wide_rule_can_carry_every_tag": "fact",
+    "a_rule_producing_an_unregistered_tag_type_says_so": "fact",
+    "a_rule_tags_what_a_boundary_appends": "fact",
+    "a_rule_derived_tag_is_part_of_the_consistency_boundary": "fact"
+   }
+  },
+  "DeadLetterCompliance": {
+   "family": "events",
+   "tests": {
+    "the_shard_survives_a_poison_event_and_keeps_going": "fact",
+    "the_skipped_event_is_recorded_as_a_dead_letter": "fact",
+    "the_dead_letter_row_identifies_the_projection_and_the_failure": "fact",
+    "a_stream_with_no_faults_produces_no_dead_letters": "fact",
+    "one_faulting_stream_does_not_stop_another_stream_from_projecting": "fact",
+    "skip_apply_errors_is_readable_back_off_the_shared_options": "fact"
+   }
+  },
+  "DocumentCommitListenerCompliance": {
+   "family": "documents",
+   "tests": {
+    "a_listener_fires_after_a_successful_commit": "fact",
+    "every_registered_listener_is_invoked": "fact",
+    "each_commit_raises_its_own_callback": "fact",
+    "the_change_set_carries_the_written_document": "fact",
+    "a_document_written_twice_is_reported_by_both_commits": "fact",
+    "a_deleted_document_is_reported_by_type_and_identity": "fact",
+    "the_listener_does_not_fire_for_work_that_was_never_committed": "fact",
+    "the_listener_fires_if_and_only_if_the_commit_succeeded": "fact",
+    "the_committing_session_is_handed_to_the_listener": "fact",
+    "the_change_set_survives_the_session_moving_on": "fact"
+   }
+  },
+  "DocumentConjoinedTenancyCompliance": {
+   "family": "documents",
+   "tests": {
+    "the_tenant_filter_wraps_an_or_predicate": "fact",
+    "the_tenant_filter_wraps_an_or_predicate_in_a_count": "fact",
+    "every_read_shape_with_no_where_is_scoped_to_the_session_tenant": "fact",
+    "a_tenant_holding_nothing_reads_nothing_through_every_shape": "fact",
+    "load_of_a_shared_id_returns_the_session_tenants_document": "fact",
+    "load_of_another_tenants_id_returns_null": "fact",
+    "the_same_document_id_lives_independently_in_two_tenants": "fact",
+    "updating_in_one_tenant_leaves_the_other_tenants_document_alone": "fact",
+    "writes_through_a_tenant_scope_land_in_that_tenant_and_commit_with_the_session": "fact",
+    "update_and_store_objects_through_a_tenant_scope_target_that_tenant": "fact",
+    "a_tenant_scope_writes_nothing_unless_the_session_saves": "fact",
+    "deletes_are_scoped_to_the_session_tenant_for_a_shared_id": "fact",
+    "optimistic_concurrency_is_scoped_to_the_tenant_for_a_shared_id": "fact",
+    "numeric_revisions_are_counted_per_tenant_for_a_shared_id": "fact",
+    "any_tenant_reads_across_the_boundary_and_tenant_is_one_of_narrows_it": "fact"
+   }
+  },
+  "DocumentDeleteCompliance": {
+   "family": "documents",
+   "tests": {
+    "delete_by_entity": "fact",
+    "delete_by_guid_identity": "fact",
+    "delete_by_string_identity": "fact",
+    "deleting_a_missing_identity_is_a_no_op": "fact",
+    "delete_is_not_applied_until_save_changes": "fact",
+    "delete_where_removes_only_the_matching_documents": "fact",
+    "delete_where_matches_documents_the_session_never_loaded": "fact",
+    "delete_where_is_not_applied_until_save_changes": "fact",
+    "delete_where_matching_nothing_is_a_no_op": "fact",
+    "delete_only_touches_the_named_document_type": "fact"
+   }
+  },
+  "DocumentForeignKeyCompliance": {
+   "family": "documents",
+   "tests": {
+    "a_document_with_no_reference_is_unconstrained": "fact",
+    "a_reference_to_an_existing_document_is_accepted": "fact",
+    "a_reference_to_a_missing_document_is_refused": "fact",
+    "a_reference_can_move_to_another_existing_document": "fact",
+    "a_reference_can_be_cleared": "fact",
+    "moving_a_reference_to_a_missing_document_is_refused": "fact",
+    "deleting_the_referencing_document_leaves_the_referenced_one": "fact",
+    "deleting_a_referenced_document_is_refused_by_default": "fact",
+    "deleting_a_referenced_document_cascades_when_the_key_says_so": "fact",
+    "inserts_are_ordered_so_a_reference_never_precedes_its_document": "fact",
+    "deletes_are_ordered_so_a_document_outlives_its_references": "fact",
+    "the_identity_can_be_the_foreign_key": "fact",
+    "sub_classes_referencing_two_documents_are_written_after_both": "fact",
+    "a_reference_to_an_existing_external_row_is_accepted": "fact",
+    "a_reference_to_a_missing_external_row_is_refused": "fact"
+   }
+  },
+  "DocumentHierarchyCompliance": {
+   "family": "documents",
+   "tests": {
+    "persist_and_load_subclass": "fact",
+    "persist_and_load_top_level": "fact",
+    "loading_a_subclass_by_another_subclass_id_returns_null": "fact",
+    "load_many_through_the_root_returns_mixed_types": "fact",
+    "querying_the_root_returns_every_subclass_as_its_own_type": "fact",
+    "querying_a_subclass_narrows_to_it": "fact",
+    "a_predicate_composes_with_the_subclass_narrowing": "fact",
+    "an_or_predicate_stays_inside_the_subclass_narrowing": "fact",
+    "storing_a_subclass_again_keeps_it_that_subclass": "fact",
+    "persist_and_delete_subclass_by_document": "fact",
+    "persist_and_delete_subclass_by_id": "fact",
+    "persist_and_delete_top_level": "fact",
+    "can_delete_all_of_a_subclass": "fact",
+    "can_delete_by_subclass": "fact",
+    "can_delete_by_the_hierarchy": "fact"
+   }
+  },
+  "DocumentIdentityAssignmentCompliance": {
+   "family": "documents",
+   "tests": {
+    "store_assigns_a_new_guid_when_the_id_is_empty": "fact",
+    "store_preserves_an_explicitly_set_guid": "fact",
+    "many_guids_assigned_in_one_session_are_distinct": "fact",
+    "an_int_identity_left_at_zero_is_assigned": "fact",
+    "a_long_identity_left_at_zero_is_assigned": "fact",
+    "sequential_ids_are_generated": "fact"
+   }
+  },
+  "DocumentIndexUsageCompliance": {
+   "family": "documents",
+   "tests": {
+    "an_unknown_type_is_null": "fact",
+    "the_report_names_the_type_as_asked_and_the_engine": "fact",
+    "the_primary_key_is_reported_once_and_is_unique": "fact",
+    "a_declared_index_is_reported": "fact",
+    "a_declared_unique_index_is_reported_unique": "fact",
+    "indexes_are_listed_once_each_in_name_order": "fact",
+    "every_number_is_absent_or_plausible": "fact",
+    "reading_index_usage_writes_nothing": "fact",
+    "a_type_with_no_rows_is_still_reported": "fact",
+    "a_sub_class_reports_its_roots_table": "fact"
+   }
+  },
+  "DocumentLoadAndStoreCompliance": {
+   "family": "documents",
+   "tests": {
+    "store_and_load_by_guid_identity": "fact",
+    "store_and_load_by_string_identity": "fact",
+    "store_and_load_by_strong_typed_identity": "fact",
+    "load_returns_null_for_a_missing_strong_typed_identity": "fact",
+    "the_object_overload_resolves_canonical_identities_too": "fact",
+    "load_returns_null_for_a_missing_guid_identity": "fact",
+    "load_returns_null_for_a_missing_string_identity": "fact",
+    "load_many_by_guid_returns_the_documents_that_exist": "fact",
+    "load_many_by_string_returns_the_documents_that_exist": "fact",
+    "load_many_with_no_ids_returns_an_empty_list": "fact",
+    "load_many_is_not_bounded_by_a_query_parameter_ceiling": "fact",
+    "store_accepts_many_documents_in_one_call": "fact",
+    "storing_an_existing_identity_overwrites_it": "fact",
+    "storing_the_same_identity_twice_within_one_session_keeps_the_last_write": "fact",
+    "a_writable_session_can_read_as_well_as_write": "fact"
+   }
+  },
+  "DocumentMetadataCompliance": {
+   "family": "documents",
+   "tests": {
+    "a_tracked_document_carries_the_sessions_metadata": "fact",
+    "the_session_wins_over_values_already_on_the_document": "fact",
+    "each_save_restamps_the_tracking_metadata": "fact",
+    "created_does_not_move_on_an_update": "fact",
+    "last_modified_moves_forward_on_an_update": "fact",
+    "mapped_tracking_metadata_is_read_onto_the_document": "fact",
+    "each_save_restamps_the_mapped_tracking_metadata": "fact",
+    "values_on_the_document_do_not_override_the_mapped_metadata": "fact",
+    "mapped_last_modified_is_read_onto_the_document_and_moves_forward": "fact",
+    "mapped_created_is_read_onto_the_document_and_never_moves": "fact",
+    "mapped_headers_carry_the_sessions_headers": "fact",
+    "a_session_header_reads_back_through_the_metadata_context": "fact",
+    "modified_since_finds_the_documents_written_after_the_instant": "fact",
+    "modified_before_finds_the_documents_last_written_before_the_instant": "fact",
+    "created_since_finds_the_documents_created_after_the_instant": "fact",
+    "created_before_finds_the_documents_created_before_the_instant": "fact"
+   }
+  },
+  "DocumentQueryCompliance": {
+   "family": "documents",
+   "tests": {
+    "query_returns_every_committed_document": "fact",
+    "query_over_an_empty_document_type_returns_an_empty_list": "fact",
+    "where_filters": "fact",
+    "where_over_a_captured_collection": "fact",
+    "select_projects_to_a_scalar": "fact",
+    "order_by_and_order_by_descending": "fact",
+    "then_by_breaks_ties": "fact",
+    "take_and_skip_page_a_result_set": "fact",
+    "distinct_over_a_projected_scalar": "fact",
+    "first_or_default_hits_and_misses": "fact",
+    "first_or_default_with_a_predicate": "fact",
+    "first_or_default_respects_the_ordering": "fact",
+    "count_with_and_without_a_predicate": "fact",
+    "any_with_and_without_a_predicate": "fact",
+    "a_queryable_composes_across_statements": "fact",
+    "a_queryable_can_be_narrowed_by_a_shared_helper": "fact",
+    "query_does_not_see_uncommitted_writes_from_another_session": "fact"
+   }
+  },
+  "DocumentSearchCompliance": {
+   "family": "documents",
+   "tests": {
+    "nearest_comes_first_and_the_score_is_a_distance": "fact",
+    "limit_returns_only_the_nearest_documents": "fact",
+    "the_document_only_form_is_the_scored_form_in_the_same_order": "fact",
+    "a_filter_narrows_before_the_limit": "fact",
+    "a_filter_excluding_the_nearest_row_still_returns_matches": "fact",
+    "a_filter_matching_nothing_returns_empty_rather_than_the_unfiltered_top_k": "fact",
+    "a_search_over_an_empty_document_type_returns_empty": "fact",
+    "a_query_vector_of_the_wrong_length_is_refused": "fact",
+    "hybrid_search_returns_the_union_of_both_legs_best_first": "fact",
+    "hybrid_search_takes_the_same_filter": "fact",
+    "the_document_only_hybrid_form_is_the_scored_form_in_the_same_order": "fact",
+    "a_vector_search_for_a_sub_class_returns_only_that_sub_class": "fact",
+    "a_vector_search_for_the_root_returns_the_whole_hierarchy": "fact",
+    "a_hybrid_search_for_a_sub_class_returns_only_that_sub_class": "fact",
+    "a_sub_class_search_still_takes_a_filter": "fact"
+   }
+  },
+  "DocumentSessionCompliance": {
+   "family": "documents",
+   "tests": {
+    "lightweight_session_round_trips_a_document": "fact",
+    "changes_are_invisible_until_save_changes": "fact",
+    "abandoning_a_session_without_saving_discards_the_work": "fact",
+    "save_changes_with_no_pending_work_is_a_no_op": "fact",
+    "saving_twice_does_not_replay_the_first_batch": "fact",
+    "sessions_are_independent_units_of_work": "fact",
+    "a_query_session_can_read_every_document_type": "fact"
+   }
+  },
+  "DocumentSessionEventsCompliance": {
+   "family": "documents",
+   "tests": {
+    "a_writable_session_exposes_the_full_event_store_api": "fact",
+    "a_query_session_exposes_the_read_only_event_store_api": "fact",
+    "appending_through_the_accessor_rides_the_session_unit_of_work": "fact",
+    "documents_and_events_written_through_one_session_commit_together": "fact",
+    "the_accessor_reads_events_back_from_the_stream_it_appended": "fact"
+   }
+  },
+  "DocumentStoreDiagnosticsCompliance": {
+   "family": "documents",
+   "tests": {
+    "subject_is_a_stable_absolute_uri": "fact",
+    "subject_pairs_with_the_stores_usage_source": "fact",
+    "document_types_are_listed_by_full_name_in_code": "fact",
+    "document_types_say_which_types_soft_delete": "fact",
+    "pages_are_disjoint_stable_and_carry_the_total": "fact",
+    "query_results_carry_metadata_parallel_to_the_json": "fact",
+    "a_new_write_changes_the_version": "fact",
+    "id_equals_matches_an_upper_case_guid": "fact",
+    "id_equals_on_a_string_identity": "fact",
+    "load_returns_json_and_metadata": "fact",
+    "load_matches_an_upper_case_guid": "fact",
+    "load_of_a_missing_id_is_null": "fact",
+    "the_legacy_json_load_still_answers": "fact",
+    "an_unknown_type_reads_as_empty": "fact",
+    "soft_deleted_rows_are_excluded_by_default": "fact",
+    "soft_deleted_rows_are_returned_flagged_when_asked_for": "fact",
+    "a_load_by_id_returns_a_soft_deleted_row_flagged": "fact",
+    "document_types_list_sub_classes_under_their_root": "fact",
+    "document_types_mark_a_type_without_sub_classes_as_a_root": "fact",
+    "naming_a_sub_class_returns_only_that_sub_class": "fact",
+    "naming_the_root_returns_every_row_with_its_own_type": "fact",
+    "a_load_by_sub_class_name_does_not_return_a_sibling": "fact",
+    "a_named_tenant_reads_only_its_own_rows": "fact",
+    "no_tenant_means_the_default_tenant_only": "theory",
+    "a_load_takes_a_tenant": "fact",
+    "all_tenants_reads_every_tenants_row_for_a_shared_id": "fact",
+    "all_tenants_with_id_equals_returns_the_id_in_every_tenant": "fact",
+    "all_tenants_pages_do_not_repeat_rows_across_tenants": "fact",
+    "all_tenants_on_a_single_tenanted_type_reads_as_the_default": "fact",
+    "all_tenants_with_a_named_tenant_is_a_contradiction": "fact",
+    "all_tenants_with_a_blank_tenant_is_not_a_contradiction": "theory",
+    "all_tenants_a_store_cannot_read_is_refused_not_narrowed": "fact",
+    "criteria_a_store_cannot_apply_are_refused_not_ignored": "fact",
+    "where_filters_the_page_and_the_total": "fact",
+    "where_on_a_string_member_with_a_typed_argument": "fact",
+    "order_by_orders_the_page": "fact",
+    "where_still_honors_soft_deletes": "fact",
+    "an_unparsable_predicate_is_a_refusal": "fact",
+    "a_metadata_filter_on_a_type_that_does_not_capture_it_is_refused": "theory",
+    "explain_describes_the_page_query": "fact",
+    "explain_writes_nothing": "fact",
+    "explain_of_an_unknown_type_is_null": "fact",
+    "explain_refuses_what_the_query_refuses": "fact",
+    "explain_follows_a_where": "fact",
+    "member_names_in_criteria_are_case_insensitive": "fact",
+    "where_with_string_methods_and_an_in_list": "fact",
+    "arguments_that_crossed_a_wire_as_json_still_bind": "fact",
+    "where_combines_with_id_equals": "fact",
+    "an_ordering_with_ties_still_pages_deterministically": "fact",
+    "where_on_a_sub_class_reads_its_own_members": "fact",
+    "where_reads_only_the_named_tenant": "fact",
+    "all_tenants_with_criteria_orders_by_tenant_then_the_ordering": "fact",
+    "an_unknown_member_is_a_refusal_that_says_where": "fact",
+    "an_unparsable_ordering_is_a_refusal_of_the_ordering": "fact",
+    "a_hostile_predicate_is_refused_before_it_reaches_the_store": "theory",
+    "newest_first_orders_by_last_modified_descending": "fact",
+    "last_modified_ascending_is_oldest_first": "fact",
+    "metadata_ordering_composes_with_where_and_pages": "fact",
+    "metadata_ordering_still_honors_soft_deletes": "fact",
+    "metadata_ordering_with_ties_still_pages_deterministically": "fact",
+    "an_optional_metadata_ordering_is_honored_or_refused": "theory",
+    "the_writer_names_the_same_store_as_the_reader": "fact",
+    "save_inserts_a_document_the_application_can_load": "fact",
+    "save_replaces_and_returns_the_new_version": "fact",
+    "a_stale_expected_version_is_refused_with_the_current_document": "fact",
+    "an_id_that_disagrees_with_the_json_is_refused": "fact",
+    "a_write_to_an_unknown_type_is_refused": "fact",
+    "delete_removes_the_document": "fact",
+    "delete_of_a_missing_document_is_not_found": "fact",
+    "delete_with_a_stale_version_is_refused": "fact",
+    "delete_goes_through_the_pipeline_and_soft_deletes": "fact",
+    "preview_drops_a_member_the_type_does_not_have_and_writes_nothing": "fact",
+    "preview_is_the_json_the_save_then_stores": "fact",
+    "preview_of_a_document_that_does_not_exist_yet_inserts_nothing": "fact",
+    "preview_ignores_the_expected_version": "fact",
+    "preview_refuses_what_a_save_refuses": "fact",
+    "undelete_restores_a_soft_deleted_document": "fact",
+    "undelete_with_the_version_last_read_restores": "fact",
+    "undelete_with_a_stale_version_is_refused_and_stays_deleted": "fact",
+    "undelete_of_a_live_document_is_not_found": "fact",
+    "undelete_of_a_missing_document_is_not_found": "fact",
+    "undelete_of_a_type_that_hard_deletes_is_not_supported": "fact",
+    "undelete_of_an_unknown_type_is_refused": "fact",
+    "a_save_lands_in_the_requested_tenant_only": "fact"
+   }
+  },
+  "DocumentWriteContractCompliance": {
+   "family": "documents",
+   "tests": {
+    "insert_stores_documents_that_do_not_exist_yet": "fact",
+    "insert_of_an_identity_that_exists_fails_and_keeps_the_stored_document": "fact",
+    "update_replaces_a_document_that_exists": "fact",
+    "update_of_a_document_that_does_not_exist_fails_and_stores_nothing": "fact",
+    "check_exists_finds_a_stored_document_by_each_identity_style": "fact",
+    "check_exists_is_false_for_a_document_that_was_never_stored": "fact",
+    "store_objects_stores_each_document_as_its_runtime_type": "fact",
+    "a_save_listener_brackets_the_commit": "fact",
+    "a_save_listener_runs_on_every_save_of_the_session": "fact",
+    "a_save_listener_is_not_told_about_a_commit_that_failed": "fact",
+    "a_participant_runs_inside_the_commit_with_the_documents": "fact",
+    "a_participant_that_throws_rolls_the_documents_back": "fact",
+    "a_participant_runs_on_an_otherwise_empty_unit_of_work": "fact",
+    "a_participant_is_released_when_its_commit_lands": "fact",
+    "a_participant_enlisted_from_a_save_listener_joins_the_same_commit": "fact"
+   }
+  },
+  "EventAppendCompliance": {
+   "family": "events",
+   "tests": {
+    "starting_a_stream_that_already_exists_is_refused": "fact",
+    "starting_the_same_stream_again_on_the_session_that_started_it_is_refused": "fact",
+    "a_stream_cannot_be_started_without_events": "fact",
+    "a_string_keyed_stream_cannot_be_started_without_events": "fact",
+    "under_conjoined_tenancy_starting_an_existing_stream_in_its_own_tenant_is_refused": "fact",
+    "appending_optimistically_to_a_string_key_that_does_not_exist_is_refused": "fact",
+    "appending_exclusively_to_a_string_key_that_does_not_exist_is_refused": "fact",
+    "an_optimistic_append_fails_when_another_write_commits_first": "fact",
+    "an_optimistic_append_to_a_string_key_fails_when_another_write_commits_first": "fact",
+    "several_string_keyed_streams_commit_in_one_unit_of_work": "fact",
+    "several_streams_commit_in_one_unit_of_work": "fact"
+   }
+  },
+  "EventDataMaskingCompliance": {
+   "family": "events",
+   "tests": {
+    "a_rule_masks_the_matching_event_in_an_included_stream": "fact",
+    "rules_compose_rather_than_replace_one_another": "fact",
+    "every_rule_against_one_concrete_type_runs": "fact",
+    "a_rule_registered_against_an_interface_reaches_every_implementing_event": "fact",
+    "the_replacing_rule_form_masks_a_record": "fact",
+    "an_event_type_with_no_rule_is_left_alone": "fact",
+    "a_stream_that_was_not_included_is_untouched": "fact",
+    "masking_does_not_add_events_or_change_the_stream_version": "fact",
+    "a_stream_filter_narrows_the_masking_to_matching_events": "fact",
+    "added_headers_land_on_the_masked_events_only": "fact",
+    "a_string_identified_stream_masks_the_same_way": "fact",
+    "an_included_stream_is_masked_after_it_is_archived": "fact",
+    "an_event_filter_reaches_archived_events": "fact"
+   }
+  },
+  "EventDataQueryCompliance": {
+   "family": "events",
+   "tests": {
+    "only_events_of_the_requested_type_across_every_stream": "fact",
+    "where_on_a_numeric_member": "fact",
+    "where_on_a_string_member": "fact",
+    "a_predicate_over_several_members": "fact",
+    "ordering_and_paging_over_a_body_member": "fact",
+    "the_shared_terminators_dispatch_against_this_queryable": "fact",
+    "a_queryable_composes_across_statements": "fact",
+    "an_empty_answer_when_nothing_matches": "fact",
+    "an_event_type_with_no_events_is_an_empty_answer": "fact",
+    "a_raw_event_predicate_true_of_every_event_returns_every_event": "fact",
+    "raw_events_by_version": "fact",
+    "raw_events_by_stream": "fact",
+    "raw_events_by_sequence": "fact",
+    "raw_events_by_event_type_name": "fact",
+    "raw_events_by_timestamp": "fact"
+   }
+  },
+  "EventFailureCategoryCompliance": {
+   "family": "events",
+   "tests": {
+    "append_optimistic_to_a_stream_that_does_not_exist_fails_as_a_non_existent_stream": "fact",
+    "append_exclusive_to_a_stream_that_does_not_exist_fails_as_a_non_existent_stream": "fact",
+    "reading_a_stream_with_an_event_of_an_unknown_type_fails_as_an_unknown_event_type": "fact",
+    "reading_a_stream_with_an_unreadable_event_fails_as_a_deserialization_failure": "fact",
+    "an_exclusive_fetch_of_a_stream_another_session_holds_fails_as_stream_locked": "fact",
+    "append_exclusive_to_a_stream_another_session_holds_fails_as_stream_locked": "fact"
+   }
+  },
+  "EventMetadataCompliance": {
+   "family": "events",
+   "tests": {
+    "the_envelope_is_fully_populated_after_a_round_trip": "fact",
+    "version_is_per_stream_and_one_based": "fact",
+    "sequence_is_store_global_and_monotonic_across_streams": "fact",
+    "timestamps_advance_with_the_stream": "fact",
+    "event_type_name_matches_the_registry": "fact",
+    "headers_survive_the_round_trip": "fact",
+    "an_event_without_headers_reports_no_header_rather_than_throwing": "fact",
+    "events_carry_the_default_tenant_in_a_single_tenant_store": "fact",
+    "the_typed_event_wrapper_exposes_the_same_metadata": "fact",
+    "the_session_correlation_and_causation_ids_are_stamped_on_every_event_when_enabled": "fact",
+    "the_session_correlation_and_causation_ids_are_dropped_when_disabled": "fact",
+    "the_session_user_name_is_stamped_on_every_event_when_enabled": "fact",
+    "the_session_user_name_is_dropped_when_disabled": "fact",
+    "a_session_header_is_stamped_on_every_event_when_enabled": "fact",
+    "a_session_header_is_dropped_when_headers_are_disabled": "fact",
+    "an_event_with_no_headers_saves_with_every_metadata_column_enabled": "fact",
+    "a_user_name_set_on_one_event_beats_the_sessions": "fact",
+    "correlation_and_causation_set_on_one_event_beat_the_sessions": "fact",
+    "an_event_id_set_before_the_save_is_kept": "fact",
+    "each_event_keeps_its_own_value_of_a_header": "fact",
+    "a_header_on_an_event_built_from_an_object_typed_body_is_kept_on_append": "fact",
+    "a_timestamp_set_on_an_event_that_starts_a_stream_is_kept": "fact",
+    "a_timestamp_set_on_an_appended_event_is_kept": "fact"
+   }
+  },
+  "EventProjectionEnrichmentCompliance": {
+   "family": "events",
+   "tests": {
+    "enrichment_sets_data_before_apply_inline": "fact",
+    "enrichment_can_read_documents_from_the_store": "fact",
+    "enrichment_is_called_before_apply": "fact"
+   }
+  },
+  "EventProjectionRegistrationCompliance": {
+   "family": "events",
+   "tests": {
+    "explicit_apply_async_projection_publishes_the_stored_document_type": "fact",
+    "conventional_create_projection_publishes_its_return_type": "fact",
+    "unregistered_document_type_is_persisted_end_to_end": "fact",
+    "usage_reports_the_document_a_single_stream_projection_publishes": "fact",
+    "usage_reports_the_document_a_multi_stream_projection_publishes": "fact",
+    "usage_reports_every_document_an_event_projection_publishes_in_a_stable_order": "fact",
+    "usage_reports_a_document_found_in_an_apply_async_body": "fact",
+    "usage_flattens_what_a_composite_publishes": "fact",
+    "usage_reports_nothing_published_by_a_plain_subscription": "fact"
+   }
+  },
+  "EventQueryCompliance": {
+   "family": "events",
+   "tests": {
+    "results_are_ordered_by_sequence_ascending_across_streams": "fact",
+    "paging_walks_the_sequence_ordering_and_reports_the_total": "fact",
+    "filters_by_a_single_event_type_name": "fact",
+    "filters_by_multiple_event_type_names": "fact",
+    "the_single_event_type_name_unions_into_the_list": "fact",
+    "filters_by_stream_id": "fact",
+    "filters_by_correlation_id": "fact",
+    "filters_by_causation_id": "fact",
+    "filters_by_user_name": "fact",
+    "timestamp_window_is_inclusive_and_filters": "fact",
+    "sequence_window_is_inclusive_and_filters": "fact",
+    "filters_by_tag_conditions": "fact",
+    "tag_conditions_combine_with_the_other_filters_as_and": "fact",
+    "filters_by_event_type_and_stream_together": "fact",
+    "filters_by_event_type_and_timestamp_window_together": "fact",
+    "filters_by_event_type_and_sequence_window_together": "fact",
+    "filters_by_stream_and_sequence_window_together": "fact",
+    "filters_by_correlation_id_and_event_type_together": "fact",
+    "filters_by_correlation_id_and_timestamp_window_together": "fact",
+    "filters_by_tags_and_sequence_window_together": "fact",
+    "filters_by_user_name_and_event_type_together": "fact",
+    "filters_by_multiple_event_types_and_stream_together": "fact",
+    "type_and_both_windows_intersect_as_and": "fact",
+    "a_kitchen_sink_query_isolates_exactly_one_event": "fact",
+    "timestamp_from_alone_is_a_half_open_window": "fact",
+    "timestamp_to_alone_is_a_half_open_window": "fact",
+    "sequence_floor_alone_is_a_half_open_window": "fact",
+    "sequence_ceiling_alone_is_a_half_open_window": "fact",
+    "a_sequence_window_of_one_sequence_returns_exactly_that_event": "fact",
+    "a_timestamp_window_of_one_instant_returns_exactly_the_events_at_it": "fact",
+    "windows_pinned_to_the_first_and_last_events_are_inclusive_at_both_extremes": "fact",
+    "a_window_matching_nothing_is_an_empty_answer_not_an_error": "fact",
+    "an_inverted_window_matches_nothing_by_contract": "fact",
+    "paging_composes_with_filtering": "fact",
+    "an_unknown_event_type_name_unions_quietly_with_known_ones": "fact",
+    "duplicate_event_type_names_do_not_double_count": "fact",
+    "a_single_name_overlapping_the_list_dedupes": "fact",
+    "overlapping_tag_conditions_do_not_duplicate_events": "fact",
+    "a_tag_condition_scoped_to_an_event_type_narrows_the_unscoped_match": "fact",
+    "tagged_events_across_streams_return_in_global_sequence_order": "fact",
+    "filters_by_a_tag_name_and_value": "fact",
+    "a_tag_name_is_either_the_table_suffix_or_the_clr_type_name": "fact",
+    "tag_name_matching_is_case_insensitive": "fact",
+    "a_tag_value_matches_regardless_of_its_casing": "fact",
+    "multiple_tag_entries_are_combined_with_and": "fact",
+    "tag_values_combine_with_the_other_filters_as_and": "fact",
+    "the_lossy_tag_filter_keeps_paging_and_the_total_count": "fact",
+    "a_tag_value_matching_nothing_is_an_empty_answer_not_an_error": "fact",
+    "an_unregistered_tag_name_is_refused": "fact",
+    "supplying_both_tag_spellings_is_refused": "fact",
+    "the_event_query_commands_tags_flag_builds_a_filter_this_store_can_answer": "fact",
+    "a_kitchen_sink_query_with_the_lossy_tag_filter_isolates_exactly_one_event": "fact",
+    "every_filter_alone_returns_an_empty_answer_when_nothing_matches": "fact"
+   }
+  },
+  "EventRangeCountCompliance": {
+   "family": "events",
+   "tests": {
+    "asking_about_no_ranges_returns_no_answers": "fact",
+    "an_empty_store_counts_zero": "fact",
+    "a_shard_that_has_processed_nothing_counts_every_event": "fact",
+    "the_lower_bound_is_exclusive_and_the_upper_bound_inclusive": "fact",
+    "a_zero_width_range_counts_zero": "fact",
+    "an_inverted_range_counts_zero": "fact",
+    "the_part_of_a_range_above_the_high_water_mark_counts_nothing": "fact",
+    "events_on_every_stream_count": "fact",
+    "answers_come_back_one_per_range_in_the_order_asked_duplicates_included": "fact",
+    "archived_events_do_not_count": "fact",
+    "a_range_whose_only_events_are_archived_counts_zero": "fact",
+    "a_tenant_range_counts_only_that_tenants_events": "fact"
+   }
+  },
+  "EventRangeMarkCompliance": {
+   "family": "events",
+   "tests": {
+    "there_is_no_mark_until_one_is_stored": "fact",
+    "the_first_try_set_stores_the_mark_and_returns_it": "fact",
+    "a_later_try_set_returns_the_stored_winner_and_changes_nothing": "fact",
+    "concurrent_first_requests_agree_on_one_mark": "fact",
+    "a_set_overwrites_the_stored_mark": "fact",
+    "a_set_works_without_a_prior_mark": "fact",
+    "a_set_can_be_repeated": "fact",
+    "clearing_a_mark_removes_it_so_the_next_try_set_stores_again": "fact",
+    "a_ceiling_and_its_cursor_are_separate_marks": "fact",
+    "each_tenant_has_its_own_mark": "fact",
+    "a_long_key_round_trips": "fact",
+    "a_mark_survives_cleaning_the_event_data": "fact"
+   }
+  },
+  "EventRewriteCompliance": {
+   "family": "events",
+   "tests": {
+    "an_unknown_transform_refuses_the_whole_request_before_anything_changes": "fact",
+    "every_selected_event_goes_through_the_transform_exactly_once": "fact",
+    "each_page_is_reported_with_the_cursor_stored_with_it": "fact",
+    "a_stopped_rewrite_resumes_after_its_cursor_without_rewriting_an_event_twice": "fact",
+    "events_appended_after_the_ceiling_are_left_alone": "fact",
+    "a_completed_rewrite_does_nothing_when_run_again": "fact",
+    "a_dry_run_counts_but_writes_nothing": "fact",
+    "tenants_are_rewritten_one_after_another_each_with_its_own_cursor": "fact"
+   }
+  },
+  "EventSkippingCompliance": {
+   "family": "events",
+   "tests": {
+    "a_live_fold_leaves_skipped_events_out": "fact",
+    "fetch_latest_leaves_skipped_events_out": "fact",
+    "fetch_for_writing_leaves_skipped_events_out": "fact",
+    "a_live_fold_of_a_string_keyed_stream_leaves_skipped_events_out": "fact",
+    "fetch_latest_of_a_string_keyed_stream_leaves_skipped_events_out": "fact",
+    "fetch_for_writing_a_string_keyed_stream_leaves_skipped_events_out": "fact"
+   }
+  },
+  "EventStoreExplorerCompliance": {
+   "family": "events",
+   "tests": {
+    "recent_streams_reports_the_streams_that_exist": "fact",
+    "recent_streams_honours_the_count_and_orders_newest_first": "fact",
+    "asking_for_more_streams_than_exist_is_not_an_error": "fact",
+    "stream_metadata_for_a_known_stream": "fact",
+    "stream_metadata_for_an_unknown_stream_is_null": "fact",
+    "recent_streams_scoped_to_the_database_agree_with_the_store_global_read": "fact",
+    "stream_metadata_scoped_to_the_database_agrees_with_the_store_global_read": "fact",
+    "stream_events_scoped_to_the_database_agree_with_the_store_global_read": "fact",
+    "a_null_database_is_rejected_by_the_database_scoped_reads": "fact",
+    "usage_describes_the_registered_event_types": "fact",
+    "usage_describes_the_registered_projections": "fact",
+    "usage_fills_both_event_type_collections": "fact",
+    "usage_describes_an_async_projection_with_its_shards": "fact",
+    "usage_reports_the_lifecycle_each_projection_was_registered_with": "fact",
+    "usage_describes_both_projection_error_policies_separately": "fact",
+    "usage_reports_the_opt_in_metadata_flags_as_configured": "fact",
+    "usage_reports_the_configured_rebuild_concurrency_cap": "fact",
+    "usage_reports_the_max_event_sequence_once_events_exist": "fact"
+   }
+  },
+  "EventTagReadCompliance": {
+   "family": "events",
+   "tests": {
+    "an_event_query_including_tags_carries_every_tag_of_each_event": "fact",
+    "an_untagged_event_read_with_its_tags_carries_an_empty_list": "fact",
+    "including_tags_returns_the_same_events_and_total": "fact",
+    "a_later_page_carries_its_own_events_tags": "fact",
+    "a_tag_condition_query_including_tags_carries_the_tags_it_did_not_select_on": "fact",
+    "a_tag_values_query_including_tags_carries_every_tag": "fact",
+    "an_event_matching_several_conditions_carries_each_tag_once": "fact",
+    "query_by_tags_including_tags_carries_every_tag": "fact",
+    "query_by_tags_without_including_tags_answers_as_the_original_overload": "fact",
+    "a_tenant_query_reads_its_own_events_tags": "fact"
+   }
+  },
+  "EventTypeMappingCompliance": {
+   "family": "events",
+   "tests": {
+    "events_appended_without_registration_read_back_in_a_store_that_never_saw_them": "fact",
+    "string_keyed_events_appended_without_registration_read_back_in_a_store_that_never_saw_them": "fact",
+    "an_event_type_moved_to_another_namespace_reads_back_as_the_type_registered_under_its_name": "fact",
+    "a_renamed_event_type_reads_back_through_an_alias_for_the_name_it_was_stored_under": "fact",
+    "an_aliased_event_type_is_stored_and_reported_under_its_alias": "fact"
+   }
+  },
+  "ExtendedProgressionCompliance": {
+   "family": "events",
+   "tests": {
+    "running_on_node_is_persisted_when_the_tracker_carries_an_assigned_node": "fact",
+    "running_on_node_stays_null_when_no_distribution_layer_assigns_a_node": "fact",
+    "updates_every_existing_row_in_one_batch": "fact",
+    "never_inserts_a_row_and_never_touches_committed_progress": "fact",
+    "an_empty_batch_is_a_no_op_and_a_single_state_batch_lands": "fact",
+    "a_failure_with_no_row_creates_the_row_at_the_start_position": "fact",
+    "a_failure_with_no_row_uses_the_floor_the_shard_started_from": "fact",
+    "a_state_without_a_failure_still_creates_no_row": "fact",
+    "a_failure_never_moves_a_committed_position": "fact",
+    "writing_the_same_failure_again_changes_nothing": "fact",
+    "the_first_commit_replaces_the_failure_row_at_zero": "fact",
+    "a_first_commit_still_fails_on_a_row_another_daemon_committed": "fact",
+    "a_shard_paused_at_the_parking_cap_on_its_first_batch_records_it_and_starts_from_zero_again": "fact",
+    "a_failed_rebuild_mode_run_can_be_restarted_and_finished_from_its_committed_progress": "fact",
+    "the_failure_on_a_paused_shard_is_read_back_whole": "fact",
+    "a_recovered_shard_stops_reporting_the_reason_it_paused": "fact",
+    "a_failureless_state_other_than_a_start_leaves_the_reason_alone": "fact",
+    "a_healthy_shard_reports_no_failure": "fact",
+    "the_parked_count_is_read_back_and_kept_when_a_state_does_not_say": "fact",
+    "a_from_present_subscription_that_fails_before_its_first_commit_starts_from_present_after_a_restart": "fact",
+    "a_from_present_subscription_keeps_its_present_mark_when_it_fails_before_its_first_commit": "fact"
+   }
+  },
+  "FetchForWritingCompliance": {
+   "family": "events",
+   "tests": {
+    "fetch_for_writing_a_stream_that_does_not_exist_yet": "theory",
+    "fetch_for_writing_an_existing_stream_returns_current_state_and_version": "theory",
+    "appending_to_the_handle_advances_current_version_but_not_starting_version": "theory",
+    "fetch_for_writing_with_a_matching_expected_version_commits": "theory",
+    "fetch_for_writing_with_a_stale_expected_version_fails": "theory",
+    "appending_with_a_stale_expected_version_fails": "fact",
+    "starting_a_stream_a_write_handle_already_created_collides": "theory",
+    "fetching_a_new_stream_for_writing_twice_in_one_session_writes_one_stream": "fact",
+    "fetch_many_for_writing_returns_one_handle_per_id_in_order": "fact",
+    "fetch_many_for_writing_commits_appends_to_every_handle": "fact",
+    "fetch_many_for_writing_guards_each_stream_on_its_own_version": "fact",
+    "fetch_many_for_writing_rejects_a_repeated_id": "fact",
+    "fetch_many_for_writing_with_no_ids_returns_no_handles": "fact",
+    "two_writers_racing_on_the_same_starting_version_lose_the_second_write": "theory",
+    "a_write_committed_behind_a_handle_fails_its_save": "theory",
+    "fetch_for_exclusive_writing_returns_the_same_state_and_commits": "theory",
+    "write_to_aggregate_with_the_action_overload": "fact",
+    "write_to_aggregate_with_the_async_overload": "fact",
+    "write_to_aggregate_with_a_stale_expected_version_fails": "fact",
+    "an_appends_expected_version_is_the_version_after_the_append": "fact",
+    "an_append_is_refused_when_the_stream_is_already_at_the_expected_version": "fact",
+    "an_append_refuses_an_expected_version_below_its_own_event_count": "fact",
+    "append_optimistic_against_an_existing_stream": "fact",
+    "append_exclusive_against_an_existing_stream": "fact"
+   }
+  },
+  "FetchLatestCompliance": {
+   "family": "events",
+   "tests": {
+    "fetch_latest_returns_the_current_aggregate": "theory",
+    "fetch_latest_for_an_unknown_stream_is_null": "theory",
+    "fetch_latest_after_fetch_for_writing_and_save_is_not_stale": "theory",
+    "fetch_latest_after_fetch_for_writing_a_new_stream_and_save_is_not_stale": "theory",
+    "fetch_latest_agrees_with_a_live_fold_of_the_same_stream": "fact",
+    "fetch_latest_reflects_a_later_append": "theory",
+    "one_batch_answers_fetch_latest_for_several_streams": "fact",
+    "project_latest_agrees_with_fetch_latest": "fact",
+    "project_latest_includes_events_pending_in_the_session": "fact",
+    "project_latest_merges_committed_and_pending_events": "fact",
+    "project_latest_with_no_pending_events_behaves_like_fetch_latest": "fact",
+    "project_latest_for_an_unknown_stream_with_nothing_pending_is_null": "fact"
+   }
+  },
+  "FlatTableProjectionCompliance": {
+   "family": "events",
+   "tests": {
+    "the_projected_table_carries_the_mapped_columns": "fact",
+    "mapping_an_event_writes_a_new_row": "fact",
+    "column_names_are_derived_from_the_event_members": "fact",
+    "a_later_event_updates_the_row_rather_than_inserting_a_second_one": "fact",
+    "increment_and_decrement_move_the_column_in_both_directions": "fact",
+    "an_increment_on_a_row_that_does_not_exist_yet_counts_the_creating_event": "fact",
+    "a_decrement_on_a_row_that_does_not_exist_yet_goes_negative": "fact",
+    "a_delete_event_removes_the_row": "fact",
+    "an_async_projection_produces_the_same_row_as_an_inline_one": "fact",
+    "a_rebuild_empties_the_table_before_replaying_it": "fact"
+   }
+  },
+  "GuidOptimisticConcurrencyCompliance": {
+   "family": "documents",
+   "tests": {
+    "a_versioned_document_can_be_created": "fact",
+    "a_document_loaded_in_one_session_can_be_stored_through_another": "fact",
+    "a_stale_instance_is_refused_and_the_winner_stands": "fact",
+    "a_successful_write_moves_the_instances_own_version_on": "fact",
+    "a_type_with_no_version_member_is_unguarded": "fact",
+    "a_mapped_version_member_is_stamped_and_read_back": "fact",
+    "a_mapped_version_document_loaded_in_one_session_can_be_stored_through_another": "fact",
+    "a_stale_mapped_version_is_refused_and_the_winner_stands": "fact",
+    "a_new_instance_with_a_default_mapped_version_still_inserts": "fact",
+    "a_successful_write_moves_the_mapped_member_on": "fact"
+   }
+  },
+  "HighWaterAdvanceCompliance": {
+   "family": "events",
+   "tests": {
+    "the_preview_reports_the_mark_the_ceiling_and_the_hole_and_writes_nothing": "fact",
+    "an_advance_against_the_previewed_mark_moves_it_and_counts_what_it_skipped": "fact",
+    "a_stale_expectation_is_refused_and_writes_nothing": "fact",
+    "a_mark_at_the_ceiling_is_left_alone_and_never_moves_backwards": "fact",
+    "a_mark_never_stored_counts_as_zero_and_the_advance_writes_its_first_row": "fact",
+    "no_events_is_already_at_the_ceiling_and_writes_nothing": "fact",
+    "a_named_tenant_is_refused_where_the_database_keeps_one_mark": "fact"
+   }
+  },
+  "IdentityRebuildCompliance": {
+   "family": "events",
+   "tests": {
+    "a_corrupted_document_is_restored_and_no_other_document_changes": "fact",
+    "no_event_is_applied_twice_while_rebuilding_during_appends": "fact",
+    "no_event_is_lost_while_rebuilding_during_appends": "fact",
+    "an_idle_caught_up_shard_completes_a_request_without_moving_its_progression": "fact",
+    "a_stream_that_folds_to_nothing_ends_with_no_document": "fact",
+    "a_poison_event_faults_the_request_and_the_shard_keeps_running": "fact",
+    "the_same_batch_callback_commits_with_the_rebuild": "fact",
+    "neither_the_rebuild_nor_the_callback_persists_when_the_batch_fails": "fact",
+    "with_the_aggregate_cache_on_the_cache_takes_the_rebuilt_aggregate": "fact",
+    "rebuilding_an_identity_for_one_tenant_leaves_another_tenants_untouched": "fact",
+    "a_late_event_below_the_shard_position_is_included_after_a_rebuild": "fact",
+    "side_effects_do_not_fire_during_the_refold": "fact",
+    "a_refold_that_recreates_a_soft_deleted_document_leaves_it_not_deleted": "fact",
+    "a_refold_that_soft_deletes_still_soft_deletes": "fact",
+    "a_multi_stream_projection_that_cannot_find_one_identity_is_refused": "fact",
+    "a_shard_that_has_never_committed_is_refused": "fact",
+    "a_shard_not_running_here_is_refused": "fact",
+    "a_shard_in_rebuild_mode_is_refused": "fact"
+   }
+  },
+  "LinqAggregateCompliance": {
+   "family": "documents",
+   "tests": {
+    "count_and_long_count_with_and_without_a_predicate": "fact",
+    "count_ignores_an_ordering": "fact",
+    "sum_ignores_an_ordering": "fact",
+    "any_reports_existence_and_ignores_an_ordering": "fact",
+    "sum_of_integers": "fact",
+    "sum_min_and_max_of_decimals_are_exact": "fact",
+    "sum_of_doubles": "fact",
+    "max_of_integers": "fact",
+    "min_of_integers": "fact",
+    "average_of_integers_is_a_double": "fact",
+    "an_aggregate_respects_a_where": "fact",
+    "a_sum_over_no_rows_is_zero": "fact",
+    "an_aggregate_after_paging_aggregates_the_page": "fact",
+    "an_aggregate_over_a_computed_selector": "fact",
+    "count_after_take_counts_the_page": "theory",
+    "count_after_skip_counts_what_is_left": "theory",
+    "count_after_skip_and_take_counts_the_page": "theory",
+    "any_after_skip_and_take_asks_about_the_page": "theory",
+    "a_counting_predicate_after_a_page_filters_the_page": "fact",
+    "first_takes_the_first_row_of_the_ordering": "fact",
+    "first_over_no_rows_throws_and_first_or_default_is_null": "fact",
+    "single_answers_one_match_and_throws_on_two": "fact",
+    "single_over_no_rows_throws": "fact",
+    "first_and_single_after_take_read_the_page": "fact",
+    "last_reverses_the_ordering": "fact"
+   }
+  },
+  "LinqChildCollectionCompliance": {
+   "family": "documents",
+   "tests": {
+    "contains_on_a_scalar_collection_member": "fact",
+    "contains_on_a_collection_member_combines_with_another_predicate": "fact",
+    "the_count_property_of_a_list_member": "fact",
+    "the_length_of_an_array_member": "fact",
+    "bare_any_asks_whether_a_collection_holds_anything": "fact",
+    "any_with_a_predicate_on_child_documents": "theory",
+    "any_with_a_predicate_on_a_scalar_collection": "theory",
+    "a_null_child_member_is_not_equal_to_a_value_as_in_csharp": "fact",
+    "the_count_method_on_a_collection_member": "fact",
+    "count_with_a_predicate_counts_only_the_matching_elements": "fact",
+    "all_over_a_collection_member_is_vacuously_true_when_empty": "fact",
+    "all_over_child_documents": "fact",
+    "collection_predicates_two_levels_down": "fact",
+    "where_on_an_index_matches_linq_to_objects": "theory",
+    "order_by_an_index": "theory",
+    "then_by_an_index": "fact",
+    "select_an_index": "fact",
+    "a_negative_index_is_refused": "fact"
+   }
+  },
+  "LinqDateCompliance": {
+   "family": "documents",
+   "tests": {
+    "date_time_comparison_operators": "fact",
+    "date_time_offset_ranges_compare_instants_across_offsets": "fact",
+    "a_nullable_date_has_value_or_a_comparison": "fact",
+    "compare_to_on_date_time_and_date_time_offset": "fact",
+    "compare_to_on_date_only": "fact",
+    "date_parts_are_read_at_the_values_own_offset": "fact",
+    "a_date_part_of_a_nullable_date": "fact",
+    "a_date_part_can_be_ordered_and_projected": "fact",
+    "ordering_by_a_time_span_total_is_refused": "fact",
+    "a_projected_date_time_offset_is_the_stored_instant": "fact",
+    "date_only_and_time_only_members_project": "fact",
+    "a_time_span_member_projects": "fact",
+    "an_object_projection_keeps_the_kind_of_a_utc_date_time": "fact"
+   }
+  },
+  "LinqGroupByCompliance": {
+   "family": "documents",
+   "tests": {
+    "group_by_a_key_and_count_each_group": "fact",
+    "group_by_a_key_and_sum_each_group": "fact",
+    "several_aggregates_over_one_group": "fact",
+    "average_over_a_group": "fact",
+    "a_decimal_sum_over_a_group_is_exact": "fact",
+    "group_by_a_string_key": "fact",
+    "group_by_a_composite_key": "fact",
+    "selecting_the_key_alone": "fact",
+    "long_count_over_a_group": "fact",
+    "a_where_before_the_group_filters_rows": "fact",
+    "a_where_after_the_group_filters_groups": "fact",
+    "having_clauses_compose_and_reverse": "fact",
+    "count_with_a_predicate_counts_only_the_matching_rows_of_a_group": "fact",
+    "a_scalar_count_predicate_over_each_group": "fact",
+    "long_count_with_a_predicate_over_a_group": "fact",
+    "several_count_predicates_in_one_projection_stay_independent": "fact",
+    "a_count_predicate_in_a_having_filters_the_groups": "fact",
+    "count_after_a_grouping_counts_the_groups": "fact",
+    "long_count_after_a_grouping_counts_the_groups": "fact",
+    "any_and_count_over_groups_and_over_no_groups": "fact",
+    "first_of_groups_ordered_by_their_size": "fact",
+    "ordering_the_selected_keys": "fact",
+    "ordering_a_scalar_aggregate_projection": "fact",
+    "ordering_a_projection_by_one_of_its_aggregates": "fact",
+    "ordering_and_paging_the_groups_takes_the_right_page": "fact",
+    "ordering_the_groups_before_the_select": "fact",
+    "ordering_by_a_member_the_projection_did_not_set_is_refused": "fact"
+   }
+  },
+  "LinqJoinCompliance": {
+   "family": "documents",
+   "tests": {
+    "group_join_with_select_many_is_an_inner_join": "fact",
+    "group_join_projects_members_of_the_outer_side": "fact",
+    "group_join_with_default_if_empty_is_a_left_join": "fact",
+    "a_where_on_the_inner_source_of_an_inner_join": "fact",
+    "a_where_on_the_inner_source_does_not_turn_a_left_join_into_an_inner_one": "fact",
+    "ordering_and_paging_after_the_join": "fact",
+    "a_where_after_the_join_filters_the_joined_rows": "fact",
+    "count_and_any_over_a_join_ask_about_the_joined_rows": "fact",
+    "count_over_a_paged_join_counts_the_page": "fact",
+    "first_over_a_join": "fact",
+    "a_group_join_without_a_select_many_is_refused": "fact",
+    "join_returns_the_matching_rows": "fact",
+    "join_with_a_where_before_on_both_sources_and_after": "fact",
+    "join_ordered_and_paged_after_the_join": "fact",
+    "count_and_any_over_a_plain_join": "fact",
+    "join_on_a_string_key": "fact",
+    "left_join_keeps_an_unmatched_outer_row": "fact",
+    "left_join_with_a_where_before_and_an_ordering_after": "fact",
+    "right_join_keeps_an_unmatched_inner_row": "fact",
+    "right_join_filters_both_sources": "fact",
+    "the_tuple_overload_of_join_returns_both_documents": "fact",
+    "ordering_by_the_outer_sides_id_after_a_left_join": "fact",
+    "then_by_the_outer_sides_id_with_paging_after_a_left_join": "fact",
+    "scalar_aggregates_over_the_joined_rows": "fact",
+    "the_comparer_overload_of_join_is_refused": "fact",
+    "a_join_of_a_join_is_refused": "fact",
+    "a_where_on_the_nullable_side_after_a_left_join_is_refused": "fact",
+    "full_join_is_refused": "fact"
+   }
+  },
+  "LinqOrderingAndPagingCompliance": {
+   "family": "documents",
+   "tests": {
+    "order_by_and_order_by_descending": "fact",
+    "then_by_and_then_by_descending_break_ties": "fact",
+    "a_nested_member_orders_and_breaks_ties": "fact",
+    "take_and_skip_page_an_ordered_result": "fact",
+    "take_without_an_ordering_returns_that_many_rows": "fact",
+    "a_second_order_by_matches_linq_to_objects": "theory",
+    "first_after_a_second_order_by_reads_the_new_order": "fact",
+    "last_after_a_second_order_by_reads_the_new_order": "fact",
+    "a_computed_key_orders_as_linq_to_objects_does": "theory",
+    "negation_is_not_ordered_by_the_member_underneath": "fact",
+    "then_by_a_computed_key": "fact",
+    "paging_after_a_computed_key_pages_the_ordered_rows": "fact",
+    "first_after_a_computed_key": "fact",
+    "a_where_and_a_computed_key": "fact",
+    "a_second_order_by_with_a_computed_key": "fact",
+    "a_computed_key_without_an_exact_translation_is_refused": "theory",
+    "a_closed_key_leaves_the_order_to_the_other_keys": "theory",
+    "only_closed_keys_still_return_every_row": "fact",
+    "a_static_named_like_a_document_member_is_not_read_from_the_document": "fact",
+    "first_after_a_closed_key": "fact",
+    "paging_after_a_closed_key": "fact",
+    "a_closed_key_with_a_comparer": "fact",
+    "an_ordering_after_a_page_reorders_that_page": "theory",
+    "a_re_sort_of_a_page_keeps_the_page_order_among_its_ties": "fact",
+    "paging_twice_composes_the_pages": "theory",
+    "a_where_after_a_page_filters_that_page": "fact",
+    "the_terminals_after_a_page_read_that_page": "fact",
+    "last_after_a_page_is_the_last_row_of_the_page": "fact",
+    "a_distinct_after_a_page_is_over_that_page": "fact",
+    "an_ordering_after_a_select_orders_the_projected_values": "theory",
+    "an_ordering_of_flattened_values_orders_the_values": "theory",
+    "a_computed_key_over_flattened_children": "theory"
+   }
+  },
+  "LinqSelectCompliance": {
+   "family": "documents",
+   "tests": {
+    "select_a_scalar_member": "fact",
+    "select_to_an_anonymous_type": "fact",
+    "select_to_a_type_through_an_object_initializer": "fact",
+    "select_to_a_record_through_its_constructor": "fact",
+    "select_a_nested_member": "fact",
+    "projected_values_read_as_a_loaded_document_reads_them": "fact",
+    "a_projection_composes_with_where_ordering_and_paging": "fact",
+    "select_a_whole_object_member": "fact",
+    "select_a_collection_member": "fact",
+    "the_shared_terminals_over_a_scalar_projection": "fact",
+    "first_and_single_over_a_scalar_projection": "fact",
+    "a_computed_projection_matches_linq_to_objects": "theory",
+    "single_of_a_computed_projection": "fact",
+    "a_computed_projection_with_a_captured_value": "fact",
+    "distinct_over_a_scalar_projection": "fact",
+    "distinct_over_an_anonymous_projection_compares_every_member": "fact",
+    "distinct_composes_with_where_ordering_and_paging": "fact",
+    "counting_a_distinct_projection_counts_the_distinct_values": "fact",
+    "distinct_by_over_documents_keeps_one_document_per_key": "fact",
+    "distinct_by_after_a_projection_keeps_one_row_per_key": "fact",
+    "a_where_after_a_select_reads_the_projection": "fact",
+    "a_where_after_an_anonymous_projection_filters_on_the_projected_members": "fact",
+    "a_where_after_an_object_initializer_projection_filters_on_the_projected_members": "fact",
+    "predicate_terminators_after_an_anonymous_projection_read_the_projection": "fact",
+    "a_where_after_a_projection_is_applied_or_refused_never_dropped": "theory",
+    "paging_around_select_many": "theory",
+    "child_documents_come_back_whole": "fact",
+    "distinct_flattened_values": "fact",
+    "counts_and_any_over_flattened_rows": "fact",
+    "long_count_over_flattened_rows": "fact",
+    "first_and_single_over_flattened_rows": "fact",
+    "a_select_after_select_many_projects_the_flattened_rows": "theory",
+    "string_members_of_flattened_strings": "fact"
+   }
+  },
+  "LinqStringCompliance": {
+   "family": "documents",
+   "tests": {
+    "string_equals_a_constant": "fact",
+    "string_not_equals_a_constant": "fact",
+    "not_equal_keeps_the_rows_whose_member_is_null": "fact",
+    "contains_starts_with_and_ends_with": "fact",
+    "negated_string_methods_are_the_complement": "fact",
+    "plain_comparisons_and_string_methods_are_case_sensitive": "fact",
+    "string_methods_with_ordinal_ignore_case": "fact",
+    "equals_with_a_string_comparison": "fact",
+    "to_lower_and_to_upper_in_a_predicate": "fact",
+    "to_lower_folds_rows_that_differ_only_by_case": "fact",
+    "trim_in_a_predicate": "fact",
+    "chained_string_methods_compose": "fact",
+    "length_in_a_predicate_counts_every_character": "fact",
+    "length_can_be_ordered_and_projected": "fact",
+    "is_null_or_empty": "fact",
+    "is_null_or_white_space_counts_tabs_and_line_breaks": "fact",
+    "compare_to_against_a_constant": "fact",
+    "comparing_two_string_members": "fact",
+    "string_methods_over_flattened_string_elements": "fact"
+   }
+  },
+  "LinqWhereCompliance": {
+   "family": "documents",
+   "tests": {
+    "where_on_a_scalar_member_matches_linq_to_objects": "theory",
+    "where_on_a_nullable_member_matches_linq_to_objects": "theory",
+    "not_equal_and_negation_keep_null_rows_as_csharp_does": "theory",
+    "membership_in_a_captured_collection_matches_linq_to_objects": "theory",
+    "membership_in_an_empty_collection_matches_nothing": "fact",
+    "membership_in_a_large_collection_matches_what_a_small_one_does": "fact",
+    "compare_to_against_zero_matches_linq_to_objects": "theory",
+    "compare_to_against_anything_but_zero_is_refused": "fact",
+    "compare_to_used_as_a_value_is_refused": "fact",
+    "chained_where_clauses_are_anded": "fact",
+    "negating_a_compound_predicate": "fact",
+    "an_or_nested_under_an_and_keeps_its_grouping": "fact",
+    "a_nested_object_is_null_only_when_it_is_null": "fact",
+    "an_enum_compares_against_a_captured_variable": "fact",
+    "a_captured_nullable_guard_is_decided_before_the_query_runs": "fact",
+    "static_members_in_a_predicate_are_constants": "theory",
+    "a_static_value_is_read_again_on_every_execution": "fact",
+    "string_members_compare_to_each_other": "fact",
+    "the_equals_method_compares_like_the_operator": "fact"
+   }
+  },
+  "LiveAggregationCompliance": {
+   "family": "events",
+   "tests": {
+    "aggregate_stream_folds_every_event": "fact",
+    "aggregate_stream_bounded_by_version": "fact",
+    "aggregate_stream_bounded_by_timestamp": "fact",
+    "aggregate_stream_for_an_unknown_stream_is_null": "fact",
+    "aggregate_stream_is_null_once_the_fold_deletes_the_aggregate": "fact",
+    "aggregate_stream_to_last_known_walks_back_past_the_deletion": "fact",
+    "aggregate_stream_to_last_known_matches_aggregate_stream_when_nothing_is_deleted": "fact"
+   }
+  },
+  "LiveFetchForWritingCompliance": {
+   "family": "events",
+   "tests": {
+    "fetch_for_writing_a_stream_that_does_not_exist_yet": "theory",
+    "fetch_for_writing_an_existing_stream_returns_current_state_and_version": "theory",
+    "appending_to_the_handle_advances_current_version_but_not_starting_version": "theory",
+    "fetch_for_writing_with_a_matching_expected_version_commits": "theory",
+    "fetch_for_writing_with_a_stale_expected_version_fails": "theory",
+    "appending_with_a_stale_expected_version_fails": "fact",
+    "starting_a_stream_a_write_handle_already_created_collides": "theory",
+    "fetching_a_new_stream_for_writing_twice_in_one_session_writes_one_stream": "fact",
+    "fetch_many_for_writing_returns_one_handle_per_id_in_order": "fact",
+    "fetch_many_for_writing_commits_appends_to_every_handle": "fact",
+    "fetch_many_for_writing_guards_each_stream_on_its_own_version": "fact",
+    "fetch_many_for_writing_rejects_a_repeated_id": "fact",
+    "fetch_many_for_writing_with_no_ids_returns_no_handles": "fact",
+    "two_writers_racing_on_the_same_starting_version_lose_the_second_write": "theory",
+    "a_write_committed_behind_a_handle_fails_its_save": "theory",
+    "fetch_for_exclusive_writing_returns_the_same_state_and_commits": "theory",
+    "write_to_aggregate_with_the_action_overload": "fact",
+    "write_to_aggregate_with_the_async_overload": "fact",
+    "write_to_aggregate_with_a_stale_expected_version_fails": "fact",
+    "an_appends_expected_version_is_the_version_after_the_append": "fact",
+    "an_append_is_refused_when_the_stream_is_already_at_the_expected_version": "fact",
+    "an_append_refuses_an_expected_version_below_its_own_event_count": "fact",
+    "append_optimistic_against_an_existing_stream": "fact",
+    "append_exclusive_against_an_existing_stream": "fact"
+   }
+  },
+  "LiveFetchLatestCompliance": {
+   "family": "events",
+   "tests": {
+    "fetch_latest_returns_the_current_aggregate": "theory",
+    "fetch_latest_for_an_unknown_stream_is_null": "theory",
+    "fetch_latest_after_fetch_for_writing_and_save_is_not_stale": "theory",
+    "fetch_latest_after_fetch_for_writing_a_new_stream_and_save_is_not_stale": "theory",
+    "fetch_latest_agrees_with_a_live_fold_of_the_same_stream": "fact",
+    "fetch_latest_reflects_a_later_append": "theory",
+    "one_batch_answers_fetch_latest_for_several_streams": "fact",
+    "project_latest_agrees_with_fetch_latest": "fact",
+    "project_latest_includes_events_pending_in_the_session": "fact",
+    "project_latest_merges_committed_and_pending_events": "fact",
+    "project_latest_with_no_pending_events_behaves_like_fetch_latest": "fact",
+    "project_latest_for_an_unknown_stream_with_nothing_pending_is_null": "fact"
+   }
+  },
+  "MappedNaturalKeyCompliance": {
+   "family": "events",
+   "tests": {
+    "fetch_latest_async_aggregate_by_mapped_key": "fact",
+    "fetch_latest_returns_null_for_a_nonexistent_mapped_key": "fact",
+    "fetch_for_writing_async_aggregate_by_mapped_key_and_append": "fact",
+    "a_mapped_key_follows_a_rename_by_the_owner": "fact",
+    "each_mapped_key_resolves_through_its_own_source": "fact",
+    "a_mapped_key_resolves_the_stored_snapshot_after_a_rebuild": "fact",
+    "a_mapped_key_is_isolated_by_tenant": "fact"
+   }
+  },
+  "MultiDatabaseDaemonCompliance": {
+   "family": "events",
+   "tests": {
+    "each_tenants_events_are_projected_into_its_own_database": "fact",
+    "a_tenants_daemon_runs_against_that_tenants_database_only": "fact",
+    "a_daemon_with_no_tenant_is_refused_when_the_default_tenant_is_disabled": "fact"
+   }
+  },
+  "MultiDatabaseTenancyCompliance": {
+   "family": "events",
+   "tests": {
+    "the_store_has_a_database_per_tenant": "fact",
+    "find_database_for_tenant_resolves_each_tenant_to_its_own_database": "fact",
+    "find_database_for_tenant_answers_null_for_an_unknown_tenant_and_provisions_nothing": "fact",
+    "a_tenants_documents_live_only_in_its_database": "fact",
+    "a_session_that_names_no_tenant_is_refused": "fact",
+    "an_appended_position_names_the_tenants_database": "fact",
+    "each_database_is_waited_on_by_its_own_progression": "fact",
+    "a_position_read_back_from_its_text_finds_its_database": "fact",
+    "query_across_all_databases_flattens_every_databases_results": "fact",
+    "query_across_all_databases_keeps_each_databases_results_together": "fact",
+    "query_across_all_databases_hands_each_database_to_the_query_once": "fact",
+    "query_across_named_tenants_visits_only_their_databases": "fact",
+    "query_across_no_named_tenants_is_an_empty_result": "fact",
+    "query_across_an_unknown_tenant_is_refused_before_any_database_is_queried": "fact",
+    "query_across_all_databases_never_runs_more_queries_at_once_than_the_limit": "fact",
+    "query_across_all_databases_fails_when_one_database_fails": "fact",
+    "query_across_all_databases_refuses_a_parallelism_below_one": "fact"
+   }
+  },
+  "MultiStreamParkedIdentityCompliance": {
+   "family": "events",
+   "tests": {
+    "a_failing_identity_parks_holds_its_events_and_a_replay_unparks_it": "theory",
+    "a_replay_that_fails_again_leaves_the_identity_parked_with_the_new_error": "theory",
+    "a_discard_dead_letters_what_still_fails_applies_the_rest_and_unparks": "theory",
+    "side_effects_of_the_held_events_fire_exactly_once_on_replay": "theory",
+    "a_per_identity_rebuild_of_a_parked_identity_unparks_it": "theory",
+    "one_identitys_events_are_read_exactly_from_its_source": "theory",
+    "nothing_is_lost_or_applied_twice_across_park_and_replay_during_appends": "theory",
+    "rebuilding_one_identity_during_appends_loses_and_doubles_nothing": "theory",
+    "an_event_for_two_identities_parks_only_the_one_that_fails": "theory",
+    "passing_the_cap_pauses_the_shard_and_keeps_the_parks": "fact",
+    "parked_identities_and_a_pending_request_survive_a_restart": "fact",
+    "an_index_that_starts_after_existing_data_parks_and_replays_but_cannot_rebuild_from_nothing": "fact",
+    "pruning_the_index_keeps_what_a_parked_identity_needs": "fact",
+    "a_lookup_grouping_is_replayed_as_recorded_by_default": "fact",
+    "a_lookup_grouping_runs_again_when_the_projection_opts_out": "fact",
+    "each_projection_says_how_it_finds_one_identitys_events": "fact",
+    "describe_reports_that_the_projection_parks": "fact",
+    "a_projection_that_can_only_be_scanned_rebuilds_one_identity_by_scan": "fact"
+   }
+  },
+  "MultiStreamProjectionCompliance": {
+   "family": "events",
+   "tests": {
+    "events_from_separate_streams_land_on_one_aggregate": "fact",
+    "events_within_one_stream_are_grouped_by_their_identity": "fact",
+    "separate_identities_stay_independent": "fact",
+    "an_event_can_update_an_aggregate_built_by_an_earlier_commit": "fact",
+    "one_event_reaches_every_identity_it_names": "fact",
+    "a_fanned_out_event_applies_each_child_inside_its_parents_identity": "fact",
+    "a_fanned_out_child_composes_with_ordinary_events_on_the_same_aggregate": "fact",
+    "an_identity_that_no_event_names_has_no_aggregate": "fact",
+    "the_async_lifecycle_produces_the_same_aggregate_as_inline": "fact",
+    "a_rebuild_reproduces_the_grouping": "fact",
+    "events_from_every_stream_fold_into_one_global_document": "fact",
+    "the_events_of_one_save_fold_in_order_inline_and_on_a_rebuild": "fact",
+    "an_event_a_custom_grouping_made_up_folds_first_inline_and_on_a_rebuild": "fact",
+    "an_identity_can_be_read_off_the_event_envelope": "fact"
+   }
+  },
+  "NaturalKeyCompliance": {
+   "family": "events",
+   "tests": {
+    "fetch_for_writing_existing_stream_by_natural_key": "fact",
+    "fetch_for_writing_and_append_events_by_natural_key": "fact",
+    "fetch_latest_by_natural_key": "fact",
+    "fetch_latest_returns_null_for_nonexistent_natural_key": "fact",
+    "fetch_for_exclusive_writing_by_natural_key": "fact",
+    "natural_key_with_a_primitive_string_key": "fact",
+    "natural_key_is_mutable_fetch_after_change": "fact",
+    "renaming_the_natural_key_retires_the_previous_key": "fact",
+    "a_null_from_an_inferred_key_source_keeps_the_key": "fact",
+    "a_null_from_an_explicit_key_source_removes_the_key": "fact",
+    "a_second_stream_cannot_claim_a_live_natural_key": "fact",
+    "an_archived_stream_no_longer_resolves_by_natural_key": "fact",
+    "cleaning_the_event_data_clears_the_natural_key_lookup": "fact",
+    "string_identity_fetch_for_writing_by_natural_key": "fact",
+    "string_identity_fetch_latest_by_natural_key": "fact",
+    "a_tombstoned_streams_natural_key_can_be_claimed_by_a_new_stream": "fact",
+    "under_conjoined_tenancy_a_tombstoned_natural_key_can_be_claimed_and_other_tenants_keep_theirs": "fact",
+    "the_natural_key_lookup_is_isolated_by_tenant": "fact",
+    "natural_key_resolves_after_a_projection_rebuild": "fact",
+    "a_renamed_natural_key_resolves_after_a_projection_rebuild": "fact",
+    "an_archived_stream_does_not_come_back_on_rebuild": "fact",
+    "several_streams_claiming_distinct_keys_in_one_save_all_commit": "fact",
+    "a_duplicate_among_several_claims_in_one_save_is_refused_and_names_both_streams": "fact",
+    "fetch_for_writing_by_natural_key_at_the_expected_version": "fact",
+    "fetch_for_writing_by_natural_key_at_a_stale_version_is_a_concurrency_failure": "fact",
+    "fetch_many_for_writing_by_natural_key": "fact",
+    "fetch_many_for_writing_by_natural_key_checks_its_arguments": "fact"
+   }
+  },
+  "NaturalKeyRegistrationCompliance": {
+   "family": "events",
+   "tests": {
+    "two_owned_keys_are_refused": "fact",
+    "two_keys_of_one_type_are_refused": "fact",
+    "a_key_type_that_cannot_be_stored_is_refused": "fact",
+    "a_private_source_is_refused": "fact",
+    "a_source_without_an_event_is_refused": "fact",
+    "a_key_no_event_sets_is_refused": "fact",
+    "a_source_on_an_aggregate_with_only_mapped_keys_is_refused": "fact",
+    "a_mapped_key_whose_owner_is_not_registered_is_refused": "fact",
+    "a_mapped_key_whose_owner_has_no_key_is_refused": "fact",
+    "a_mapped_key_of_another_type_than_the_owners_is_refused": "fact",
+    "an_owned_key_declared_nullable_is_fetched_by_its_underlying_type": "fact",
+    "a_nullable_mapped_key_resolves_through_an_owner_that_declares_the_key": "fact",
+    "a_mapped_key_resolves_through_an_owner_that_declares_the_key_nullable": "fact"
+   }
+  },
+  "NumericRevisionCompliance": {
+   "family": "documents",
+   "tests": {
+    "a_new_document_lands_at_revision_one": "fact",
+    "a_new_document_lands_at_an_explicit_revision": "fact",
+    "an_explicit_insert_revision_becomes_the_stored_revision": "fact",
+    "an_auto_revision_increments_the_stored_value": "fact",
+    "an_explicit_revision_greater_than_the_stored_one_is_accepted": "fact",
+    "an_explicit_revision_equal_to_the_stored_one_is_refused": "fact",
+    "an_explicit_revision_below_the_stored_one_is_refused": "fact",
+    "an_explicit_revision_may_jump_non_contiguously": "fact",
+    "an_auto_revision_wins_even_when_the_stored_revision_is_far_ahead": "fact"
+   }
+  },
+  "ParkedIdentityCompliance": {
+   "family": "events",
+   "tests": {
+    "a_failing_identity_parks_and_a_replay_unparks_it": "theory",
+    "a_replay_that_fails_again_leaves_the_identity_parked_with_the_new_error": "theory",
+    "a_discard_dead_letters_what_still_fails_applies_the_rest_and_unparks": "theory",
+    "nothing_is_lost_or_applied_twice_across_park_and_replay_during_appends": "fact",
+    "replaying_all_and_the_oldest_unparks_in_parked_order": "fact",
+    "side_effects_of_the_held_events_fire_exactly_once_on_replay": "fact",
+    "side_effects_fire_once_after_a_replay_that_failed_first": "fact",
+    "side_effects_fire_once_for_what_a_discard_applies": "fact",
+    "the_shard_reports_how_many_identities_it_holds_parked": "fact",
+    "a_durable_request_is_run_by_the_shard_on_its_heartbeat": "fact",
+    "parked_identities_and_a_pending_request_survive_a_restart": "fact",
+    "a_batch_that_fails_rolls_back_the_unpark_with_the_document": "fact",
+    "a_per_identity_rebuild_of_a_parked_identity_unparks_it": "fact",
+    "passing_the_cap_pauses_the_shard_and_keeps_the_parks": "fact",
+    "a_batch_that_would_park_most_of_its_identities_pauses_instead": "fact",
+    "a_full_rebuild_clears_the_parked_rows": "fact",
+    "a_full_rebuild_never_parks": "fact",
+    "fetching_for_writing_and_fetching_latest_see_the_right_aggregate_around_a_park": "fact",
+    "an_unreadable_event_parks_its_stream_and_a_discard_dead_letters_it": "fact",
+    "an_inline_projection_never_parks": "fact",
+    "a_multi_stream_projection_that_cannot_find_one_identity_pauses_instead": "fact",
+    "parking_one_tenants_identity_leaves_another_tenants_alone": "fact"
+   }
+  },
+  "PatchingCompliance": {
+   "family": "documents",
+   "tests": {
+    "set_an_immediate_property_by_id": "fact",
+    "set_a_deep_property_by_id": "fact",
+    "set_an_immediate_property_by_where_clause": "fact",
+    "set_a_property_by_name": "fact",
+    "set_a_nested_property_by_name_and_parent": "fact",
+    "duplicate_to_new_field": "fact",
+    "duplicate_to_multiple_new_fields": "fact",
+    "increment_for_int": "fact",
+    "increment_for_int_with_explicit_increment": "fact",
+    "increment_for_long": "fact",
+    "increment_for_double": "fact",
+    "increment_for_float": "fact",
+    "increment_for_decimal": "fact",
+    "increment_for_int_from_dictionary": "theory",
+    "increment_for_int_from_dictionary_with_guid_key": "fact",
+    "increment_for_int_with_explicit_increment_from_dictionary": "fact",
+    "increment_for_long_from_dictionary": "fact",
+    "increment_for_double_from_dictionary": "fact",
+    "increment_for_float_from_dictionary": "fact",
+    "increment_for_decimal_from_dictionary": "fact",
+    "append_to_a_primitive_array": "fact",
+    "append_if_not_exists_to_a_primitive_array": "fact",
+    "append_to_an_empty_array": "fact",
+    "append_complex_element": "fact",
+    "append_complex_element_key_value": "fact",
+    "append_if_not_exists_complex_element": "fact",
+    "append_if_not_exists_complex_element_key_value": "fact",
+    "append_if_not_exists_complex_element_by_predicate": "fact",
+    "insert_with_no_index_appends": "fact",
+    "insert_if_not_exists_last_to_a_primitive_array": "fact",
+    "insert_to_a_primitive_array_at_a_certain_position": "fact",
+    "insert_if_not_exists_at_a_certain_position": "fact",
+    "insert_at_the_front_the_middle_and_the_end": "fact",
+    "insert_past_the_end_appends": "fact",
+    "insert_into_an_empty_array": "fact",
+    "insert_into_an_absent_member": "fact",
+    "insert_complex_element": "fact",
+    "insert_if_not_exists_last_complex_element": "fact",
+    "insert_if_not_exists_last_complex_element_by_predicate": "fact",
+    "rename_shallow_prop": "fact",
+    "rename_deep_prop": "fact",
+    "remove_primitive_element": "fact",
+    "remove_takes_the_first_match_by_default": "fact",
+    "remove_repeated_primitive_elements": "fact",
+    "remove_complex_element": "fact",
+    "remove_complex_element_key": "fact",
+    "remove_complex_element_by_predicate": "fact",
+    "remove_complex_elements_by_predicate": "fact",
+    "remove_by_predicate_honours_remove_first": "theory",
+    "remove_complex_nested_elements_by_predicate": "fact",
+    "remove_a_value_from_an_absent_member_leaves_the_document_unchanged": "theory",
+    "remove_an_object_from_an_absent_member_leaves_the_document_unchanged": "theory",
+    "remove_by_predicate_from_an_absent_member_leaves_the_document_unchanged": "theory",
+    "delete_redundant_property": "fact",
+    "delete_redundant_nested_property": "fact",
+    "delete_existing_property": "fact",
+    "delete_property_from_many_documents": "fact",
+    "able_to_chain_patch_operations": "fact",
+    "patch_by_predicate_touches_every_match": "fact",
+    "a_patch_commits_with_the_rest_of_the_unit_of_work": "fact",
+    "a_patch_is_not_visible_until_it_commits": "fact",
+    "a_patch_moves_the_version": "fact",
+    "a_patch_does_not_reach_a_soft_deleted_document": "fact",
+    "an_empty_patch_by_id_alone_saves_nothing": "fact",
+    "an_empty_patch_by_filter_alone_saves_nothing": "fact",
+    "an_empty_patch_beside_other_work_leaves_that_work_to_save": "fact",
+    "many_empty_patches_interleaved_with_other_work": "fact"
+   }
+  },
+  "PendingEventAgeCompliance": {
+   "family": "events",
+   "tests": {
+    "asking_about_no_positions_returns_no_answers": "fact",
+    "an_empty_store_is_caught_up": "fact",
+    "a_position_at_the_head_is_caught_up": "fact",
+    "a_position_past_the_head_is_caught_up": "fact",
+    "the_answer_is_the_timestamp_of_the_first_event_after_the_position": "fact",
+    "a_shard_that_has_processed_nothing_waits_on_the_first_event": "fact",
+    "answers_come_back_one_per_position_in_the_order_asked": "fact",
+    "events_on_other_streams_count": "fact",
+    "the_single_position_overload_gives_the_same_answer": "fact",
+    "archived_events_do_not_count": "fact",
+    "a_shard_whose_only_remaining_events_are_archived_is_caught_up": "fact",
+    "a_tenant_waits_only_on_its_own_events": "fact"
+   }
+  },
+  "PendingStreamActionsCompliance": {
+   "family": "documents",
+   "tests": {
+    "a_session_with_nothing_enlisted_has_no_pending_streams": "fact",
+    "enlisting_documents_alone_does_not_produce_a_pending_stream": "fact",
+    "a_started_stream_is_pending_before_the_commit": "fact",
+    "pending_streams_carry_every_event_enlisted_for_a_stream_in_order": "fact",
+    "several_streams_are_all_pending_together": "fact",
+    "appending_to_an_existing_stream_is_pending_too": "fact",
+    "committing_clears_the_pending_streams": "fact",
+    "pending_streams_are_reported_per_session": "fact",
+    "a_pending_stream_reports_whether_it_starts_a_stream_or_appends": "fact"
+   }
+  },
+  "ProjectionCoordinatorCompliance": {
+   "family": "events",
+   "tests": {
+    "the_coordinator_resolves_from_the_container": "fact",
+    "the_hosted_service_and_the_resolved_coordinator_are_one_instance": "fact",
+    "the_main_database_daemon_is_reachable_and_projecting": "fact",
+    "all_daemons_includes_the_main_database_daemon": "fact",
+    "pause_then_resume_leaves_the_daemon_projecting": "fact",
+    "stopping_the_coordinator_twice_is_quiet_and_safe": "fact",
+    "overlapping_stops_and_pauses_never_throw_and_a_resume_projects_again": "fact",
+    "an_ancillary_store_registers_a_marker_typed_coordinator": "fact",
+    "a_mode_that_hosts_nothing_registers_no_coordinator_and_projects_nothing": "theory",
+    "a_second_hot_cold_node_runs_nothing_until_the_first_one_goes_away": "fact",
+    "registering_the_daemon_twice_still_hosts_one_coordinator": "fact",
+    "an_ancillary_stores_coordinator_runs_its_own_stores_projections": "fact",
+    "a_paused_shard_is_restarted_by_the_coordinator": "fact"
+   }
+  },
+  "ProjectionFloorCompliance": {
+   "family": "events",
+   "tests": {
+    "there_is_no_floor_until_one_is_stored": "fact",
+    "the_first_try_set_stores_the_floor_and_returns_it": "fact",
+    "a_later_try_set_returns_the_stored_winner_and_changes_nothing": "fact",
+    "concurrent_first_starts_agree_on_one_floor": "fact",
+    "an_operator_set_overwrites_the_stored_floor": "fact",
+    "an_operator_set_works_without_a_prior_floor": "fact",
+    "clearing_the_floor_removes_it_so_the_next_first_start_pins_again": "fact",
+    "each_tenant_has_its_own_floor": "fact",
+    "the_floor_survives_cleaning_the_event_data": "fact"
+   }
+  },
+  "ProjectionLagHealthCheckCompliance": {
+   "family": "events",
+   "tests": {
+    "healthy_while_every_shard_keeps_up": "fact",
+    "healthy_one_event_short_of_the_lag": "fact",
+    "unhealthy_at_the_lag_naming_only_the_stopped_shard": "fact",
+    "with_a_lag_time_unhealthy_only_once_the_shard_has_sat_still_that_long": "fact",
+    "with_a_lag_time_a_shard_that_catches_up_starts_its_clock_again": "fact",
+    "each_registration_times_the_shards_with_its_own_tracker": "fact"
+   }
+  },
+  "ProjectionScenarioCompliance": {
+   "family": "events",
+   "tests": {
+    "a_scenario_asserts_against_the_projected_document": "fact",
+    "steps_run_in_order_with_assertions_seeing_only_what_preceded_them": "fact",
+    "document_should_not_exist_passes_when_nothing_was_projected": "fact",
+    "the_general_assertion_hook_gets_a_usable_query_session": "fact",
+    "the_append_events_lambda_runs_arbitrary_event_operations": "fact",
+    "append_accepts_an_enumerable_of_events": "fact",
+    "start_stream_hands_back_the_generated_stream_id": "fact",
+    "a_failed_assertion_arrives_as_a_typed_inner_exception": "fact",
+    "a_failed_action_stops_the_run_and_skips_the_remaining_steps": "fact",
+    "every_failed_assertion_is_reported_not_just_the_first": "fact",
+    "a_scenario_cannot_be_executed_twice": "fact",
+    "a_trailing_append_with_no_assertion_after_it_is_still_committed": "fact",
+    "an_arrange_only_scenario_actually_writes": "fact",
+    "a_second_scenario_starts_from_a_clean_slate": "fact",
+    "the_teardown_leaves_unrelated_documents_alone": "fact",
+    "opting_out_of_the_teardown_retains_prior_events_and_documents": "fact",
+    "the_plan_is_readable_before_the_run_and_the_observer_sees_every_step": "fact",
+    "the_observer_is_told_which_steps_were_skipped": "fact",
+    "a_string_key_flows_through_the_object_id_load_dispatch": "fact",
+    "an_async_projection_gets_a_daemon_for_the_duration_of_the_run": "fact"
+   }
+  },
+  "ProjectionSideEffectCompliance": {
+   "family": "events",
+   "tests": {
+    "a_raised_event_is_appended_to_its_stream": "fact",
+    "a_raised_event_continues_the_streams_version_sequence": "fact",
+    "side_effects_are_suppressed_during_a_rebuild": "fact",
+    "a_message_published_from_a_projection_reaches_the_outbox": "fact",
+    "both_commit_hooks_fire_in_order": "fact",
+    "the_before_hook_runs_inside_the_transaction_and_the_after_hook_outside_it": "fact",
+    "a_unit_of_work_that_fails_publishes_nothing": "fact",
+    "a_session_that_never_publishes_never_asks_the_outbox_for_a_batch": "fact",
+    "no_messages_are_published_during_a_rebuild": "fact",
+    "a_shard_started_in_rebuild_mode_follows_the_store_without_side_effects": "fact",
+    "a_shard_restarted_in_rebuild_mode_resumes_from_its_own_progress": "fact",
+    "a_shard_started_again_in_continuous_mode_continues_from_the_rebuild_mode_progress": "fact"
+   }
+  },
+  "ProjectionStatusCompliance": {
+   "family": "events",
+   "tests": {
+    "an_async_projection_is_reported_with_its_shards": "fact",
+    "an_inline_projection_never_reports_a_lifecycle_in_the_state_slot": "fact",
+    "every_reported_state_is_in_the_shared_vocabulary": "fact",
+    "with_no_daemon_visible_the_state_is_unknown_rather_than_stopped": "fact",
+    "reading_the_statuses_does_not_start_a_daemon": "fact",
+    "the_event_store_sequence_is_the_head_of_the_store_not_the_daemons_progress": "fact",
+    "no_error_is_latched_when_nothing_has_failed": "fact",
+    "subscriptions_are_not_in_the_projection_inventory": "fact",
+    "a_reachable_running_daemon_reports_the_real_shard_state": "fact"
+   }
+  },
+  "ProjectionStepThroughCompliance": {
+   "family": "events",
+   "tests": {
+    "each_typed_step_holds_the_state_as_of_that_step": "fact",
+    "each_step_by_name_holds_the_state_as_of_that_step": "fact",
+    "a_starting_state_is_left_as_it_was": "fact",
+    "an_event_type_the_store_does_not_know_changes_nothing": "fact"
+   }
+  },
+  "ProjectionValidationCompliance": {
+   "family": "events",
+   "tests": {
+    "two_projections_with_one_name_are_refused": "fact",
+    "a_version_bumped_single_stream_projection_on_the_prior_mark_is_refused": "fact",
+    "a_version_bumped_multi_stream_projection_on_the_prior_mark_is_refused": "fact",
+    "a_version_bumped_aggregate_without_the_mark_is_accepted": "fact",
+    "the_first_version_of_an_aggregate_with_the_mark_is_accepted": "fact",
+    "an_inline_aggregate_with_the_mark_is_accepted": "fact",
+    "a_version_bumped_event_projection_with_the_mark_is_accepted": "fact"
+   }
+  },
+  "ReadYourWritesCompliance": {
+   "family": "events",
+   "tests": {
+    "the_session_records_the_highest_sequence_a_commit_appended": "fact",
+    "reached_once_the_projection_passes_the_position": "fact",
+    "wait_by_the_document_type_or_by_name": "fact",
+    "a_busy_store_does_not_hold_the_caller": "fact",
+    "a_sequence_gap_below_the_callers_events_holds_the_wait_until_gap_detection_clears_it": "fact",
+    "a_timeout_is_a_result_with_how_far_each_shard_got": "fact",
+    "a_paused_projection_returns_at_once": "fact",
+    "a_projection_this_node_is_rebuilding_returns_at_once": "fact",
+    "a_type_no_asynchronous_projection_writes_is_refused": "fact"
+   }
+  },
+  "RebuildAndCatchUpCompliance": {
+   "family": "events",
+   "tests": {
+    "a_rebuild_reproduces_the_projected_state": "fact",
+    "a_rebuild_removes_state_the_replay_cannot_produce": "fact",
+    "rebuilding_twice_is_idempotent": "fact",
+    "a_rebuild_picks_up_events_appended_after_the_first_catch_up": "fact",
+    "rebuilding_one_projection_leaves_another_alone": "fact",
+    "rebuilding_by_projection_name_agrees_with_rebuilding_by_view_type": "fact",
+    "rebuilding_a_projection_with_no_events_is_not_an_error": "fact",
+    "catch_up_advances_the_projection_without_a_full_daemon_run": "fact",
+    "catch_up_is_safe_to_call_when_there_is_nothing_to_do": "fact",
+    "prepare_for_rebuilds_leaves_the_daemon_able_to_rebuild": "fact",
+    "a_rebuild_reproduces_every_stream_not_just_the_last": "fact"
+   }
+  },
+  "RebuildConcurrencyCapCompliance": {
+   "family": "events",
+   "tests": {
+    "configured_value_wins_over_derived_default": "fact",
+    "non_positive_configured_value_disables_the_cap": "fact",
+    "derived_default_is_pool_size_over_eight": "fact",
+    "derived_default_floors_at_one_for_tiny_pools": "fact",
+    "usage_descriptor_carries_the_effective_cap": "fact"
+   }
+  },
+  "SelfAggregatingEvolveCompliance": {
+   "family": "events",
+   "tests": {
+    "mutable_ievent_evolve_inline": "fact",
+    "mutable_object_evolve_inline": "fact",
+    "immutable_ievent_evolve_inline": "fact",
+    "immutable_object_evolve_inline": "fact",
+    "async_evolve_inline": "fact",
+    "immutable_async_evolve_inline": "fact",
+    "mutable_ievent_evolve_with_append_to_existing_stream": "fact",
+    "live_aggregation_with_evolve": "fact"
+   }
+  },
+  "ShardedTenancyExplorerCompliance": {
+   "family": "events",
+   "tests": {
+    "the_store_is_genuinely_backed_by_more_than_one_database": "fact",
+    "a_database_scoped_listing_with_no_tenant_sees_every_co_located_tenant": "fact",
+    "a_tenant_scoped_listing_does_not_leak_a_co_located_tenants_streams": "fact",
+    "a_tenant_scoped_stream_read_does_not_leak_a_co_located_tenants_events": "fact",
+    "tenant_scoped_stream_metadata_does_not_leak_a_co_located_tenants_stream": "fact",
+    "a_database_and_tenant_scoped_read_applies_both": "fact",
+    "a_tenant_in_another_shard_is_not_visible_from_this_one": "fact"
+   }
+  },
+  "SingleStreamRebuildCompliance": {
+   "family": "events",
+   "tests": {
+    "the_store_says_it_can_rebuild_a_single_stream": "fact",
+    "an_inline_projection_document_is_rebuilt_from_its_stream": "fact",
+    "the_projection_name_overload_rebuilds_the_same_document": "fact",
+    "only_the_named_stream_is_rebuilt": "fact",
+    "a_stream_that_folds_to_a_delete_leaves_no_document": "fact",
+    "a_document_type_no_projection_produces_is_refused": "fact",
+    "an_unknown_projection_name_is_refused": "fact",
+    "a_multi_stream_projection_is_refused": "fact",
+    "an_identity_of_the_wrong_type_is_refused": "fact",
+    "an_async_projection_with_no_daemon_running_is_rebuilt_here": "fact",
+    "an_async_projection_whose_shard_runs_here_is_rebuilt_through_the_daemon": "fact",
+    "a_tenant_rebuild_touches_only_that_tenants_document": "fact"
+   }
+  },
+  "SingleTagProjectionCompliance": {
+   "family": "events",
+   "tests": {
+    "events_from_many_streams_fold_into_the_document_their_tag_names": "fact",
+    "a_document_keyed_by_the_tag_itself": "fact",
+    "an_untagged_event_reaches_no_document": "fact",
+    "should_delete_removes_only_that_tag_values_document": "fact",
+    "an_aggregate_by_tag_document_is_keyed_by_its_identity_member": "fact",
+    "an_aggregate_by_tag_document_with_no_identity_member_is_keyed_by_the_tag": "fact",
+    "the_store_says_whether_it_rebuilds_one_tag_value": "fact",
+    "rebuilding_one_tag_value_folds_only_its_document_again": "fact",
+    "the_tag_value_can_be_given_as_the_value_it_wraps": "fact",
+    "an_aggregate_by_tag_document_can_be_rebuilt": "fact",
+    "a_tag_value_with_no_events_leaves_no_document": "fact",
+    "a_tag_value_that_folds_to_a_delete_leaves_no_document": "fact",
+    "a_document_no_single_tag_projection_produces_is_refused": "fact",
+    "a_value_of_the_wrong_type_is_refused_before_anything_is_written": "fact"
+   }
+  },
+  "SnapshotLifecycleCompliance": {
+   "family": "events",
+   "tests": {
+    "an_inline_snapshot_matches_the_live_fold": "fact",
+    "an_inline_snapshot_is_readable_as_soon_as_it_commits": "fact",
+    "an_async_snapshot_matches_the_live_fold_once_the_daemon_catches_up": "fact",
+    "an_async_snapshot_is_not_written_by_the_committing_transaction": "fact",
+    "both_lifecycles_reach_the_same_state_from_the_same_events": "fact",
+    "a_snapshot_keeps_up_with_events_appended_after_it_was_created": "fact",
+    "one_save_feeds_every_inline_snapshot_over_the_stream": "fact",
+    "an_inline_snapshot_folds_every_event_of_a_long_stream": "fact",
+    "a_stream_with_no_event_an_aggregate_handles_gets_no_snapshot_of_it": "fact",
+    "an_unhandled_event_anywhere_in_the_stream_is_ignored": "fact",
+    "the_version_member_is_stamped_live_and_inline": "fact",
+    "the_version_member_is_stamped_by_the_async_daemon": "fact",
+    "a_plain_append_moves_the_inline_snapshot_version_with_the_stream": "fact",
+    "a_should_delete_that_answers_false_keeps_the_inline_snapshot": "fact",
+    "a_should_delete_that_answers_true_removes_the_inline_snapshot": "fact"
+   }
+  },
+  "SoftDeleteCompliance": {
+   "family": "documents",
+   "tests": {
+    "the_soft_delete_filter_wraps_an_or_predicate": "fact",
+    "the_soft_delete_filter_wraps_an_or_predicate_in_a_count": "fact",
+    "a_soft_deleted_document_does_not_load_as_live": "fact",
+    "a_soft_deleted_document_is_excluded_from_query_and_count": "fact",
+    "delete_where_soft_deletes": "fact",
+    "maybe_deleted_returns_live_and_deleted_rows": "fact",
+    "is_deleted_returns_only_deleted_rows": "fact",
+    "deleted_since_and_before_bracket_the_deletion": "fact",
+    "the_soft_deleted_members_are_populated_on_read": "fact",
+    "deleting_an_already_deleted_row_does_not_restamp_it": "fact",
+    "undo_delete_where_restores_and_clears_the_timestamp": "fact",
+    "hard_delete_where_removes_a_soft_deleted_row": "fact",
+    "hard_delete_where_removes_a_live_row_outright": "fact",
+    "an_operator_against_a_type_that_is_not_soft_deleted_is_refused": "theory"
+   }
+  },
+  "StreamArchivingCompliance": {
+   "family": "events",
+   "tests": {
+    "archiving_marks_the_stream_archived_in_its_state": "fact",
+    "archiving_is_idempotent": "fact",
+    "archiving_one_stream_leaves_its_neighbours_alone": "fact",
+    "events_of_an_archived_stream_report_themselves_as_archived": "fact",
+    "a_stream_read_leaves_out_the_events_of_an_archived_stream": "fact",
+    "a_raw_event_query_leaves_out_the_events_of_an_archived_stream": "fact",
+    "an_event_query_leaves_the_events_of_an_archived_stream_out_of_the_page_and_the_count": "fact",
+    "an_event_data_query_leaves_out_the_events_of_an_archived_stream": "fact",
+    "live_aggregation_folds_an_archived_stream_to_nothing": "fact",
+    "a_predicate_naming_is_archived_reads_only_the_archived_events": "fact",
+    "a_predicate_naming_not_archived_reads_only_the_live_events": "fact",
+    "archiving_a_stream_that_does_not_exist_is_not_an_error": "fact",
+    "an_archived_stream_can_still_be_aggregated_to_its_last_known_state": "fact",
+    "appending_to_an_archived_stream_is_rejected": "fact",
+    "capturing_an_archived_event_through_an_inline_snapshot_archives_the_stream": "fact",
+    "a_should_delete_event_followed_by_the_archived_marker_deletes_and_archives": "fact",
+    "creating_and_deleting_within_one_batch_stores_nothing": "fact",
+    "creating_and_deleting_within_one_batch_reports_no_deletion": "fact",
+    "creating_and_deleting_within_one_async_batch_hands_no_deletion_downstream": "fact",
+    "capturing_an_archived_event_through_an_async_snapshot_archives_the_stream": "fact",
+    "capturing_an_archived_event_archives_a_string_identified_stream": "fact",
+    "a_snapshotted_stream_without_an_archived_event_stays_live": "fact",
+    "unarchiving_clears_is_archived_on_the_stream_state": "fact",
+    "unarchiving_restores_the_events_to_an_ordinary_stream_read": "fact",
+    "unarchiving_makes_the_stream_appendable_again": "fact",
+    "unarchiving_a_stream_that_was_never_archived_is_not_an_error": "fact",
+    "unarchiving_one_stream_leaves_its_neighbours_archived": "fact",
+    "unarchiving_restores_the_events_to_a_raw_event_query": "fact",
+    "unarchiving_restores_live_aggregation": "fact",
+    "an_unarchived_stream_accepts_an_append_at_its_expected_version": "fact",
+    "an_unarchived_stream_can_be_fetched_for_writing_and_appended_to": "fact",
+    "unarchiving_a_stream_that_does_not_exist_is_not_an_error": "fact",
+    "an_unarchived_stream_can_be_archived_again": "fact",
+    "unarchiving_a_string_keyed_stream": "fact",
+    "unarchiving_under_conjoined_tenancy_reopens_only_the_sessions_tenant": "fact"
+   }
+  },
+  "StreamCompactingCompliance": {
+   "family": "events",
+   "tests": {
+    "compacting_at_the_latest_leaves_a_single_compacted_event": "fact",
+    "the_compacted_event_carries_the_folded_snapshot": "fact",
+    "compacting_preserves_the_stream_version": "fact",
+    "aggregating_a_compacted_stream_reproduces_the_pre_compaction_state": "fact",
+    "compacting_at_a_version_keeps_the_events_after_it": "fact",
+    "compacting_at_a_version_still_aggregates_to_the_whole_stream": "fact",
+    "appending_after_compacting_continues_the_stream": "fact",
+    "compacting_twice_is_idempotent": "fact",
+    "compacting_a_stream_that_does_not_exist_is_a_no_op": "fact",
+    "the_archiver_sees_the_events_that_are_about_to_be_replaced": "fact",
+    "a_string_identified_stream_compacts_the_same_way": "fact",
+    "an_async_shard_folds_a_compacted_stream_from_the_marker": "fact",
+    "compacting_infers_the_fold_for_an_unregistered_aggregate": "fact",
+    "a_stream_folding_to_nothing_keeps_every_event": "fact",
+    "a_cutoff_folding_to_nothing_keeps_the_stream_that_carried_on_past_it": "fact",
+    "the_archiver_is_not_told_about_a_compaction_that_will_not_happen": "fact",
+    "an_archiver_this_store_cannot_call_refuses_the_compaction": "fact",
+    "rebuilding_an_inline_snapshot_over_a_stream_that_ends_compacted_reproduces_it": "fact",
+    "an_async_snapshot_catches_up_and_rebuilds_over_a_stream_that_ends_compacted": "fact"
+   }
+  },
+  "StreamIdentityGuardCompliance": {
+   "family": "events",
+   "tests": {
+    "fetching_the_empty_guid_reads_nothing": "fact",
+    "aggregating_the_empty_guid_does_not_fold_the_whole_store": "fact",
+    "fetching_the_latest_of_the_empty_guid_does_not_fold_the_whole_store": "fact",
+    "compacting_the_empty_guid_is_refused": "fact",
+    "compacting_the_empty_guid_leaves_every_other_stream_alone": "fact",
+    "the_empty_guid_cannot_be_started_or_appended_to": "fact",
+    "fetching_an_empty_or_null_key_reads_nothing": "theory",
+    "aggregating_an_empty_or_null_key_does_not_fold_the_whole_store": "theory",
+    "fetching_the_latest_of_an_empty_or_null_key_does_not_fold_the_whole_store": "theory",
+    "fetching_an_empty_or_null_key_for_writing_is_refused": "theory",
+    "compacting_an_empty_or_null_key_is_refused_and_leaves_every_stream_alone": "theory",
+    "an_empty_or_null_key_cannot_be_started_or_appended_to": "theory"
+   }
+  },
+  "StreamQueryPlanCompliance": {
+   "family": "events",
+   "tests": {
+    "the_stream_state_plan_returns_the_stream_state": "theory",
+    "the_stream_state_plan_is_null_for_a_stream_that_does_not_exist": "theory",
+    "the_stream_plan_returns_the_events_in_version_order": "theory",
+    "the_stream_plan_honours_the_version_cap": "theory",
+    "the_stream_plan_is_empty_for_a_stream_that_does_not_exist": "theory",
+    "the_plans_work_against_string_stream_identity": "theory",
+    "running_a_plan_does_not_commit_pending_session_work": "fact"
+   }
+  },
+  "StreamReadCompliance": {
+   "family": "events",
+   "tests": {
+    "fetch_stream_returns_every_event_in_order": "fact",
+    "fetch_stream_bounded_by_version": "fact",
+    "fetch_stream_from_a_starting_version": "fact",
+    "fetch_stream_within_a_version_window": "fact",
+    "fetch_stream_as_of_a_timestamp": "fact",
+    "fetch_stream_for_an_unknown_stream_is_empty": "fact",
+    "fetch_stream_state_reports_version_and_timestamps": "fact",
+    "fetch_stream_state_for_an_unknown_stream_is_null": "fact",
+    "stream_state_carries_the_aggregate_type_when_the_stream_was_typed": "fact",
+    "load_a_single_event_typed_and_untyped": "fact",
+    "load_an_unknown_event_returns_null": "fact"
+   }
+  },
+  "StreamStateQueryCompliance": {
+   "family": "events",
+   "tests": {
+    "where_on_id": "fact",
+    "where_on_key_for_a_string_identified_store": "fact",
+    "where_on_version": "fact",
+    "where_on_aggregate_type_typeof_equality": "fact",
+    "where_on_created": "fact",
+    "where_on_last_timestamp": "fact",
+    "where_on_is_archived_in_both_directions": "fact",
+    "where_on_compacted_version": "fact",
+    "fetch_stream_state_carries_the_compaction_watermark": "fact",
+    "the_compaction_policy_shape": "fact",
+    "version_bound_combines_with_aggregate_type": "fact",
+    "paging_walks_the_stated_ordering": "fact",
+    "the_shared_terminators_dispatch_against_this_queryable": "fact",
+    "a_queryable_composes_across_statements": "fact",
+    "every_predicate_returns_an_empty_answer_when_nothing_matches": "fact"
+   }
+  },
+  "StreamTombstoningCompliance": {
+   "family": "events",
+   "tests": {
+    "tombstoning_deletes_the_stream_and_its_events": "fact",
+    "tombstoning_is_queued_until_save_changes": "fact",
+    "tombstoning_one_stream_leaves_its_neighbours_alone": "fact",
+    "tombstoning_a_stream_that_does_not_exist_is_not_an_error": "fact",
+    "tombstoning_a_tagged_stream_deletes_its_tags": "fact",
+    "a_tombstoned_stream_identity_can_start_a_new_stream": "fact",
+    "the_sequence_numbers_of_a_tombstoned_stream_are_not_reused": "fact",
+    "tombstoning_a_string_keyed_stream": "fact",
+    "tombstoning_under_conjoined_tenancy_deletes_only_the_sessions_tenant": "fact"
+   }
+  },
+  "StringIdentitySingleStreamCompliance": {
+   "family": "events",
+   "tests": {
+    "custom_projection_creates_aggregate_on_start_stream": "fact",
+    "custom_projection_applies_multiple_events": "fact",
+    "custom_projection_updates_on_append": "fact",
+    "custom_projection_should_delete_removes_aggregate": "fact",
+    "multiple_string_keyed_streams_projected_independently": "fact",
+    "self_aggregating_snapshot_with_string_identity": "fact"
+   }
+  },
+  "StringKeyedAsyncFetchForWritingCompliance": {
+   "family": "events",
+   "tests": {
+    "fetch_for_writing_a_stream_that_does_not_exist_yet": "theory",
+    "fetch_for_writing_an_existing_stream_returns_current_state_and_version": "theory",
+    "appending_to_the_handle_advances_current_version_but_not_starting_version": "theory",
+    "fetch_for_writing_with_a_matching_expected_version_commits": "theory",
+    "fetch_for_writing_with_a_stale_expected_version_fails": "theory",
+    "appending_with_a_stale_expected_version_fails": "fact",
+    "starting_a_stream_a_write_handle_already_created_collides": "theory",
+    "fetching_a_new_stream_for_writing_twice_in_one_session_writes_one_stream": "fact",
+    "fetch_many_for_writing_returns_one_handle_per_id_in_order": "fact",
+    "fetch_many_for_writing_commits_appends_to_every_handle": "fact",
+    "fetch_many_for_writing_guards_each_stream_on_its_own_version": "fact",
+    "fetch_many_for_writing_rejects_a_repeated_id": "fact",
+    "fetch_many_for_writing_with_no_ids_returns_no_handles": "fact",
+    "two_writers_racing_on_the_same_starting_version_lose_the_second_write": "theory",
+    "a_write_committed_behind_a_handle_fails_its_save": "theory",
+    "fetch_for_exclusive_writing_returns_the_same_state_and_commits": "theory",
+    "write_to_aggregate_with_the_action_overload": "fact",
+    "write_to_aggregate_with_the_async_overload": "fact",
+    "write_to_aggregate_with_a_stale_expected_version_fails": "fact",
+    "an_appends_expected_version_is_the_version_after_the_append": "fact",
+    "an_append_is_refused_when_the_stream_is_already_at_the_expected_version": "fact",
+    "an_append_refuses_an_expected_version_below_its_own_event_count": "fact",
+    "append_optimistic_against_an_existing_stream": "fact",
+    "append_exclusive_against_an_existing_stream": "fact",
+    "fetch_for_writing_an_async_aggregate_the_daemon_has_caught_up": "theory",
+    "fetch_for_writing_an_async_aggregate_the_daemon_has_not_caught_up": "theory",
+    "an_expected_version_on_an_async_aggregate_is_the_streams_not_the_snapshots": "theory",
+    "fetch_for_exclusive_writing_an_async_aggregate_the_daemon_has_not_caught_up": "theory"
+   }
+  },
+  "StringKeyedAsyncFetchLatestCompliance": {
+   "family": "events",
+   "tests": {
+    "fetch_latest_returns_the_current_aggregate": "theory",
+    "fetch_latest_for_an_unknown_stream_is_null": "theory",
+    "fetch_latest_after_fetch_for_writing_and_save_is_not_stale": "theory",
+    "fetch_latest_after_fetch_for_writing_a_new_stream_and_save_is_not_stale": "theory",
+    "fetch_latest_agrees_with_a_live_fold_of_the_same_stream": "fact",
+    "fetch_latest_reflects_a_later_append": "theory",
+    "one_batch_answers_fetch_latest_for_several_streams": "fact",
+    "project_latest_agrees_with_fetch_latest": "fact",
+    "project_latest_includes_events_pending_in_the_session": "fact",
+    "project_latest_merges_committed_and_pending_events": "fact",
+    "project_latest_with_no_pending_events_behaves_like_fetch_latest": "fact",
+    "project_latest_for_an_unknown_stream_with_nothing_pending_is_null": "fact",
+    "fetch_latest_an_async_aggregate_the_daemon_has_caught_up": "theory",
+    "fetch_latest_an_async_aggregate_the_daemon_has_not_caught_up": "theory",
+    "a_batched_fetch_latest_on_an_async_aggregate_first_in_its_batch": "fact",
+    "a_batched_fetch_latest_on_an_async_aggregate_after_other_items_in_its_batch": "fact",
+    "project_latest_on_an_async_aggregate_the_daemon_has_not_caught_up": "fact"
+   }
+  },
+  "StringKeyedFetchForWritingCompliance": {
+   "family": "events",
+   "tests": {
+    "fetch_for_writing_a_stream_that_does_not_exist_yet": "theory",
+    "fetch_for_writing_an_existing_stream_returns_current_state_and_version": "theory",
+    "appending_to_the_handle_advances_current_version_but_not_starting_version": "theory",
+    "fetch_for_writing_with_a_matching_expected_version_commits": "theory",
+    "fetch_for_writing_with_a_stale_expected_version_fails": "theory",
+    "appending_with_a_stale_expected_version_fails": "fact",
+    "starting_a_stream_a_write_handle_already_created_collides": "theory",
+    "fetching_a_new_stream_for_writing_twice_in_one_session_writes_one_stream": "fact",
+    "fetch_many_for_writing_returns_one_handle_per_id_in_order": "fact",
+    "fetch_many_for_writing_commits_appends_to_every_handle": "fact",
+    "fetch_many_for_writing_guards_each_stream_on_its_own_version": "fact",
+    "fetch_many_for_writing_rejects_a_repeated_id": "fact",
+    "fetch_many_for_writing_with_no_ids_returns_no_handles": "fact",
+    "two_writers_racing_on_the_same_starting_version_lose_the_second_write": "theory",
+    "a_write_committed_behind_a_handle_fails_its_save": "theory",
+    "fetch_for_exclusive_writing_returns_the_same_state_and_commits": "theory",
+    "write_to_aggregate_with_the_action_overload": "fact",
+    "write_to_aggregate_with_the_async_overload": "fact",
+    "write_to_aggregate_with_a_stale_expected_version_fails": "fact",
+    "an_appends_expected_version_is_the_version_after_the_append": "fact",
+    "an_append_is_refused_when_the_stream_is_already_at_the_expected_version": "fact",
+    "an_append_refuses_an_expected_version_below_its_own_event_count": "fact",
+    "append_optimistic_against_an_existing_stream": "fact",
+    "append_exclusive_against_an_existing_stream": "fact"
+   }
+  },
+  "StringKeyedFetchLatestCompliance": {
+   "family": "events",
+   "tests": {
+    "fetch_latest_returns_the_current_aggregate": "theory",
+    "fetch_latest_for_an_unknown_stream_is_null": "theory",
+    "fetch_latest_after_fetch_for_writing_and_save_is_not_stale": "theory",
+    "fetch_latest_after_fetch_for_writing_a_new_stream_and_save_is_not_stale": "theory",
+    "fetch_latest_agrees_with_a_live_fold_of_the_same_stream": "fact",
+    "fetch_latest_reflects_a_later_append": "theory",
+    "one_batch_answers_fetch_latest_for_several_streams": "fact",
+    "project_latest_agrees_with_fetch_latest": "fact",
+    "project_latest_includes_events_pending_in_the_session": "fact",
+    "project_latest_merges_committed_and_pending_events": "fact",
+    "project_latest_with_no_pending_events_behaves_like_fetch_latest": "fact",
+    "project_latest_for_an_unknown_stream_with_nothing_pending_is_null": "fact"
+   }
+  },
+  "StringKeyedLiveFetchForWritingCompliance": {
+   "family": "events",
+   "tests": {
+    "fetch_for_writing_a_stream_that_does_not_exist_yet": "theory",
+    "fetch_for_writing_an_existing_stream_returns_current_state_and_version": "theory",
+    "appending_to_the_handle_advances_current_version_but_not_starting_version": "theory",
+    "fetch_for_writing_with_a_matching_expected_version_commits": "theory",
+    "fetch_for_writing_with_a_stale_expected_version_fails": "theory",
+    "appending_with_a_stale_expected_version_fails": "fact",
+    "starting_a_stream_a_write_handle_already_created_collides": "theory",
+    "fetching_a_new_stream_for_writing_twice_in_one_session_writes_one_stream": "fact",
+    "fetch_many_for_writing_returns_one_handle_per_id_in_order": "fact",
+    "fetch_many_for_writing_commits_appends_to_every_handle": "fact",
+    "fetch_many_for_writing_guards_each_stream_on_its_own_version": "fact",
+    "fetch_many_for_writing_rejects_a_repeated_id": "fact",
+    "fetch_many_for_writing_with_no_ids_returns_no_handles": "fact",
+    "two_writers_racing_on_the_same_starting_version_lose_the_second_write": "theory",
+    "a_write_committed_behind_a_handle_fails_its_save": "theory",
+    "fetch_for_exclusive_writing_returns_the_same_state_and_commits": "theory",
+    "write_to_aggregate_with_the_action_overload": "fact",
+    "write_to_aggregate_with_the_async_overload": "fact",
+    "write_to_aggregate_with_a_stale_expected_version_fails": "fact",
+    "an_appends_expected_version_is_the_version_after_the_append": "fact",
+    "an_append_is_refused_when_the_stream_is_already_at_the_expected_version": "fact",
+    "an_append_refuses_an_expected_version_below_its_own_event_count": "fact",
+    "append_optimistic_against_an_existing_stream": "fact",
+    "append_exclusive_against_an_existing_stream": "fact"
+   }
+  },
+  "StringKeyedLiveFetchLatestCompliance": {
+   "family": "events",
+   "tests": {
+    "fetch_latest_returns_the_current_aggregate": "theory",
+    "fetch_latest_for_an_unknown_stream_is_null": "theory",
+    "fetch_latest_after_fetch_for_writing_and_save_is_not_stale": "theory",
+    "fetch_latest_after_fetch_for_writing_a_new_stream_and_save_is_not_stale": "theory",
+    "fetch_latest_agrees_with_a_live_fold_of_the_same_stream": "fact",
+    "fetch_latest_reflects_a_later_append": "theory",
+    "one_batch_answers_fetch_latest_for_several_streams": "fact",
+    "project_latest_agrees_with_fetch_latest": "fact",
+    "project_latest_includes_events_pending_in_the_session": "fact",
+    "project_latest_merges_committed_and_pending_events": "fact",
+    "project_latest_with_no_pending_events_behaves_like_fetch_latest": "fact",
+    "project_latest_for_an_unknown_stream_with_nothing_pending_is_null": "fact"
+   }
+  },
+  "StringStreamIdentityCompliance": {
+   "family": "events",
+   "tests": {
+    "start_stream_and_read_it_back_by_key": "fact",
+    "appending_to_an_existing_string_keyed_stream_continues_its_versions": "fact",
+    "events_on_a_string_keyed_stream_carry_the_key": "fact",
+    "stream_state_reports_the_key_and_version": "fact",
+    "stream_state_for_an_unknown_key_is_null": "fact",
+    "fetch_stream_bounded_by_version_on_a_string_key": "fact",
+    "fetch_stream_from_a_starting_version_on_a_string_key": "fact",
+    "aggregate_a_string_keyed_stream_live": "fact",
+    "aggregate_a_string_keyed_stream_at_an_earlier_version": "fact",
+    "aggregate_an_unknown_string_key_is_null": "fact",
+    "fetch_for_writing_a_string_keyed_stream_that_does_not_exist_yet": "fact",
+    "fetch_for_writing_an_existing_string_keyed_stream": "fact",
+    "fetch_for_writing_a_string_key_with_a_stale_expected_version_fails": "fact",
+    "fetch_for_exclusive_writing_a_string_keyed_stream": "fact",
+    "write_to_aggregate_by_string_key": "fact",
+    "append_optimistic_against_an_existing_string_keyed_stream": "fact",
+    "append_exclusive_against_an_existing_string_keyed_stream": "fact",
+    "fetch_latest_by_string_key": "fact",
+    "archive_a_string_keyed_stream": "fact",
+    "fetch_many_for_writing_by_key_returns_one_handle_per_key_in_order": "fact",
+    "fetch_many_for_writing_by_key_rejects_a_repeated_key": "fact"
+   }
+  },
+  "StrongTypedDocumentIdCompliance": {
+   "family": "documents",
+   "tests": {
+    "an_int_backed_identity_left_at_default_is_assigned": "fact",
+    "a_long_backed_identity_left_at_default_is_assigned": "fact",
+    "an_assigned_numeric_identity_is_kept": "fact",
+    "load_by_each_backing": "fact",
+    "load_of_a_missing_identity_returns_null": "fact",
+    "insert_with_each_backing": "fact",
+    "update_with_each_backing": "fact",
+    "delete_by_document_with_each_backing": "fact",
+    "check_exists_with_each_backing": "fact",
+    "the_identity_in_a_where_clause": "fact",
+    "an_int_backed_identity_in_a_captured_collection": "fact",
+    "a_string_backed_identity_in_a_captured_collection": "fact",
+    "the_identity_in_an_order_by": "fact",
+    "the_identity_in_a_select": "fact",
+    "loading_an_int_backed_document_by_the_wrong_type_is_refused": "theory",
+    "loading_by_a_guid_or_another_wrapper_is_refused": "fact"
+   }
+  },
+  "StrongTypedIdentityCompliance": {
+   "family": "events",
+   "tests": {
+    "live_aggregation_hydrates_the_strong_typed_id": "fact",
+    "an_inline_snapshot_persists_and_reads_back_by_the_strong_typed_id": "fact",
+    "fetch_for_writing_by_the_strong_typed_id": "fact",
+    "appending_through_a_strong_typed_write_handle_advances_the_aggregate": "fact",
+    "fetch_for_exclusive_writing_by_the_strong_typed_id": "fact",
+    "fetch_for_writing_an_unknown_strong_typed_id_yields_an_empty_handle": "fact",
+    "an_async_snapshot_persists_with_the_strong_typed_id": "fact",
+    "fetch_for_writing_by_strong_typed_id_under_every_lifecycle": "theory",
+    "a_string_backed_strong_typed_id_hydrates_from_a_live_fold": "fact",
+    "a_string_backed_inline_snapshot_reads_back_by_the_strong_typed_id": "fact",
+    "fetch_for_writing_by_a_string_backed_strong_typed_id": "fact",
+    "the_two_backings_do_not_collide_on_identity": "fact"
+   }
+  },
+  "SubscriptionCompliance": {
+   "family": "events",
+   "tests": {
+    "a_subscription_receives_the_events_that_were_appended": "fact",
+    "the_events_arrive_with_their_data_intact": "fact",
+    "the_events_arrive_in_sequence_order": "fact",
+    "a_subscription_sees_events_from_every_stream": "fact",
+    "events_appended_after_the_daemon_started_still_arrive": "fact",
+    "each_event_is_delivered_once": "fact",
+    "a_rewound_subscription_replays_from_scratch": "fact",
+    "a_rewind_to_a_sequence_floor_replays_only_past_it": "fact",
+    "writes_through_the_supplied_session_are_committed_with_the_batch": "fact",
+    "the_listener_returned_by_the_subscription_runs_after_the_commit": "fact",
+    "event_type_filters_restrict_what_the_subscription_is_handed": "fact"
+   }
+  },
+  "TagValueListingCompliance": {
+   "family": "events",
+   "tests": {
+    "a_tag_no_event_carries_lists_no_values": "fact",
+    "each_value_is_listed_once_with_its_event_count_and_sequence_span": "fact",
+    "values_are_listed_in_order_whatever_order_they_were_appended_in": "fact",
+    "the_tag_is_named_by_its_clr_name_or_its_suffix_in_any_case": "theory",
+    "an_unknown_tag_name_is_refused_not_answered_empty": "fact",
+    "a_page_size_below_one_is_refused": "theory",
+    "only_the_named_tag_types_values_are_listed": "fact",
+    "an_event_carrying_two_tag_types_counts_for_each": "fact",
+    "a_guid_value_is_listed_in_its_canonical_form": "fact",
+    "paging_walks_every_value_once_and_ends_on_the_last_page": "fact",
+    "a_full_last_page_is_not_followed_by_an_empty_one": "fact",
+    "after_is_exclusive_and_need_not_be_a_listed_value": "fact",
+    "a_prefix_narrows_the_values_and_pages_with_after": "fact",
+    "a_prefix_is_matched_case_insensitively": "fact",
+    "archived_events_do_not_count": "fact",
+    "a_tenant_lists_only_its_own_values_and_counts": "fact"
+   }
+  },
+  "TenantPartitionedEventsCompliance": {
+   "family": "events",
+   "tests": {
+    "a_partitioned_store_distributes_its_agents_per_tenant": "fact",
+    "conjoined_tenancy_alone_does_not_distribute_agents_per_tenant": "fact",
+    "each_tenant_draws_its_own_sequence": "fact",
+    "a_tenants_sequence_continues_across_saves_and_streams": "fact",
+    "an_append_for_an_unregistered_tenant_is_refused": "fact",
+    "the_head_sequence_is_read_per_tenant": "fact",
+    "rebuilding_a_projection_for_one_tenant_projects_only_that_tenant": "fact",
+    "rebuilding_for_a_tenant_with_no_events_does_nothing": "fact",
+    "a_tenant_rebuild_records_that_tenants_own_progress": "fact",
+    "deleting_one_tenants_projection_progress_leaves_the_other_tenant_alone": "fact",
+    "the_running_daemon_catches_every_tenant_up_on_its_own_progress": "fact"
+   }
+  },
+  "TransientBatchBuildCompliance": {
+   "family": "events",
+   "tests": {
+    "a_transient_failure_while_building_a_batch_is_built_again": "theory",
+    "a_transient_failure_that_outlasts_the_pipeline_pauses_the_shard_as_transient": "theory",
+    "a_failure_that_is_not_transient_is_not_built_again": "fact",
+    "a_permanent_database_error_from_projection_code_pauses_the_shard_naming_the_event": "theory"
+   }
+  },
+  "UpcastingCompliance": {
+   "family": "events",
+   "tests": {
+    "an_event_stored_under_the_old_name_deserializes_as_the_new_type": "fact",
+    "a_raw_json_transformation_upcasts_without_the_old_clr_type": "fact",
+    "an_async_only_upcast_applies_on_the_async_read_path": "fact",
+    "upcasting_applies_in_live_aggregation": "fact",
+    "upcasting_applies_in_fetch_for_writing": "fact",
+    "upcasting_applies_in_async_daemon_projections": "fact",
+    "a_typed_append_of_the_old_event_type_does_not_shadow_the_upcaster": "fact"
+   }
+  }
+ }
+}

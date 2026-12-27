@@ -1,0 +1,12 @@
+__pycache__/
+*.py[cod]
+.venv/
+.mypy_cache/
+.pytest_cache/
+.ruff_cache/
+dist/
+node_modules/
+.claude/settings.local.json
+# .NET test bridge
+bin/
+obj/

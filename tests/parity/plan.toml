@@ -1,0 +1,202 @@
+# How PyMarten reaches parity with Marten's tests. Edited by hand; checked by `test_plan.py`.
+#
+# Every compliance suite must appear exactly once: in a phase, or in [excluded] with a reason.
+# A suite's phase is the one by which ALL of its tests must pass. Phases are described in docs/design.md.
+#
+# Move a suite's name to `ported` once every test in it has a Python counterpart. From then on, the test run
+# fails if any of those counterparts goes missing.
+ported = ["EventAppendCompliance"]
+
+[phases]
+2 = [ # Event store
+    "AggregationConventionCompliance",
+    "AlwaysEnforceConsistencyCompliance",
+    "AutoDiscoveredAggregateCompliance",
+    "ConjoinedEventTenancyCompliance",
+    "EventAppendCompliance",
+    "EventFailureCategoryCompliance",
+    "EventMetadataCompliance",
+    "EventTypeMappingCompliance",
+    "LiveAggregationCompliance",
+    "LiveFetchForWritingCompliance",
+    "LiveFetchLatestCompliance",
+    "SelfAggregatingEvolveCompliance",
+    "StreamIdentityGuardCompliance",
+    "StreamReadCompliance",
+    "StringKeyedLiveFetchForWritingCompliance",
+    "StringKeyedLiveFetchLatestCompliance",
+    "StringStreamIdentityCompliance",
+]
+3 = [ # Documents and querying
+    "AggregateToLinqOperatorCompliance",
+    "BinaryDocumentCompliance",
+    "DateOnlyIdDocumentCompliance",
+    "DocumentCommitListenerCompliance",
+    "DocumentConjoinedTenancyCompliance",
+    "DocumentDeleteCompliance",
+    "DocumentHierarchyCompliance",
+    "DocumentIdentityAssignmentCompliance",
+    "DocumentLoadAndStoreCompliance",
+    "DocumentMetadataCompliance",
+    "DocumentQueryCompliance",
+    "DocumentSessionCompliance",
+    "DocumentSessionEventsCompliance",
+    "DocumentWriteContractCompliance",
+    "EventDataQueryCompliance",
+    "EventQueryCompliance",
+    "GuidOptimisticConcurrencyCompliance",
+    "LinqAggregateCompliance",
+    "LinqChildCollectionCompliance",
+    "LinqDateCompliance",
+    "LinqGroupByCompliance",
+    "LinqJoinCompliance",
+    "LinqOrderingAndPagingCompliance",
+    "LinqSelectCompliance",
+    "LinqStringCompliance",
+    "LinqWhereCompliance",
+    "NumericRevisionCompliance",
+    "PatchingCompliance",
+    "PendingStreamActionsCompliance",
+    "SoftDeleteCompliance",
+    "StreamQueryPlanCompliance",
+    "StreamStateQueryCompliance",
+    "StrongTypedDocumentIdCompliance",
+]
+4 = [ # Schema management
+    "DocumentForeignKeyCompliance",
+    "DocumentIndexUsageCompliance",
+]
+5 = [ # Projections
+    "AggregateToManyCompliance",
+    "AggregateWriteCacheCompliance",
+    "EventProjectionEnrichmentCompliance",
+    "EventProjectionRegistrationCompliance",
+    "FetchForWritingCompliance",
+    "FetchLatestCompliance",
+    "FlatTableProjectionCompliance",
+    "MultiStreamProjectionCompliance",
+    "ProjectionStepThroughCompliance",
+    "ProjectionValidationCompliance",
+    "SnapshotLifecycleCompliance",
+    "StringIdentitySingleStreamCompliance",
+    "StringKeyedFetchForWritingCompliance",
+    "StringKeyedFetchLatestCompliance",
+    "StrongTypedIdentityCompliance",
+]
+6 = [ # Async daemon and subscriptions
+    "AsyncDaemonCompliance",
+    "AsyncFetchForWritingCompliance",
+    "AsyncFetchLatestCompliance",
+    "CompositeProjectionCompliance",
+    "DaemonErrorHandlingCompliance",
+    "DeadLetterCompliance",
+    "ExtendedProgressionCompliance",
+    "HighWaterAdvanceCompliance",
+    "IdentityRebuildCompliance",
+    "MultiDatabaseDaemonCompliance",
+    "MultiDatabaseTenancyCompliance",
+    "MultiStreamParkedIdentityCompliance",
+    "ParkedIdentityCompliance",
+    "PendingEventAgeCompliance",
+    "ProjectionCoordinatorCompliance",
+    "ProjectionFloorCompliance",
+    "ProjectionScenarioCompliance",
+    "ProjectionSideEffectCompliance",
+    "ProjectionStatusCompliance",
+    "ReadYourWritesCompliance",
+    "RebuildAndCatchUpCompliance",
+    "RebuildConcurrencyCapCompliance",
+    "SingleStreamRebuildCompliance",
+    "StringKeyedAsyncFetchForWritingCompliance",
+    "StringKeyedAsyncFetchLatestCompliance",
+    "SubscriptionCompliance",
+    "TransientBatchBuildCompliance",
+]
+7 = [ # Advanced features
+    "ActivityCorrelationCompliance",
+    "AggregateStreamStatsCompliance",
+    "AssignTagWhereCompliance",
+    "BinaryEventSerializationCompliance",
+    "DatabasePerTenantExplorerCompliance",
+    "DcbAppendConditionCompliance",
+    "DcbConjoinedTenancyCompliance",
+    "DcbDateOnlyTagCompliance",
+    "DcbHasTagLinqCompliance",
+    "DcbIdentityFromTagCompliance",
+    "DcbStreamIdentityTagCompliance",
+    "DcbTagAttributeCompliance",
+    "DcbTagLifecycleCompliance",
+    "DcbTagQueryAndConsistencyCompliance",
+    "DcbTagRuleCompliance",
+    "DocumentSearchCompliance",
+    "DocumentStoreDiagnosticsCompliance",
+    "EventDataMaskingCompliance",
+    "EventRangeCountCompliance",
+    "EventRangeMarkCompliance",
+    "EventRewriteCompliance",
+    "EventSkippingCompliance",
+    "EventStoreExplorerCompliance",
+    "EventTagReadCompliance",
+    "MappedNaturalKeyCompliance",
+    "NaturalKeyCompliance",
+    "NaturalKeyRegistrationCompliance",
+    "ProjectionLagHealthCheckCompliance",
+    "ShardedTenancyExplorerCompliance",
+    "SingleTagProjectionCompliance",
+    "StreamArchivingCompliance",
+    "StreamCompactingCompliance",
+    "StreamTombstoningCompliance",
+    "TagValueListingCompliance",
+    "TenantPartitionedEventsCompliance",
+    "UpcastingCompliance",
+]
+
+[excluded]
+BackfillCompliance = "Marten 10.7 excuses this suite too: it does not run projection backfills yet (marten#5632)"
+CompositeKeepUnchangedMembersCompliance = "Marten 10.7 excuses this suite too (marten#5247)"
+
+# Single tests of features PyMarten leaves out (docs/design.md, section 2.3). Applies to every suite with that test.
+[excluded_tests]
+appending_optimistically_to_a_string_key_that_does_not_exist_is_refused = "AppendOptimistic is left out; fetch_for_writing is recommended"
+an_optimistic_append_fails_when_another_write_commits_first = "AppendOptimistic is left out; fetch_for_writing is recommended"
+an_optimistic_append_to_a_string_key_fails_when_another_write_commits_first = "AppendOptimistic is left out; fetch_for_writing is recommended"
+append_optimistic_to_a_stream_that_does_not_exist_fails_as_a_non_existent_stream = "AppendOptimistic is left out; fetch_for_writing is recommended"
+append_optimistic_against_an_existing_stream = "AppendOptimistic is left out; fetch_for_writing is recommended"
+append_optimistic_against_an_existing_string_keyed_stream = "AppendOptimistic is left out; fetch_for_writing is recommended"
+appending_exclusively_to_a_string_key_that_does_not_exist_is_refused = "AppendExclusive is left out; fetch_for_exclusive_writing replaces it"
+append_exclusive_to_a_stream_that_does_not_exist_fails_as_a_non_existent_stream = "AppendExclusive is left out; fetch_for_exclusive_writing replaces it"
+append_exclusive_to_a_stream_another_session_holds_fails_as_stream_locked = "AppendExclusive is left out; fetch_for_exclusive_writing replaces it"
+append_exclusive_against_an_existing_stream = "AppendExclusive is left out; fetch_for_exclusive_writing replaces it"
+append_exclusive_against_an_existing_string_keyed_stream = "AppendExclusive is left out; fetch_for_exclusive_writing replaces it"
+
+# Marten's own test projects. Port what the compliance suites do not already cover, feature by feature.
+[baseline.ported_by_feature]
+projects = [
+    "CompiledQueryTests",
+    "CoreTests",
+    "DaemonTests",
+    "DaemonTests.ManualOnly",
+    "DocumentDbTests",
+    "EventSourcingTests",
+    "LinqTests",
+    "Marten.PgVector.Tests",
+    "Marten.PostGIS.Tests",
+    "Marten.TimescaleDB.Tests",
+    "MultiHostTests",
+    "MultiTenancyTests",
+    "PatchingTests",
+    "StressTests",
+    "TenantPartitionedEventsTests",
+    "ValueTypeTests",
+]
+
+[baseline.excluded]
+ContainerScopedProjectionTests = ".NET dependency injection"
+"Marten.AspNetCore.Testing" = "ASP.NET Core; revisit with an optional Python web integration"
+"Marten.EntityFrameworkCore.Tests" = "Entity Framework Core"
+"Marten.MemoryPack.Tests" = "MemoryPack is a .NET format; binary payloads are covered by the compliance suites"
+"Marten.NodaTime.Testing" = "NodaTime is a .NET library"
+"Marten.SourceGenerator.Tests" = "C# source generators"
+"Marten.Testing" = "Tests of Marten's own test helpers"
+ModularConfigTests = ".NET host configuration"
+samples = "Documentation samples"

@@ -1,0 +1,58 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "pymarten"
+version = "0.0.0"
+description = "Marten for Python: a document database and event store on PostgreSQL"
+requires-python = ">=3.14"
+dependencies = [
+    "psycopg[pool]>=3.3",
+    "pydantic>=2.12",
+]
+classifiers = [
+    "Development Status :: 1 - Planning",
+    "Framework :: AsyncIO",
+    "Programming Language :: Python :: 3.14",
+    "Programming Language :: Python :: 3.15",
+    "Typing :: Typed",
+]
+
+[dependency-groups]
+dev = [
+    "mypy",
+    "psycopg[binary]>=3.3.11",
+    "pytest",
+    "pytest-asyncio",
+    "ruff",
+    "testcontainers>=4.16.0",
+]
+
+[tool.pytest.ini_options]
+addopts = ["--strict-config", "--strict-markers", "--import-mode=importlib"]
+asyncio_default_fixture_loop_scope = "function"
+asyncio_mode = "auto"
+filterwarnings = ["error"]
+pythonpath = ["."]
+testpaths = ["tests"]
+xfail_strict = true
+
+[tool.mypy]
+strict = true
+files = ["src", "tests", "tools"]
+
+[tool.ruff]
+line-length = 120
+src = ["src", "."]
+
+[tool.ruff.lint]
+select = [
+    "A", "ANN", "ARG", "ASYNC", "B", "C4", "DTZ", "E", "F", "I", "N", "PERF", "PIE", "PT", "PTH", "RET", "RUF",
+    "S", "SIM", "TRY", "UP", "W",
+]
+ignore = ["TRY003"]  # messages belong next to the error they describe
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101"]  # pytest uses assert
+"src/pymarten/serialization.py" = ["ANN401"]  # JSON values and type annotations have no narrower type

@@ -1,0 +1,40 @@
+"""Checks the parity markers on every test run.
+
+Mark a test with the Marten test it ports::
+
+    @pytest.mark.compliance("EventAppendCompliance.starting_a_stream_that_already_exists_is_refused")
+    @pytest.mark.baseline("EventSourcingTests.archiving_events.some_test")
+"""
+
+from collections.abc import Iterator
+
+import pytest
+
+from tests.database import marten_databases as marten_databases
+from tests.parity.catalog import Catalog, Plan, marker_problems, missing_ports
+
+
+def pytest_configure(config: pytest.Config) -> None:
+    config.addinivalue_line("markers", "compliance(name): ports a JasperFx compliance test, as Suite.test")
+    config.addinivalue_line("markers", "baseline(name): ports one of Marten's own tests, as Project.class.test")
+
+
+def _marked(items: list[pytest.Item], marker: str) -> Iterator[str]:
+    for item in items:
+        for mark in item.iter_markers(marker):
+            yield from mark.args
+
+
+# First, so that it sees every collected test before -k or -m removes any.
+@pytest.hookimpl(tryfirst=True)
+def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
+    catalog = Catalog.load()
+    compliance = set(_marked(items, "compliance"))
+    problems = marker_problems(catalog, compliance=compliance, baseline=_marked(items, "baseline"))
+
+    # Completeness can only be judged when the whole suite was collected, not a single file.
+    if config.args == config.getini("testpaths"):
+        problems += [f"no port of {name}" for name in missing_ports(catalog, Plan.load(), compliance)]
+
+    if problems:
+        raise pytest.UsageError("parity problems:\n  " + "\n  ".join(problems))

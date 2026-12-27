@@ -1,0 +1,102 @@
+{
+  "OrderShipped": {
+    "event": "order_shipped",
+    "aggregate": "order_shipped"
+  },
+  "Order": {
+    "event": "order",
+    "aggregate": "order"
+  },
+  "HTTPRequestSent": {
+    "event": "http_request_sent",
+    "aggregate": "http_request_sent"
+  },
+  "ParsedXML": {
+    "event": "parsed_xml",
+    "aggregate": "parsed_xml"
+  },
+  "Order2Placed": {
+    "event": "order_2_placed",
+    "aggregate": "order_2_placed"
+  },
+  "OrderPlacedV2": {
+    "event": "order_placed_v2",
+    "aggregate": "order_placed_v2"
+  },
+  "V1": {
+    "event": "v1",
+    "aggregate": "v1"
+  },
+  "A": {
+    "event": "a",
+    "aggregate": "a"
+  },
+  "ABTest": {
+    "event": "ab_test",
+    "aggregate": "ab_test"
+  },
+  "Order_Cancelled": {
+    "event": "order___cancelled",
+    "aggregate": "order___cancelled"
+  },
+  "lowercase": {
+    "event": "lowercase",
+    "aggregate": "lowercase"
+  },
+  "ItemABAdded": {
+    "event": "item_ab_added",
+    "aggregate": "item_ab_added"
+  },
+  "Sha256Computed": {
+    "event": "sha_256_computed",
+    "aggregate": "sha_256_computed"
+  },
+  "OrderV2Placed": {
+    "event": "order_v2_placed",
+    "aggregate": "order_v2_placed"
+  },
+  "HTTP2Request": {
+    "event": "http2_request",
+    "aggregate": "http2_request"
+  },
+  "S3Upload": {
+    "event": "s3_upload",
+    "aggregate": "s3_upload"
+  },
+  "User1": {
+    "event": "user_1",
+    "aggregate": "user_1"
+  },
+  "iPhoneSold": {
+    "event": "i_phone_sold",
+    "aggregate": "i_phone_sold"
+  },
+  "Level3Reached": {
+    "event": "level_3_reached",
+    "aggregate": "level_3_reached"
+  },
+  "A1B2": {
+    "event": "a1b2",
+    "aggregate": "a1b2"
+  },
+  "AB12Cd": {
+    "event": "ab12_cd",
+    "aggregate": "ab12_cd"
+  },
+  "Order2": {
+    "event": "order_2",
+    "aggregate": "order_2"
+  },
+  "X2Y": {
+    "event": "x2y",
+    "aggregate": "x2y"
+  },
+  "Abc1def": {
+    "event": "abc_1def",
+    "aggregate": "abc_1def"
+  },
+  "ÉtéStarted": {
+    "event": "été_started",
+    "aggregate": "été_started"
+  }
+}

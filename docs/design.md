@@ -1,0 +1,504 @@
+# PyMarten design
+
+**Status:** in development. Starting streams, appending and reading events work on single and multi-tenant stores with
+Guid or string ids, and `EventAppendCompliance` is ported. Not written yet: tombstones after a failed save, event
+metadata (headers, correlation), append notifications, partitioned tables, and an automated .NET exchange test.
+**Reference:** Marten 10.7.0, commit `f066b68f7`, in `../marten`. File paths below are relative to that repo.
+
+PyMarten is Marten for Python: the same features, API concepts and storage as the latest .NET Marten, written in
+modern, idiomatic Python.
+
+- **Parity** in features, API, stored data and behaviour, measured against Marten 10.7.
+- **Python style** in names, typing, async code and configuration. It is not a line-by-line port of the C# code.
+- **The recommended way only.** Where Marten 10.7 offers several ways to do something, PyMarten has the one Marten's
+  documentation recommends. Nothing exists to support older versions or older approaches.
+
+"PyMarten" is a working name (`pip install pymarten`, `import pymarten`).
+
+## 1. Decisions
+
+| Topic | Decision | State |
+|---|---|---|
+| Models | Pydantic v2, behind a swappable serializer | Agreed |
+| Query API | SQLAlchemy-style: `where`, `order_by`, `in_()` | Agreed |
+| SQL generation for queries | SQLAlchemy Core, never its ORM | Pending a prototype (section 8) |
+| JSON format | Settings that mirror the .NET store | Agreed |
+| End goal | Feature, API and storage parity with .NET Marten | Agreed |
+| Marten version | 10.7 only, and only what it recommends | Agreed |
+| Python | 3.14 or later, tested on 3.14 and 3.15 | Agreed |
+| Main use | Python services sharing a live database with .NET Marten | Agreed |
+| Inline projections | Target stores use them on streams Python writes to; move them to async (section 3.2) | Need agreed, **fix proposed** |
+| Multi-tenancy | In the first release | Agreed; style to be confirmed (section 3.5) |
+| Schema owner | .NET when shared; PyMarten when standalone, producing the same schema (section 3.4) | **Proposed** |
+| Database access | Async-first, psycopg 3 | **Proposed** |
+
+Python 3.14 is chosen for three features PyMarten will use: template strings for safe raw SQL, deferred annotations
+for models that refer to each other, and `uuid7()` in the standard library. How `uuid7()` values sort next to the ids
+Marten 10 generates still has to be checked.
+
+## 2. Scope
+
+Full parity is reached in stages. A feature counts as done only when the same scenario gives the same stored data and
+results in .NET and Python.
+
+### 2.1 Parity roadmap
+
+Phases are described in section 9.
+
+| Area | Features | Phase |
+|---|---|---|
+| Event store | Start, append, fetch, stream state, metadata | 2 |
+| | Live aggregation; `fetch_for_writing`, `fetch_for_exclusive_writing` and `fetch_latest` for live aggregates | 2 |
+| | Conjoined and database-per-tenant tenancy | 2 |
+| Documents | Load, store, insert, update, delete, soft delete | 3 |
+| | Lightweight, identity-map and dirty-tracked sessions | 3 |
+| | Optimistic versions and numeric revisions, document metadata | 3 |
+| | Id strategies, including HiLo; strongly typed ids; hierarchies | 3 |
+| Querying | Filtering, ordering, paging, projections, child collections, includes, joins, grouping | 3 |
+| | Raw SQL, batched queries, query plans, JSON streaming, full-text search | 3 |
+| | Patching and bulk insert | 3 |
+| Schema | Create, compare, migrate and export; every index type; foreign keys; partitioning | 4 |
+| Projections | Single-stream, multi-stream, event, flat-table, composite, custom | 5 |
+| | Inline, live and async lifecycles; enrichment; side effects | 5 |
+| Async daemon | Progress, high-water mark, leader election, rebuilds, parking, dead letters | 6 |
+| | Subscriptions, waiting for non-stale data | 6 |
+| Advanced events | DCB, natural keys, archiving, compacting, skipping | 7 |
+| | Upcasting, rewriting, data masking, binary payloads, bulk append | 7 |
+| Advanced tenancy | Per-tenant partitions, sharded databases, tenant administration | 7 |
+| Extensions | PgVector, PostGIS, TimescaleDB | 7 |
+| Operations | Command line, OpenTelemetry, health checks, projection testing | 7 |
+
+### 2.2 Same result, different form
+
+| .NET | Python |
+|---|---|
+| LINQ | SQLAlchemy-style queries (section 8) |
+| Compiled queries | Reusable query objects; a separate feature only if measurements justify it |
+| `AddMarten()` and dependency injection | A plain `DocumentStore` that any framework can use |
+| ASP.NET Core helpers | An optional web integration, later |
+
+### 2.3 Left out
+
+- **.NET-only parts:** EF Core projections, source generators, AOT, F# and NodaTime support
+- **Compatibility switches:** `RestoreV8Defaults()`, `RestoreV9Defaults()` and similar
+- **Older storage:** `mt_upsert_*` document functions, 32-bit event numbers, upgrades from Marten 9 or earlier
+- **`Rich` append mode:** PyMarten appends with `QuickWithServerTimestamps`, the default, or plain `Quick`. It can
+  still share a database with a .NET store that uses `Rich` (section 3.1)
+- **Older append methods,** in favour of `fetch_for_writing`, which Marten "very strongly recommends":
+
+  | Left out | Marten's documentation says | Use instead |
+  |---|---|---|
+  | `AppendOptimistic` | "may not be very effective" | `fetch_for_writing` |
+  | `Append` with an expected version | "preserved for backward compatibility" | `fetch_for_writing` |
+  | `AppendExclusive` | Locks without loading the aggregate | `fetch_for_exclusive_writing` |
+  | `UseExclusiveLockOnConcurrentAppends` | "little reason left to turn it on" | The default lock |
+
+- **`Marten.Newtonsoft`:** PyMarten reads and writes the System.Text.Json format only
+- **Obsolete members:** anything Marten 10.7 marks as obsolete, such as `UseOptimizedProjectionRebuilds`
+- **Repeated overloads:** five `LoadAsync` overloads become one `load()`
+
+The **storage** is not trimmed. Columns Marten 10.7 creates but no longer uses, such as the two threshold columns in
+`mt_event_progression`, are kept, because the schemas must match exactly.
+
+.NET stores sharing a database with PyMarten must run Marten 10 and should not restore older defaults. A store that uses
+Newtonsoft should move to System.Text.Json first. Until then, sharing with it is unsupported: simple values may look the
+same, but polymorphic members carry Newtonsoft's own `$type` metadata. PyMarten should detect unsupported features where
+the schema reveals them and refuse to start,
+rather than write partly correct data.
+
+## 3. Compatibility contract
+
+Marten has no network protocol. Compatibility means agreeing on the Postgres schema, the stored JSON, and the
+behaviour of the SQL that writes them.
+
+### 3.1 Appending
+
+All appends go through `mt_quick_append_events` (`src/Marten/Events/Schema/QuickAppendEventFunction.cs`).
+The function locks the stream row, checks the version, draws sequence numbers and inserts the events.
+
+Its parameters, in order:
+
+| Parameter | Present |
+|---|---|
+| `stream`, `stream_type`, `tenantid` | Always |
+| `event_ids`, `event_types`, `dotnet_types`, `bodies`, `bdatas` | Always |
+| `causation_ids`, `correlation_ids`, `headers`, `user_names` | Each only if that metadata is enabled |
+| `timestamps` | Only in `QuickWithServerTimestamps`, the Marten 10 default |
+| Tag arrays | Only if DCB tag types are registered |
+| `expected_version` | Always; defaults to null, meaning no check |
+
+It returns an array: the stream's final version, followed by one sequence number per event.
+
+Because the signature depends on .NET configuration, PyMarten reads the live signature from the Postgres catalog at
+startup and compares it with its own settings.
+
+Marten creates this function whatever append mode the .NET store uses. For `Rich` and `Quick` stores it has no
+`timestamps` parameter, so PyMarten uses its `Quick` form for both, and the database sets the event time. Appending
+from both sides at once to a `Rich` store must be proven by the compatibility tests (section 7.2).
+
+Errors to translate:
+
+| Error | Meaning | PyMarten exception |
+|---|---|---|
+| `MT001` | Stream is archived | `ArchivedStreamError` |
+| `MT003` on append | Version mismatch | `ConcurrencyError` |
+| `MT003` on start | Stream already exists | `StreamAlreadyExistsError` |
+| `23505` on `mt_streams` during start | Lost a race to create the stream | `StreamAlreadyExistsError` |
+
+`start_stream` passes an expected version of 0.
+
+### 3.2 What the function does not do
+
+The .NET client does more around an append than call this function. These gaps matter:
+
+1. **Inline projections do not run.** See below; this affects the target stores.
+2. **Sequence gaps.** A transaction that fails after drawing sequence numbers leaves a gap that can delay the
+   .NET daemon's high-water mark. .NET writes tombstone events to fill such gaps, in the background after the failed
+   save. PyMarten does the same.
+3. **Lock order.** When one save appends to several streams, .NET first locks them in one statement, in stream id
+   order (`LockStreamsForAppend`). PyMarten must use the same order to avoid deadlocks.
+4. **Daemon wake-up.** .NET has an optional `pg_notify` when events are appended. Without it, the daemon should still
+   find events by polling, only later.
+
+#### Inline projections
+
+Marten runs inline projections inside the .NET session. When Python appends an event, it is saved but the projected
+document is not updated. This is worse than a delay:
+
+- For an inline aggregate, .NET's `FetchLatest` and `FetchForWriting` load the stored document and trust it
+  (`src/Marten/Events/Fetching/FetchInlinedPlan*.cs`), so .NET could make decisions on wrong state.
+- The next .NET append probably folds only its own events onto that document, so Python's events would stay missing
+  until a rebuild. That logic is in JasperFx.Events, so the compatibility tests must confirm it.
+
+| Option | Assessment |
+|---|---|
+| **Move affected projections to async** | **Recommended.** No duplicated logic, and one owner per projection |
+| Python calls a .NET service, which appends | Good fallback where a document must be updated in the same transaction |
+| Write the same projection in Python too | Only for a projection that must stay inline. Both versions need shared tests proving they give identical documents |
+| Rebuild after Python writes | Rejected as routine: wrong data in between; useful only for repair |
+
+What moving to async means for the .NET apps:
+
+- The async daemon must be running.
+- Documents read by query or `LoadAsync` become eventually consistent.
+- For single-stream aggregates, `FetchLatest` and `FetchForWriting` still return current state, because Marten applies
+  any events the daemon has not reached. `QueryForNonStaleData` can wait for the daemon in other cases.
+- Marten supports the switch with `SubscribeAsInlineToAsync()`, if the projection's structure is unchanged. It needs
+  **system downtime**: Marten's docs warn that events can be skipped in a blue/green or rolling deployment. **Switch
+  before Python starts writing**; otherwise rebuild the projection to pick up Python's events.
+
+PyMarten will run inline projections written in Python (phase 5), but it can never run ones written in C#.
+
+The database does not reveal which projections are inline, so PyMarten cannot detect a mistake. As a safeguard, a
+stream type must be explicitly declared safe before Python can append to it:
+
+```python
+store.events.register_stream("order", python_writes=True)  # no .NET-only inline projections
+```
+
+This includes multi-stream projections that consume the same event types, not only the stream's own aggregate.
+
+### 3.3 Event types
+
+- `type` holds the alias. By default this is the class name in snake case: `OrderShipped` becomes `order_shipped`.
+- .NET looks up the alias first, and falls back to `mt_dotnet_type` only if the alias is not registered
+  (`src/Marten/Events/EventDocumentStorage.cs`, `Resolve`).
+- PyMarten writes a null `mt_dotnet_type` by default, so **.NET must register every event type Python writes**.
+  Otherwise .NET raises `UnknownEventTypeException`, which can stop a projection. A .NET type name can optionally be
+  configured per event.
+- Stores using `SmarterTypeName` or `FullTypeName` need explicit aliases in Python.
+- `mt_streams.type` holds the aggregate alias. Python uses the .NET alias, set explicitly where names differ.
+
+### 3.4 Schema ownership
+
+- **Shared with .NET:** .NET creates and migrates the schema. PyMarten only validates it at startup, checking tables,
+  column types and function signatures, and stops with a clear list of differences.
+- **Standalone (phase 4):** PyMarten creates and migrates the schema itself, and the result must match Marten 10.7's
+  exactly for the same settings.
+
+A database has one schema owner. Marten's migration can drop columns it does not expect, as its version 10 migration
+guide describes, so two owners that disagree would damage each other's tables.
+
+### 3.5 Multi-tenancy
+
+Sessions carry a tenant: `store.lightweight_session(tenant="acme")`. "Multi-tenancy" covers several Marten setups:
+
+| Style | What PyMarten needs | First release |
+|---|---|---|
+| Conjoined: shared tables with `tenant_id` | Pass the tenant on writes, filter by it on every read | Yes |
+| Database per tenant | A function or mapping from tenant to connection | Yes |
+| Per-tenant event partitions | Same append function; it raises `MT002` for an unregistered tenant | If needed |
+| Sharded database pool | Read Marten's tenant assignment tables | If needed |
+
+Rules:
+
+- In a multi-tenant store, opening a session without a tenant is an error in Python, unless explicitly allowed.
+  Marten's fallback tenant is `*DEFAULT*`.
+- Every read is tenant-filtered. With conjoined tenancy the same stream id can exist in two tenants, so a missing
+  filter would leak data. With per-tenant partitions, `seq_id` is not unique across tenants either.
+- Tenant ids must follow the store's `TenantIdStyle`, which can force upper or lower case.
+- .NET **global projections** store events under `*DEFAULT*` whatever the session's tenant. Python must be told which
+  stream types are global, or it would write them to the wrong tenant.
+
+## 4. JSON
+
+The settings use Marten's own vocabulary:
+
+```python
+store = DocumentStore(
+    dsn,
+    schema="public",
+    stream_identity=StreamIdentity.GUID,
+    json=JsonOptions(casing=Casing.DEFAULT, enums=EnumStorage.INTEGER),
+)
+```
+
+| Setting | Options | Default, as in Marten |
+|---|---|---|
+| Casing | `DEFAULT`, `CAMEL`, `SNAKE` | `DEFAULT`: .NET member names, usually PascalCase |
+| Enums | `INTEGER`, `STRING` | `INTEGER` |
+
+**Write strictly, read leniently.** Writes use exactly the configured format. Reads accept unambiguous alternatives,
+such as an enum as an integer or a name, or a decimal as a number or a string.
+
+| Type | Handling |
+|---|---|
+| Field names | Derived from the Python name and casing; explicit alias for exceptions such as `OrderID` |
+| `Decimal` | Written as a JSON number, never through `float`; Pydantic's default is a string |
+| `timedelta` | Written in .NET form (`01:00:00`); Pydantic's default is ISO 8601 |
+| `datetime` | Must be timezone-aware; .NET's seventh fractional digit is lost in Python |
+| String enums | Mapped to the .NET member name (`SHIPPED` to `Shipped`) |
+| Unknown fields | Ignored on events; must be preserved on documents, or saving deletes data .NET wrote |
+
+Custom .NET converters are handled with per-type overrides. PyMarten can also sample existing rows at startup and warn
+if the casing or enum format looks wrong. This is a warning only, since the database does not record the settings.
+
+## 5. Public API
+
+Marten's names are kept, in Python form, so its documentation still helps PyMarten users.
+
+| .NET | Python |
+|---|---|
+| `store.LightweightSession()` | `store.lightweight_session()` |
+| `store.IdentitySession()`, `DirtyTrackedSession()` | `store.identity_session()`, `dirty_tracked_session()` |
+| `store.QuerySession()` | `store.query_session()` |
+| `session.LoadAsync<Order>(id)` | `await session.load(Order, id)` |
+| `session.LoadManyAsync<Order>(ids)` | `await session.load_many(Order, ids)` |
+| `session.Store(order)`, `Insert`, `Update`, `Delete` | `session.store(order)`, `insert`, `update`, `delete` |
+| `session.SaveChangesAsync()` | `await session.save_changes()` |
+| `session.Events.StartStream<Order>(id, e)` | `session.events.start_stream(id, e, aggregate=Order)` |
+| `session.Events.FetchForWriting<Order>(id)` | `await session.events.fetch_for_writing(Order, id)` |
+| `session.Events.FetchForExclusiveWriting<Order>(id)` | `await session.events.fetch_for_exclusive_writing(Order, id)` |
+| `session.Events.FetchLatest<Order>(id)` | `await session.events.fetch_latest(Order, id)` |
+| `session.ForTenant("acme")` | `session.for_tenant("acme")` |
+
+Python conventions used throughout:
+
+- `snake_case` names, no `Async` suffix, and keyword arguments instead of overloads
+- `async with` for lifetimes and `async for` for streaming results
+- Full type hints checked in strict mode, with a `py.typed` marker, and `Protocol` for extension points
+- Standard-library types (`UUID`, `Decimal`, `datetime`) and frozen dataclasses for options
+- One exception hierarchy under `MartenError`
+
+
+```python
+class OrderPlaced(BaseModel):
+    customer_id: UUID
+    total: Decimal
+
+
+class OrderShipped(BaseModel):
+    carrier: str
+
+
+class Order(BaseModel):
+    id: UUID
+    total: Decimal
+    shipped: bool = False
+
+    @classmethod
+    def create(cls, event: Event[OrderPlaced]) -> Order:
+        return cls(id=event.stream_id, total=event.data.total)
+
+    @applies
+    def on_shipped(self, event: OrderShipped) -> None:
+        self.shipped = True
+
+
+store.events.register(OrderPlaced, OrderShipped)
+
+async with store.lightweight_session() as session:
+    session.events.start_stream(order_id, OrderPlaced(...), aggregate=Order)
+    await session.save_changes()
+
+async with store.lightweight_session() as session:
+    stream = await session.events.fetch_for_writing(Order, order_id)
+    if not stream.aggregate.shipped:
+        stream.append(OrderShipped(carrier="DHL"))
+    await session.save_changes()  # fails if someone else changed the stream
+
+async with store.query_session() as session:
+    events = await session.events.fetch_stream(order_id)
+    order = await session.events.aggregate_stream(Order, order_id)
+```
+
+- A session is a unit of work. Nothing is written until `save_changes()`, which uses one transaction.
+- Leaving the `async with` block does not save. Unsaved work is discarded.
+- `fetch_for_writing` is the main way to change an existing stream. It loads the aggregate and guards its version.
+- An unregistered event type raises an error on read, as in .NET.
+
+## 6. Structure
+
+```text
+src/pymarten/
+  store.py            DocumentStore and options
+  session.py          unit of work
+  serialization/      JSON settings, Pydantic adapter, serializer protocol
+  events/             registry, append, fetch, aggregation
+  schema/             validation, later creation and migration
+  errors.py
+tools/
+  parity_catalog.py   generates the parity catalogues
+tests/
+  parity/             Marten's test catalogues and the porting plan
+  compliance/         ported compliance suites
+  unit/
+  compat/             two-way tests
+  compat/dotnet/      small .NET app using Marten 10.7
+```
+
+The first release depends only on psycopg and Pydantic. SQLAlchemy arrives with document queries.
+
+## 7. Testing
+
+Three layers, each answering a different question:
+
+| Layer | Question |
+|---|---|
+| Compliance | Does PyMarten behave as every Critter Stack store must? |
+| Baseline | Does it match Marten's own, more specific behaviour? |
+| Compatibility | Can it share a live database with .NET Marten? |
+
+### 7.1 Compliance and baseline tests
+
+Marten 10.7 runs shared suites from the MIT-licensed `JasperFx.Events.ComplianceTests` package (3.38.1), which ships as
+C# source, alongside its own test projects. `tests/parity` catalogues both:
+
+| Source | Contents |
+|---|---|
+| `compliance.json` | 132 suites, 1,713 tests (1,903 when tests shared between suites are counted in each) |
+| `baseline.json` | 7,126 tests in Marten's own projects |
+| `plan.toml` | The phase for each suite, or the reason it is excluded |
+
+The rules, checked on every test run:
+
+- Every suite and test project is planned or excluded with a reason. This mirrors Marten's own suite inventory check.
+- A Python test names what it ports: `@pytest.mark.compliance("EventAppendCompliance.<test>")`, or `baseline`.
+- A suite listed as `ported` must have a Python counterpart for every test.
+
+**Compliance suites are ported in full, before the feature they cover is written.** They run against each supported
+combination of settings, as Marten's do. Baseline tests are ported only where they add something the compliance suites
+do not. Tests of features listed in section 2.3 are listed with a reason under
+`excluded_tests` in `plan.toml`.
+
+LINQ suites are ported as the equivalent PyMarten query, comparing results.
+
+To move to a newer Marten, regenerate the catalogues. New suites then fail the check until they are planned.
+
+A second package, `JasperFx.Events.ComplianceTests.DotNet`, is not catalogued yet. It should be reviewed for anything
+that is not specific to .NET.
+
+### 7.2 Compatibility with .NET
+
+This is built **before** the event store, because it defines what "done" means. A small .NET app creates the schema and
+reads or writes on request. Tests run against a real Postgres (15 and latest).
+
+1. .NET writes, Python reads.
+2. Python writes, .NET reads.
+3. Both append to the same stream, alternately and concurrently.
+4. Python appends, and a .NET async projection processes the events.
+5. Python appends to a stream with an *inline* projection, to record exactly what goes wrong. Then the projection is
+   switched to async, to prove the fix.
+6. Python appends to a store whose .NET side uses `Rich` mode, alternately and concurrently.
+7. Two tenants use the same stream id, and neither side ever sees the other tenant's events.
+
+These run for each combination of casing, enum storage and stream identity, plus metadata on and off. Values cover the
+hard cases: large and precise decimals, dates with offsets, durations, nulls, enums, nested objects and Unicode.
+
+Stored rows and JSON are also compared directly, not only through each side's lenient reader. The schema PyMarten
+creates is compared with Marten's in the same way.
+
+### 7.3 Code quality
+
+`ruff` for linting and formatting, `mypy` in strict mode, `pytest`, and `uv`
+with a lock file. CI covers Python 3.14 and 3.15.
+
+## 8. Document queries (later)
+
+```python
+o = fields(Order)
+
+orders = await (
+    session.query(Order)
+    .where(o.total > 100, o.customer.city == "Chennai")
+    .where(o.status.in_(["paid", "shipped"]))
+    .order_by(o.placed_at.desc())
+    .limit(20)
+    .to_list()
+)
+```
+
+LINQ syntax is not ported, because Python has no expression trees. The goal is the same query capability and results.
+
+Raw SQL is fully supported through template strings, which send values as parameters:
+
+```python
+orders = await session.query_sql(Order, t"where data ->> 'Carrier' = {carrier}")
+```
+
+SQLAlchemy Core is adopted only if a prototype shows it can:
+
+1. Produce the same JSON expressions as Marten, with field names as literals rather than bound parameters, so that
+   Postgres can use indexes .NET created.
+2. Handle nested fields, child collections and every casing.
+3. Produce SQL that runs directly through psycopg.
+
+Otherwise a small SQL builder goes behind the same API.
+
+Document writes also need care. Marten 10 no longer creates `mt_upsert_*` functions for documents
+(`docs/documents/storage.md`), so PyMarten must generate equivalent SQL, including version checks.
+
+## 9. Phases
+
+1. **Test foundation:** the parity catalogue, then the .NET app, Postgres setup and first fixtures
+2. **Event store:** the first release
+3. **Documents and querying**
+4. **Schema management:** enables standalone use
+5. **Projections**
+6. **Async daemon and subscriptions**
+7. **Advanced features:** the rest of the parity roadmap
+
+Each async projection belongs to one language. Python and .NET must never run the same one.
+
+## 10. Risks and open questions
+
+**Risks**
+
+- **Key behaviour lives outside the Marten repo.** Marten 10.7 uses JasperFx.Events 3.38.1 and Weasel 10.5.0. Neither
+  source is checked out on this machine, and those package versions are not in the local NuGet cache. Event naming edge
+  cases, tombstones and daemon rules must be checked there.
+- **Parity is a large, moving target.** Marten's core library alone is over 100,000 lines, and it keeps changing.
+  The roadmap table must stay honest about what is done.
+- **Marten changes its internals.** The append function is not a published interface. Each PyMarten release should
+  state the Marten versions it was tested with, and CI should test new ones.
+- **Inline projections** (section 3.2) are the biggest risk to correctness. .NET changes must ship before Python writes.
+
+**Questions**
+
+1. Can the affected inline projections move to async? If any cannot, which ones?
+2. Which tenancy style is used: conjoined, database per tenant, per-tenant partitions or sharded?
+3. Are there any global projections?
+4. Which casing, enum storage and stream identity do the stores use? Which ones use
+   Newtonsoft, and can they move to System.Text.Json?
+5. Is this an official JasperFx project? If so, Marten could publish a schema and settings manifest, including which
+   projections are inline. That would replace much of the guesswork in sections 3 and 4.
