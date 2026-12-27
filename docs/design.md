@@ -519,6 +519,9 @@ With foreign keys, `save_changes` writes a document after those it refers to, an
 document always keep their order. .NET puts all deletes first, so it cannot delete an author in the same session that
 moves the last book to another one. Python can.
 
+Fields annotated with `Metadata` are filled in from the columns, and queries on them use the columns. What the session
+says is also put on the document before it is written, because .NET does so, and reads the headers only from the JSON.
+
 `session.patch(Order, id)` and `patch_where(Order, *conditions)` change parts of documents with Marten's own SQL
 functions, and then refresh the duplicated columns. The methods are those of .NET, except that `where=`, `key=` and
 `every=` replace overloads, and `remove_where` and `remove_key` have names of their own.

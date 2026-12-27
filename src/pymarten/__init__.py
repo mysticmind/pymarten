@@ -52,6 +52,7 @@ from pymarten.events.subscriptions import (
 )
 from pymarten.expressions import each, fields
 from pymarten.listeners import ChangeListener, ChangeSet, DeletedDocument, SessionListener
+from pymarten.metadata import Metadata
 from pymarten.options import (
     DEFAULT_TENANT,
     AutoCreate,
@@ -64,7 +65,7 @@ from pymarten.options import (
 )
 from pymarten.schema.migration import Migration
 from pymarten.schema.storage import MartenStorage
-from pymarten.session import DocumentSession, QuerySession, SubscriptionSession
+from pymarten.session import DocumentSession, QuerySession, SubscriptionSession, TransactionParticipant
 from pymarten.store import DocumentStore
 
 __all__ = [
@@ -109,6 +110,7 @@ __all__ = [
     "MessageBatch",
     "MessageMetadata",
     "MessageOutbox",
+    "Metadata",
     "Migration",
     "MultiStreamProjection",
     "MultipleDocumentsError",
@@ -147,6 +149,7 @@ __all__ = [
     "SubscriptionController",
     "SubscriptionSession",
     "TenancyStyle",
+    "TransactionParticipant",
     "UnknownEventTypeError",
     "Updated",
     "applies",

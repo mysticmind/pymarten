@@ -93,13 +93,17 @@ class ChangeLog:
     def record(self, changes: Sequence[Change], identify: Callable[[BaseModel], DocumentId | None]) -> None:
         """Add changes that were just written."""
         # As in .NET, what is stored and then deleted counts as deleted only.
-        gone: set[tuple[type[BaseModel], DocumentId | None]] = set()
+        gone: set[tuple[str, type[BaseModel], DocumentId | None]] = set()
         written: list[WriteDocument] = []
         for change in reversed(changes):
             match change:
                 case DeleteDocument():
-                    gone.add((change.model, change.id))
-                case WriteDocument() if (type(change.document), identify(change.document)) not in gone:
+                    gone.add((change.tenant, change.model, change.id))
+                case WriteDocument() if (
+                    change.tenant,
+                    type(change.document),
+                    identify(change.document),
+                ) not in gone:
                     written.append(change)
                 case _:
                     pass

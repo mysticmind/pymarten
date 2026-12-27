@@ -1,6 +1,7 @@
-"""What a session records about the changes it saves."""
+"""What Marten records about changes, next to the changes themselves."""
 
 from dataclasses import dataclass, field
+from enum import Enum
 
 
 @dataclass(slots=True)
@@ -11,3 +12,42 @@ class SessionMetadata:
     causation_id: str | None = None
     last_modified_by: str | None = None
     headers: dict[str, object] = field(default_factory=dict)
+
+
+class Metadata(Enum):
+    """What can be recorded about a document. Annotate a field with one of these to have it filled in::
+
+        class Order(BaseModel):
+            id: UUID
+            changed_by: Annotated[str | None, Metadata.LAST_MODIFIED_BY] = None
+
+    That happens when the document is loaded, and for what the session says also when it is saved. Any value that the
+    document has of its own is replaced.
+    """
+
+    LAST_MODIFIED = "mt_last_modified"
+    CREATED_AT = "mt_created_at"
+    CORRELATION_ID = "correlation_id"
+    CAUSATION_ID = "causation_id"
+    LAST_MODIFIED_BY = "last_modified_by"
+    HEADERS = "headers"
+    TENANT_ID = "tenant_id"
+    """Only for multi-tenant types."""
+    DELETED = "mt_deleted"
+    """Only for types with soft deletes, like `DELETED_AT`."""
+    DELETED_AT = "mt_deleted_at"
+    STORED_TYPE = "mt_doc_type"
+    """What marks the class of the document. Only for types with subclasses."""
+    DOTNET_TYPE = "mt_dotnet_type"
+
+
+OPTIONAL_METADATA = frozenset(
+    {
+        Metadata.CREATED_AT,
+        Metadata.CORRELATION_ID,
+        Metadata.CAUSATION_ID,
+        Metadata.LAST_MODIFIED_BY,
+        Metadata.HEADERS,
+    }
+)
+"""What is recorded only for the types that ask for it."""

@@ -2,7 +2,7 @@
 
 import asyncio
 import random
-from collections.abc import Awaitable, Iterable, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Sequence
 from dataclasses import replace
 from string.templatelib import Template
 from typing import Any, overload, override
@@ -20,6 +20,7 @@ from pymarten.documents.changes import (
     Deletion,
     DocumentChanges,
     PatchWhere,
+    RunSql,
     Write,
     WriteDocument,
     writes,
@@ -65,6 +66,10 @@ _RETRYABLE = frozenset(
 )
 
 
+type TransactionParticipant = Callable[[AsyncConnection[Any]], Awaitable[None]]
+"""Work of the application that belongs in the transaction of a save."""
+
+
 class QuerySession:
     """Reads for one tenant."""
 
@@ -82,6 +87,7 @@ class QuerySession:
         self._listeners = tuple(listeners)
         self._reader = Reader(storage, connection, tenant_id, self._loaded)
         self._events = QueryEventStore(context, connection, self._reader, self)
+        self._context = context
 
     @property
     def tenant_id(self) -> str:
@@ -94,6 +100,11 @@ class QuerySession:
     @property
     def events(self) -> QueryEventStore:
         return self._events
+
+    def for_tenant(self, tenant: str) -> QuerySession:
+        """Read the data of another tenant, over the same connection."""
+        self._reader.storage.registry.session_tenant(tenant)
+        return QuerySession(self._context, self._reader.storage, self._connection, tenant, listeners=self._listeners)
 
     async def load[T: BaseModel](self, model: type[T], document_id: DocumentId) -> T | None:
         """A document by its id, or `None` if there is none.
@@ -214,18 +225,34 @@ class DocumentSession(QuerySession):
             context, storage, connection or SessionConnection(context.connect), tenant_id, listeners=listeners
         )
         self._log = log or ChangeLog()
-        self._context = context
         self._tombstones = tombstones
         self.metadata = metadata or SessionMetadata()
         """Recorded with every change this session saves."""
         self._events: EventStore = EventStore(context, self._connection, self._reader, self)
         self._changes = DocumentChanges(self._reader, self.metadata)
         self._messages: list[tuple[object, MessageMetadata]] = []
+        self._participants: list[TransactionParticipant] = []
+        self._nested: dict[str, DocumentSession] = {}
+        """Sessions of other tenants that are saved with this one."""
 
     @property
     @override
     def events(self) -> EventStore:
         return self._events
+
+    @override
+    def for_tenant(self, tenant: str) -> DocumentSession:
+        """Read and change the data of another tenant. `save_changes` of this session also saves those changes::
+
+        session.for_tenant("acme").store(order)
+        await session.save_changes()
+        """
+        if tenant == self._tenant_id:
+            return self
+        if tenant not in self._nested:
+            self._reader.storage.registry.session_tenant(tenant)
+            self._nested[tenant] = _TenantSession(self, tenant)
+        return self._nested[tenant]
 
     def store(self, *documents: BaseModel) -> None:
         """Save documents, whether or not they exist.
@@ -333,6 +360,23 @@ class DocumentSession(QuerySession):
         if self._reader.storage.registry.mapping_for(model).concurrency is not concurrency:
             raise ConfigurationError(f"{model.__name__} is not registered with Concurrency.{concurrency.name}")
 
+    def queue_sql(self, statement: Template) -> None:
+        """Run your own SQL when the session is saved, after the changes that were made before it::
+
+            session.queue_sql(t"update stock set count = count - 1 where item = {item}")
+
+        Values in braces are sent as parameters. Listeners are not told about it.
+        """
+        self._changes.add(RunSql(statement))
+
+    def add_transaction_participant(self, participant: TransactionParticipant) -> None:
+        """Call this with the connection as the last thing before the next save is committed.
+
+        If it fails, nothing is saved. It must not commit. A save that is tried again, for instance after a deadlock,
+        also calls it again.
+        """
+        self._participants.append(participant)
+
     def publish_message(self, message: object, metadata: MessageMetadata | None = None) -> None:
         """Give a message to `StoreOptions.message_outbox` when the session is saved. Without one, it is discarded."""
         self._messages.append((message, metadata or self._message_metadata()))
@@ -351,7 +395,8 @@ class DocumentSession(QuerySession):
         for listener in listeners:
             await listener.before_save_changes(self)
         await self._changes.prepare()
-        await self._events.prepare()
+        for session in self._all:
+            await session._events.prepare()
         # A transaction that is already open cannot be repeated.
         for delay in () if self._connection.in_transaction else _RETRY_DELAYS:
             try:
@@ -372,7 +417,12 @@ class DocumentSession(QuerySession):
 
     @property
     def _is_pending(self) -> bool:
-        return bool(self._changes.pending or self._events.is_pending or self._messages)
+        events = any(session._events.is_pending for session in self._all)
+        return bool(self._changes.pending or events or self._messages or self._participants)
+
+    @property
+    def _all(self) -> Sequence[DocumentSession]:
+        return (self, *self._nested.values())
 
     async def _save_once(self) -> SideEffects:
         # Anew for every attempt, because projections have their side effects again.
@@ -383,13 +433,17 @@ class DocumentSession(QuerySession):
             async with self._connection() as connection:
                 await self._changes.flush(connection)
                 self._log.record(self._changes.pending, self._changes.id_of)
-                if events := await self._events.flush(connection, effects.drawn[self._tenant_id]):
-                    self._log.events += events
-                    await self._project(
-                        connection, events, effects if self._context.options.inline_side_effects else None
-                    )
-                await self._events.finish(connection)
+                for session in self._all:
+                    session._log = self._log
+                    if events := await session._events.flush(connection, effects.drawn[session.tenant_id]):
+                        self._log.events += events
+                        await session._project(
+                            connection, events, effects if self._context.options.inline_side_effects else None
+                        )
+                    await session._events.finish(connection)
                 await effects.before_commit(self._projection_session(effects))
+                for participant in self._participants:
+                    await participant(connection)
             await self._connection.commit()
         except BaseException:  # A cancelled save leaves gaps too.
             await self._connection.rollback()
@@ -397,8 +451,7 @@ class DocumentSession(QuerySession):
                 self._tombstones.enqueue(sequences, tenant)
             raise
         self._changes.saved()
-        self._events.clear()
-        self._messages.clear()
+        self._clear()
         return effects
 
     async def _project(
@@ -427,12 +480,51 @@ class DocumentSession(QuerySession):
     def eject_all_pending_changes(self) -> None:
         """Forget every change that has not been saved."""
         self._changes.clear()
-        self._events.clear()
+        self._clear()
+
+    def _clear(self) -> None:
+        for session in self._all:
+            session._events.clear()
         self._messages.clear()
+        self._participants.clear()
 
     async def close(self) -> None:
         """Release what the session holds, such as locks on streams."""
         await self._connection.rollback()
+
+
+class _TenantSession(DocumentSession):
+    """The part of a session that is for another tenant."""
+
+    def __init__(self, parent: DocumentSession, tenant: str) -> None:
+        super().__init__(
+            parent._context,
+            parent._reader.storage,
+            parent._tombstones,
+            tenant,
+            connection=parent._connection,
+            metadata=parent.metadata,
+            listeners=parent._listeners,
+        )
+        self._parent = parent
+        self._changes = parent._changes.for_reader(self._reader)
+        self._participants = parent._participants
+
+    @override
+    def for_tenant(self, tenant: str) -> DocumentSession:
+        return self._parent.for_tenant(tenant)
+
+    @override
+    def publish_message(self, message: object, metadata: MessageMetadata | None = None) -> None:
+        self._parent.publish_message(message, metadata or self._message_metadata())
+
+    @override
+    async def save_changes(self) -> None:
+        raise ConfigurationError("save the session that `for_tenant` was called on, which also saves these changes")
+
+    @override
+    def eject_all_pending_changes(self) -> None:
+        self._parent.eject_all_pending_changes()
 
 
 class ProjectionSession(DocumentSession):
@@ -548,6 +640,7 @@ class SubscriptionSession(ProjectionSession):
         super().__init__(*args, **settings)
         self._tenants: dict[str, ProjectionSession] = {}
 
+    @override
     def for_tenant(self, tenant: str) -> DocumentSession:
         """A session for another tenant, whose changes are saved with those of this one."""
         if tenant == self._tenant_id:

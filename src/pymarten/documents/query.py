@@ -33,6 +33,7 @@ from pymarten.documents.mapping import DocumentMapping
 from pymarten.documents.storage import DocumentId, DocumentStorage
 from pymarten.documents.table import DocumentTable
 from pymarten.errors import ConfigurationError, MultipleDocumentsError, NoDocumentError
+from pymarten.metadata import Metadata
 from pymarten.options import DEFAULT_TENANT, StoreOptions
 
 type Selection = sa.ColumnElement[Any] | Fields | Items | Entries
@@ -119,6 +120,9 @@ _COLUMN_TYPES: dict[str, sa.types.TypeEngine[Any]] = {
     "mt_doc_type": sa.String(),
     "mt_deleted": sa.Boolean(),
     "mt_deleted_at": sa.DateTime(timezone=True),
+    "mt_created_at": sa.DateTime(timezone=True),
+    "mt_dotnet_type": sa.String(),
+    "headers": JSONB(),
 }
 
 
@@ -126,7 +130,7 @@ def table_clause(mapping: DocumentMapping[Any], schema: str, alias: str = DOCUME
     """The table of a document type, under the alias that Marten gives it."""
     names = (
         *("tenant_id", "id", "data", "mt_last_modified", "mt_version", "mt_doc_type", "mt_deleted", "mt_deleted_at"),
-        *("correlation_id", "causation_id", "last_modified_by"),
+        *("correlation_id", "causation_id", "last_modified_by", "mt_created_at", "mt_dotnet_type", "headers"),
     )
     columns = [sa.column(name, _COLUMN_TYPES.get(name)) for name in names]
     return cast("sa.Alias", sa.alias(sa.table(mapping.table, *columns, schema=schema), name=alias))
@@ -634,6 +638,20 @@ class Query[T](BaseQuery[T]):
 
     def modified_before(self, moment: datetime) -> Self:
         return self._filter(lambda table: table.c.mt_last_modified < _aware(moment))
+
+    def created_since(self, moment: datetime) -> Self:
+        """Only documents created after this. Their type has to record `Metadata.CREATED_AT`."""
+        self._require_creation_time()
+        return self._filter(lambda table: table.c.mt_created_at > _aware(moment))
+
+    def created_before(self, moment: datetime) -> Self:
+        """Only documents created before this. Their type has to record `Metadata.CREATED_AT`."""
+        self._require_creation_time()
+        return self._filter(lambda table: table.c.mt_created_at < _aware(moment))
+
+    def _require_creation_time(self) -> None:
+        if Metadata.CREATED_AT not in self._reader.storage.registry.mapping_for(self._model).metadata:
+            raise ConfigurationError(f"{self._model.__name__} does not record when documents are created")
 
     def include_deleted(self) -> Self:
         """Also find documents that are soft-deleted."""

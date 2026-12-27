@@ -16,6 +16,7 @@ from pymarten.documents.mapping import (
     ForeignKey,
 )
 from pymarten.errors import ConfigurationError, SchemaMismatchError
+from pymarten.metadata import Metadata
 from pymarten.naming import shorten
 from pymarten.options import AutoCreate, StoreOptions
 from pymarten.schema.creation import document_functions, numeric_ids, table_exists
@@ -100,7 +101,7 @@ def document_table(registry: DocumentRegistry, mapping: DocumentMapping[Any], se
         "data": "jsonb not null",
         "mt_last_modified": f"{_TIMESTAMP} null default (transaction_timestamp())",
         **version,
-        **(_METADATA if mapping.metadata else {}),
+        **{name: definition for name, definition in _METADATA.items() if Metadata(name) in mapping.metadata},
         **{
             column: f"{column_type(mapping, path, serializer)} null"
             for column, path in mapping.duplicated_columns.items()
@@ -198,7 +199,8 @@ def _problems(mapping: DocumentMapping[Any], columns: dict[str, str]) -> list[st
     if has("mt_doc_type") != (mapping.hierarchy is not None):
         problems.append(f"it {'has' if has('mt_doc_type') else 'does not have'} a column for subclasses")
     duplicated = set(mapping.duplicated_columns)
-    if missing := duplicated - columns.keys():
+    needed = duplicated | {marker.value for marker in mapping.metadata_fields.values()}
+    if missing := needed - columns.keys():
         problems.append(f"it has no column {', '.join(sorted(missing))}")
     # Writing without these would leave .NET with empty or stale values.
     if extra := columns.keys() - _BUILT_IN - duplicated:
@@ -223,7 +225,9 @@ class DocumentTable[T: Any]:
         """The columns that are read along with a document's JSON."""
         version = ("mt_version",) if self.mapping.concurrency is not Concurrency.NONE else ()
         doc_type = ("mt_doc_type",) if self.mapping.hierarchy else ()
-        return (*doc_type, *version, *(_SOFT_DELETE if self.mapping.soft_deleted else ()))
+        soft_delete = _SOFT_DELETE if self.mapping.soft_deleted else ()
+        metadata = (marker.value for marker in self.mapping.metadata_fields.values())
+        return tuple(dict.fromkeys((*doc_type, *version, *soft_delete, *metadata)))
 
     @cached_property
     def _values(self) -> dict[str, str]:

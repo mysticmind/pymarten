@@ -1,9 +1,9 @@
 """What the sessions of a store share about documents."""
 
 import asyncio
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import replace
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 from typing import Any
 from uuid import UUID
 
@@ -119,6 +119,7 @@ class DocumentStorage:
             _set_field(document, "deleted", columns["mt_deleted"])
             deleted_at: datetime | None = columns["mt_deleted_at"]
             _set_field(document, "deleted_at", deleted_at)
+        show_metadata(mapping, document, columns)
         return document
 
 
@@ -126,6 +127,20 @@ def _set_field(document: BaseModel, field: str, value: object) -> None:
     if field in type(document).model_fields:
         # Directly, because the model may be frozen.
         document.__dict__[field] = value
+
+
+def show_metadata(mapping: DocumentMapping[Any], document: BaseModel, columns: Mapping[str, Any]) -> None:
+    """Fill in the fields of a document that are for metadata, as far as that is given."""
+    for name, marker in mapping.metadata_fields.items():
+        field = type(document).model_fields.get(name)
+        if field is None or marker.value not in columns:
+            continue
+        value = columns[marker.value]
+        if isinstance(value, datetime):
+            value = value.astimezone(UTC)
+        elif value is None and not field.is_required():
+            value = field.get_default(call_default_factory=True)
+        _set_field(document, name, value)
 
 
 def set_id(mapping: DocumentMapping[Any], document: BaseModel, value: DocumentId) -> None:

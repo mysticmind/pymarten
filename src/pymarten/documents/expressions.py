@@ -25,6 +25,7 @@ from sqlalchemy.sql.compiler import SQLCompiler
 
 from pymarten.documents.mapping import DocumentMapping, field_type, plain, unwrap, value_type_of
 from pymarten.errors import ConfigurationError, SerializationError
+from pymarten.metadata import Metadata
 from pymarten.options import EnumStorage, StreamIdentity
 from pymarten.serialization import JsonSerializer
 
@@ -169,9 +170,9 @@ def _quote(key: str | int) -> str:
     return f"'{escaped}'"
 
 
-def _json_text(alias: str | None, path: _Path, serializer: JsonSerializer) -> str:
+def _json_text(alias: str | None, path: _Path, serializer: JsonSerializer, column: str = "data") -> str:
     """The text of a JSON value, as Marten writes it: ``d.data -> 'Address' ->> 'City'``."""
-    data = f"{alias}.data" if alias else "data"
+    data = f"{alias}.{column}" if alias else column
     if not path:
         return f"{data} #>> '{{}}'"
     *parents, last = (_quote(step.stored(serializer)) for step in path)
@@ -180,8 +181,8 @@ def _json_text(alias: str | None, path: _Path, serializer: JsonSerializer) -> st
 
 def field_sql(mapping: DocumentMapping[Any], field: str, serializer: JsonSerializer, schema: str) -> str:
     """The expression Marten puts in an index on a field."""
-    if field in mapping.duplicated:
-        return field.replace(".", "_")
+    if column := mapping.own_column(field):
+        return column
     return f"({value_sql(mapping, field, serializer, schema)})"
 
 
@@ -378,7 +379,16 @@ class Field(_Expression):
 
     def text(self, compiler: SQLCompiler, **kw: Any) -> str:  # noqa: ANN401
         """The value as it is written in the JSON."""
-        alias, _ = _locate(self._alias, self._path[0].model if self._path else self._root, kw.get("contents"))
+        owner = self._path[0].model if self._path else self._root
+        alias, contents = _locate(self._alias, owner, kw.get("contents"))
+        if isinstance(contents, DocumentMapping) and owner and self._path:
+            marker = contents.metadata_fields.get(str(self._path[0].key))
+            if marker is Metadata.HEADERS:
+                text = _json_text(alias, self._path[1:], _dialect(compiler).serializer, column="headers")
+                return text.replace("%", "%%")
+            if marker is not None:
+                column = f"{alias}.{marker.value}"
+                return f"({column} at time zone 'UTC')::text" if isinstance(self, Moment) else f"{column}::text"
         return _json_text(alias, self._path, _dialect(compiler).serializer).replace("%", "%%")
 
     def _column(self, contents: DocumentMapping[Any] | RecordSource | None) -> str | None:
@@ -395,10 +405,7 @@ class Field(_Expression):
             )
         if isinstance(contents, RecordSource):
             return None
-        path = ".".join(str(step.key) for step in self._path)
-        if path == contents.id_field:
-            return "id"
-        return path.replace(".", "_") if path in contents.duplicated else None
+        return contents.own_column(".".join(str(step.key) for step in self._path))
 
     @override
     def in_(self, other: Any) -> Any:

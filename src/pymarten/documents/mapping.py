@@ -2,7 +2,7 @@
 
 import re
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime
 from enum import Enum, auto
 from types import NoneType, UnionType
@@ -12,8 +12,9 @@ from uuid import UUID
 from pydantic import BaseModel, RootModel
 
 from pymarten.errors import ConfigurationError, SchemaMismatchError
+from pymarten.metadata import OPTIONAL_METADATA, Metadata
 from pymarten.naming import MAX_IDENTIFIER, type_alias
-from pymarten.options import StoreOptions, TenancyStyle
+from pymarten.options import DEFAULT_TENANT, StoreOptions, TenancyStyle
 
 
 class _BigInt:
@@ -113,6 +114,43 @@ def unwrap(annotation: Any, metadata: Iterable[Any] = ()) -> tuple[Any, bool]:  
             return annotation, big
 
 
+def markers(annotation: Any, metadata: Iterable[Any] = ()) -> list[Any]:  # noqa: ANN401
+    """Everything that a type is annotated with, also as part of a union."""
+    found = list(metadata)
+    if get_origin(annotation) is Annotated:
+        found += annotation.__metadata__
+    if get_origin(annotation) in (Union, UnionType, Annotated):
+        for part in get_args(annotation)[: 1 if get_origin(annotation) is Annotated else None]:
+            found += markers(part)
+    return found
+
+
+_METADATA_TYPES: dict[Metadata, type] = {
+    Metadata.LAST_MODIFIED: datetime,
+    Metadata.CREATED_AT: datetime,
+    Metadata.HEADERS: dict,
+    Metadata.DELETED: bool,
+    Metadata.DELETED_AT: datetime,
+}
+
+
+def _metadata_fields(models: Iterable[type[BaseModel]]) -> dict[str, Metadata]:
+    """The fields of these classes that receive metadata."""
+    result: dict[str, Metadata] = {}
+    for model in models:
+        for name, info in model.model_fields.items():
+            for marker in markers(info.annotation, info.metadata):
+                if not isinstance(marker, Metadata):
+                    continue
+                expected = _METADATA_TYPES.get(marker, str)
+                found = field_type(model, name)[0]
+                if (get_origin(found) or found) is not expected:
+                    raise ConfigurationError(f"{model.__name__}.{name} must be of type {expected.__name__}")
+                if result.setdefault(name, marker) is not marker:
+                    raise ConfigurationError(f"{name} of {model.__name__} is other metadata in another class")
+    return result
+
+
 def is_value_type(annotation: object) -> bool:
     """Whether this is a class like ``class OrderId(RootModel[UUID])``, which is stored as the value it holds."""
     return isinstance(annotation, type) and issubclass(annotation, RootModel) and "root" in annotation.model_fields
@@ -164,7 +202,8 @@ class DocumentMapping[T: BaseModel]:
     tenancy: TenancyStyle
     soft_deleted: bool
     concurrency: Concurrency
-    metadata: bool
+    metadata: frozenset[Metadata]
+    """What is recorded besides that which always is."""
     gin_index: bool
     indexes: tuple[Index, ...]
     duplicated: tuple[str, ...]
@@ -179,6 +218,8 @@ class DocumentMapping[T: BaseModel]:
     foreign_keys: tuple[ForeignKey, ...] = ()
     not_indexed: frozenset[str] = frozenset()
     """Those of the duplicated fields that have no index."""
+    metadata_fields: Mapping[str, Metadata] = field(default_factory=dict)
+    """The fields that are filled in from the columns with metadata."""
 
     @property
     def root(self) -> type[BaseModel]:
@@ -250,6 +291,14 @@ class DocumentMapping[T: BaseModel]:
         """The columns that hold a copy of a field, with the path of that field."""
         return {path.replace(".", "_"): path for path in self.duplicated}
 
+    def own_column(self, path: str) -> str | None:
+        """The column that holds a field, unless that is only in the JSON."""
+        if path == self.id_field:
+            return "id"
+        if path in self.metadata_fields:
+            return self.metadata_fields[path].value
+        return path.replace(".", "_") if path in self.duplicated else None
+
     def id_of(self, document: BaseModel) -> Any:  # noqa: ANN401
         """The id as it is stored."""
         return plain(getattr(document, self.id_field))
@@ -293,6 +342,16 @@ class DocumentRegistry:
         """The settings of the table that a class is in, which are those of its base class."""
         return self.mapping_for(self.mapping_for(model).root)
 
+    def session_tenant(self, tenant: str | None) -> str:
+        """The tenant of a session that was asked for with this one."""
+        if self._options.tenancy is TenancyStyle.SINGLE:
+            if tenant is not None and not self.has_tenants:
+                raise ConfigurationError("this store has no tenants")
+            return tenant or DEFAULT_TENANT
+        if not tenant:
+            raise ConfigurationError("this store is multi-tenant, so a session needs a tenant")
+        return tenant
+
     @property
     def has_tenants(self) -> bool:
         return any(mapping.conjoined for mapping in self._mappings.values())
@@ -321,7 +380,7 @@ class DocumentRegistry:
         tenancy: TenancyStyle | None = None,
         soft_deleted: bool = False,
         concurrency: Concurrency = Concurrency.NONE,
-        metadata: bool = False,
+        metadata: bool | Iterable[Metadata] = False,
         gin_index: bool = False,
         indexes: Iterable[Index] = (),
         duplicated: Iterable[str] = (),
@@ -339,7 +398,8 @@ class DocumentRegistry:
         - `soft_deleted` marks deleted documents instead of removing them. The model may have the fields `deleted: bool`
           and `deleted_at: datetime | None`, which are then filled in.
         - `version_field` receives the version if there is `concurrency` control and the model has such a field.
-        - `metadata` records correlation ids, user names, headers and the creation time.
+        - `metadata` records correlation ids, user names, headers and the creation time, or only those that are given.
+          Fields of the model that are annotated with `Metadata` do this too.
         - `duplicated` fields are copied to columns of their own.
         - `dotnet_type` is the full name of the .NET class, if .NET needs to see it.
         - `ignored_indexes` are the names of indexes that others have added, and that must stay when tables are updated.
@@ -366,7 +426,27 @@ class DocumentRegistry:
         internal = {key.field for key in foreign_keys if not isinstance(key.references, str)}
         not_indexed = external - internal - set(duplicated)
         duplicated = tuple(dict.fromkeys((*duplicated, *referring)))
-        for path in (*duplicated, *(field for index in indexes for field in index.fields)):
+        metadata_fields = _metadata_fields(models)
+        requirements = {
+            Metadata.TENANT_ID: (tenancy or self._options.tenancy) is TenancyStyle.CONJOINED,
+            Metadata.DELETED: soft_deleted,
+            Metadata.DELETED_AT: soft_deleted,
+            Metadata.STORED_TYPE: hierarchy is not None,
+        }
+        for name, marker in metadata_fields.items():
+            if not requirements.get(marker, True):
+                raise ConfigurationError(f"{model.__name__} has no {marker.name} for {name}; see `Metadata`")
+            if name in duplicated:
+                raise ConfigurationError(f"{model.__name__}.{name} has a column already, so it cannot be duplicated")
+        if not isinstance(metadata, bool):
+            recorded = frozenset(metadata)
+            if others := recorded - OPTIONAL_METADATA:
+                names = ", ".join(sorted(other.name for other in others))
+                raise ConfigurationError(f"{names} cannot be chosen; see the other settings of {model.__name__}")
+        else:
+            recorded = OPTIONAL_METADATA if metadata else frozenset()
+        recorded |= OPTIONAL_METADATA & set(metadata_fields.values())
+        for path in (*duplicated, *(path for index in indexes for path in index.fields)):
             _check_path(_owner_of(models, path), path)
         has_version = concurrency is not Concurrency.NONE and version_field in model.model_fields
         if has_version:
@@ -383,7 +463,8 @@ class DocumentRegistry:
             tenancy=tenancy or self._options.tenancy,
             soft_deleted=soft_deleted,
             concurrency=concurrency,
-            metadata=metadata,
+            metadata=recorded,
+            metadata_fields=metadata_fields,
             gin_index=gin_index,
             indexes=indexes,
             duplicated=duplicated,

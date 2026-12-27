@@ -7,6 +7,7 @@ from datetime import date
 from enum import Enum, auto
 from heapq import heapify, heappop, heappush
 from itertools import groupby
+from string.templatelib import Template
 from typing import Any
 from uuid import UUID, uuid7
 
@@ -18,8 +19,15 @@ from pydantic import BaseModel
 
 from pymarten.documents.mapping import Concurrency, DocumentMapping, DocumentRegistry, plain
 from pymarten.documents.patching import Patch
-from pymarten.documents.query import Query, Reader, table_clause
-from pymarten.documents.storage import DocumentId, has_numeric_id, known_version, remember_version, set_id
+from pymarten.documents.query import Query, Reader, check_tenant, table_clause
+from pymarten.documents.storage import (
+    DocumentId,
+    has_numeric_id,
+    known_version,
+    remember_version,
+    set_id,
+    show_metadata,
+)
 from pymarten.documents.table import DocumentTable
 from pymarten.errors import (
     ConfigurationError,
@@ -53,41 +61,61 @@ class WriteDocument:
     ignore_conflict: bool = False
     saved: UUID | int | None = field(default=None, init=False)
     """The version in the database, once written."""
+    tenant: str = field(default="", init=False)
+    """The tenant of the session that made the change."""
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(slots=True)
 class DeleteDocument:
     model: type[BaseModel]
     id: DocumentId
     hard: bool = False
+    tenant: str = field(default="", init=False)
+    """The tenant of the session that made the change."""
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(slots=True)
 class DeleteWhere:
     query: Query[Any]
     model: type[BaseModel]
     deletion: Deletion
+    tenant: str = field(default="", init=False)
+    """The tenant of the session that made the change."""
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(slots=True)
 class PatchWhere:
     query: Query[Any]
     model: type[BaseModel]
     patch: Patch[Any]
+    tenant: str = field(default="", init=False)
+    """The tenant of the session that made the change."""
 
 
-type Change = WriteDocument | DeleteDocument | DeleteWhere | PatchWhere
+@dataclass(frozen=True, slots=True)
+class RunSql:
+    """SQL of the user, which can be about anything."""
+
+    statement: Template
+
+
+type DocumentChange = WriteDocument | DeleteDocument | DeleteWhere | PatchWhere
+type Change = DocumentChange | RunSql
 
 
 class DocumentChanges:
     """The pending changes of one session, in the order they were made."""
 
-    def __init__(self, reader: Reader, metadata: SessionMetadata) -> None:
+    def __init__(self, reader: Reader, metadata: SessionMetadata, pending: list[Change] | None = None) -> None:
         self._reader = reader
         self._metadata = metadata
-        self._pending: list[Change] = []
+        self._pending: list[Change] = [] if pending is None else pending
         # A document that is written twice expects, the second time, the version that the first gave it.
-        self._given: dict[int, UUID] = {}
+        self._given: dict[tuple[str, int], UUID] = {}
+
+    def for_reader(self, reader: Reader) -> DocumentChanges:
+        """The same pending changes, for a session of another tenant that adds to them."""
+        return DocumentChanges(reader, self._metadata, self._pending)
 
     def mapping_for[T: BaseModel](self, model: type[T]) -> DocumentMapping[T]:
         return self._reader.storage.registry.mapping_for(model)
@@ -96,6 +124,8 @@ class DocumentChanges:
         for change in changes:
             if isinstance(change, WriteDocument):
                 self._assign_id(change.document)
+            if not isinstance(change, RunSql):
+                change.tenant = self._reader.tenant_id
         self._pending.extend(changes)
 
     @property
@@ -122,8 +152,10 @@ class DocumentChanges:
     async def prepare(self) -> None:
         """Do what cannot be done within the transaction: find or create tables, and reserve numeric ids."""
         for change in self._pending:
-            model = type(change.document) if isinstance(change, WriteDocument) else change.model
-            table = await self._reader.table(model)
+            if isinstance(change, RunSql):
+                continue
+            table = await self._reader.storage.table(_model(change))
+            check_tenant(self._reader.storage.options, table.mapping, change.tenant)
             if isinstance(change, WriteDocument) and has_numeric_id(table.mapping):
                 current = table.mapping.id_of(change.document)
                 if current is None or current <= 0:
@@ -134,15 +166,17 @@ class DocumentChanges:
         self._given.clear()
         async with connection.cursor(row_factory=tuple_row) as cursor:
             # Neighbours that use the same SQL are sent together.
-            for (kind, model), group in groupby(self._in_order(), key=_kind):
-                if kind == "where":
+            for (_, model), group in groupby(self._in_order(), key=_kind):
+                if model is None:
                     for change in group:
                         if isinstance(change, DeleteWhere):
                             await self._delete_where(cursor, change)
                         elif isinstance(change, PatchWhere) and change.patch:
                             await self._patch(cursor, change)
+                        elif isinstance(change, RunSql):
+                            await cursor.execute(change.statement)
                     continue
-                table = await self._reader.table(model)
+                table = await self._reader.storage.table(model)
                 changes = list(group)
                 writes = [change for change in changes if isinstance(change, WriteDocument)]
                 if writes:
@@ -150,21 +184,27 @@ class DocumentChanges:
                 else:
                     deletes = [change for change in changes if isinstance(change, DeleteDocument)]
                     query = table.hard_delete if deletes[0].hard else table.delete
-                    values = [{"id": change.id, "tenant": self._reader.tenant_id} for change in deletes]
+                    values = [{"id": change.id, "tenant": change.tenant} for change in deletes]
                     await cursor.executemany(query, values)
 
-    def _in_order(self) -> Sequence[Change]:
+    def _in_order(self) -> Iterable[Change]:
         """The changes in an order that foreign keys allow, and otherwise that in which they were made."""
+        # It is not known what the user's SQL needs, so everything stays on its side of that.
+        for is_sql, group in groupby(self._pending, key=lambda change: isinstance(change, RunSql)):
+            changes = list(group)
+            yield from changes if is_sql else self._sorted([c for c in changes if not isinstance(c, RunSql)])
+
+    def _sorted(self, changes: Sequence[DocumentChange]) -> Sequence[DocumentChange]:
         registry = self._reader.storage.registry
-        roots = {model: registry.mapping_for(model).root for model in {_model(change) for change in self._pending}}
+        roots = {model: registry.mapping_for(model).root for model in {_model(change) for change in changes}}
         present = set(roots.values())
         needs = {root: _needs(registry, root) & present for root in present}
         if not any(needs.values()):
-            return self._pending
-        order = _Order(len(self._pending))
+            return changes
+        order = _Order(len(changes))
         last: dict[tuple[type[BaseModel], object], int] = {}
         since: dict[type[BaseModel], list[int]] = defaultdict(list)
-        for i, change in enumerate(self._pending):
+        for i, change in enumerate(changes):
             root = roots[_model(change)]
             deletes = _deletes(change)
             # Changes to the same document stay in order, and those with conditions can be about any document.
@@ -187,7 +227,7 @@ class DocumentChanges:
                 order.add(i, ("done", root, other_type))
                 order.add(("done", root, other_type), ("deletable", other_type))
             order.add(("deletable", root), i) if deletes else order.add(i, ("written", root))
-        return [self._pending[i] for i in order.sorted()]
+        return [changes[i] for i in order.sorted()]
 
     def saved(self) -> None:
         """Tell the documents their new versions, now that the transaction is committed."""
@@ -229,9 +269,9 @@ class DocumentChanges:
         values = []
         for change in changes:
             row = self._values(table.mapping, change)
-            if change.expected is None and id(change.document) in self._given:
-                row["expected"] = self._given[id(change.document)]
-            self._given[id(change.document)] = row["version"]
+            if change.expected is None and (change.tenant, id(change.document)) in self._given:
+                row["expected"] = self._given[change.tenant, id(change.document)]
+            self._given[change.tenant, id(change.document)] = row["version"]
             values.append(row)
         await cursor.executemany(query, values, returning=True)
         results = []
@@ -243,11 +283,18 @@ class DocumentChanges:
 
     def _values(self, mapping: DocumentMapping[Any], change: WriteDocument) -> dict[str, Any]:
         document, metadata, serializer = change.document, self._metadata, self._reader.storage.serializer
+        recorded = {
+            "correlation_id": metadata.correlation_id,
+            "causation_id": metadata.causation_id,
+            "last_modified_by": metadata.last_modified_by,
+        }
+        # .NET reads the headers only from the JSON.
+        show_metadata(mapping, document, {**recorded, "headers": dict(metadata.headers) or None})
         expected = change.expected if change.expected is not None else known_version(mapping, document)
         # Without a version field, .NET does not check revisions either.
         revision = expected if change.expected is not None or mapping.version_field else 0
         return {
-            "tenant": self._reader.tenant_id,
+            "tenant": change.tenant,
             "id": mapping.id_of(document),
             "data": serializer.dumps(document),
             "version": uuid7(),
@@ -255,9 +302,7 @@ class DocumentChanges:
             "revision": revision or 0,
             "dotnet_type": mapping.dotnet_type,
             "doc_type": mapping.stored_type,
-            "correlation_id": metadata.correlation_id,
-            "causation_id": metadata.causation_id,
-            "last_modified_by": metadata.last_modified_by,
+            **recorded,
             "headers": serializer.dumps(metadata.headers) if metadata.headers else None,
             **{column: self._field(document, path) for column, path in mapping.duplicated_columns.items()},
         }
@@ -271,7 +316,7 @@ class DocumentChanges:
         return self._reader.storage.serializer.enum_value(value) if isinstance(value, Enum) else value
 
     async def _delete_where(self, cursor: AsyncCursor[Any], change: DeleteWhere) -> None:
-        table = await self._reader.table(change.model)
+        table = await self._reader.storage.table(change.model)
         target = table_clause(table.mapping, table.schema)
         conditions = change.query.where_clauses(target, table.mapping)
         statement: sa.Delete | sa.Update
@@ -284,7 +329,7 @@ class DocumentChanges:
         await cursor.execute(*self._reader.compile(statement, table.mapping))
 
     async def _patch(self, cursor: AsyncCursor[Any], change: PatchWhere) -> None:
-        table = await self._reader.table(change.model)
+        table = await self._reader.storage.table(change.model)
         mapping, metadata = table.mapping, self._metadata
         target = table_clause(mapping, table.schema)
         revisions = mapping.concurrency is Concurrency.REVISIONS
@@ -308,16 +353,16 @@ class DocumentChanges:
                 table.refresh(self._reader.storage.serializer),
                 {
                     "ids": ids,
-                    "tenant": self._reader.tenant_id,
+                    "tenant": change.tenant,
                 },
             )
 
 
-def _model(change: Change) -> type[BaseModel]:
+def _model(change: DocumentChange) -> type[BaseModel]:
     return type(change.document) if isinstance(change, WriteDocument) else change.model
 
 
-def _deletes(change: Change) -> bool:
+def _deletes(change: DocumentChange) -> bool:
     if isinstance(change, DeleteWhere):
         return change.deletion is not Deletion.UNDO_DELETE
     return isinstance(change, DeleteDocument)
@@ -373,14 +418,15 @@ class _Order:
         return result if len(result) == self._count else list(range(self._count))
 
 
-def _kind(change: Change) -> tuple[object, type[BaseModel]]:
+def _kind(change: Change) -> tuple[object, type[BaseModel] | None]:
+    """What changes that can be sent together have in common, with their type if they are about single documents."""
     match change:
         case WriteDocument():
             return change.write, type(change.document)
         case DeleteDocument():
             return ("delete", change.hard), change.model
-        case DeleteWhere() | PatchWhere():
-            return "where", change.model
+        case DeleteWhere() | PatchWhere() | RunSql():
+            return "one by one", None
 
 
 def writes(documents: Iterable[BaseModel], write: Write) -> list[WriteDocument]:

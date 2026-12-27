@@ -27,7 +27,7 @@ from pymarten.events.registry import EventRegistry
 from pymarten.events.subscriptions import DeadLetterEvent
 from pymarten.events.tombstones import TombstoneWriter
 from pymarten.listeners import SessionListener
-from pymarten.options import DEFAULT_TENANT, AutoCreate, StoreOptions, TenancyStyle
+from pymarten.options import AutoCreate, StoreOptions, TenancyStyle
 from pymarten.schema.storage import MartenStorage, update_event_store
 from pymarten.schema.validation import EventSchema, inspect_schema
 from pymarten.serialization import JsonSerializer
@@ -201,10 +201,4 @@ class DocumentStore:
         return self._context, self._storage, self._tombstones
 
     def _tenant(self, tenant: str | None) -> str:
-        if self.options.tenancy is TenancyStyle.SINGLE:
-            if tenant is not None and not self.documents.has_tenants:
-                raise ConfigurationError("this store has no tenants")
-            return tenant or DEFAULT_TENANT
-        if not tenant:
-            raise ConfigurationError("this store is multi-tenant, so a session needs a tenant")
-        return tenant
+        return self.documents.session_tenant(tenant)
