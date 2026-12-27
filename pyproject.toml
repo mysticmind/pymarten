@@ -6,6 +6,7 @@ build-backend = "hatchling.build"
 name = "pymarten"
 version = "0.0.0"
 description = "Marten for Python: a document database and event store on PostgreSQL"
+readme = "README.md"
 requires-python = ">=3.14"
 dependencies = [
     "psycopg[pool]>=3.3",

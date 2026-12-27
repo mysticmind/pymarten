@@ -7,6 +7,7 @@ from enum import Enum, IntEnum
 from typing import Any
 from uuid import UUID, uuid4
 
+import psycopg
 import pytest
 import sqlalchemy as sa
 from pydantic import BaseModel, Field
@@ -17,6 +18,7 @@ from pymarten import (
     ConfigurationError,
     DocumentStore,
     EnumStorage,
+    Index,
     Int64,
     JsonOptions,
     MultipleDocumentsError,
@@ -25,6 +27,7 @@ from pymarten import (
     StoreOptions,
     fields,
 )
+from pymarten.documents.query import table_clause
 from tests.compliance.widgets import Gadget, Widget, persist, persist_five
 from tests.database import MartenDatabases
 
@@ -343,3 +346,31 @@ async def test_mistakes_are_explained(documents: DocumentStore) -> None:
             session.query(Widget).include_deleted()
         with pytest.raises(TypeError, match="only be compared to None"):
             _ = t.address == Address()
+
+
+async def test_conditions_can_use_indexes(documents: DocumentStore, marten_databases: MartenDatabases) -> None:
+    names = ("name", "number", "moment", "color", "address.city")
+    documents.documents.register(Target, gin_index=True, indexes=[Index(name) for name in names])
+    await persist(documents, ONE, TWO, THREE)
+    conditions = {
+        "name": t.name == "steve",
+        "number": t.number.in_([1, 2]),
+        "moment": t.moment > NOON,
+        "color": t.color == Color.RED,
+        "address_city": t.address.city == "Chennai",
+        "data": t.tags.contains("a"),
+    }
+    async with (
+        documents.query_session() as session,
+        await psycopg.AsyncConnection.connect(marten_databases.empty()) as connection,
+    ):
+        await connection.execute("set enable_seqscan = off")
+        for index, condition in conditions.items():
+            query, values = session._reader.compile(
+                sa.select(sa.literal(1))
+                .select_from(table_clause(documents.documents.mapping_for(Target), documents.options.schema))
+                .where(condition),
+                documents.documents.mapping_for(Target),
+            )
+            plan = await (await connection.execute(psycopg.sql.SQL("explain {}").format(query), values)).fetchall()
+            assert f"mt_doc_target_idx_{index}" in str(plan), plan

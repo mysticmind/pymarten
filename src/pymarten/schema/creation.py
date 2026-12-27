@@ -17,36 +17,17 @@ _APPLY_CHANGES_LOCK = 4004
 # Everything in Marten's own schema. The unaccent extension keeps its place.
 _PUBLIC = re.compile(r"\bpublic\b(?!\.unaccent\b)")
 
-_HILO = """
-create table if not exists {schema}.mt_hilo (
-    entity_name varchar not null,
-    hi_value bigint null default 0,
-    constraint pkey_mt_hilo_entity_name primary key (entity_name)
-);
-create or replace function {schema}.mt_get_next_hi(entity varchar) returns bigint as
-$$
-declare
-    next_value bigint;
-begin
-    update {schema}.mt_hilo set hi_value = hi_value + 1 where entity_name = entity returning hi_value into next_value;
-    if not found then
-        insert into {schema}.mt_hilo (entity_name, hi_value) values (entity, 0)
-        on conflict (entity_name) do update set hi_value = {schema}.mt_hilo.hi_value + 1
-        returning hi_value into next_value;
-    end if;
-    return next_value;
-end
-$$
-language plpgsql;
-"""
+
+def _read(name: str, schema: str) -> str:
+    script = files("pymarten.schema").joinpath("sql", f"{name}.sql").read_text("utf-8")
+    return _PUBLIC.sub(schema, script)
 
 
 def _event_script(options: StoreOptions) -> str:
     identity = "guid" if options.stream_identity is StreamIdentity.GUID else "string"
     tenancy = "conjoined" if options.tenancy is TenancyStyle.CONJOINED else "single"
     metadata = "_metadata" if options.event_metadata else ""
-    script = files("pymarten.schema").joinpath("sql", f"{identity}_{tenancy}{metadata}.sql").read_text("utf-8")
-    return _PUBLIC.sub(options.schema, script)
+    return _read(f"{identity}_{tenancy}{metadata}", options.schema)
 
 
 def _script(text: str) -> sql.SQL:
@@ -85,6 +66,6 @@ async def create_document_table(
         helpers, _, _ = _event_script(options).partition("CREATE TABLE")
         await connection.execute(_script(helpers))
     if hilo and not await table_exists(connection, options.schema, "mt_hilo"):
-        await connection.execute(_script(_HILO.format(schema=options.schema)))
+        await connection.execute(_script(_read("hilo", options.schema)))
     if not await table_exists(connection, options.schema, table):
         await connection.execute(_script(";\n".join(statements)))

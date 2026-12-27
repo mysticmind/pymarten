@@ -45,6 +45,11 @@ public static class Bridge
             opts.Events.TenancyStyle = request.Tenant is null ? TenancyStyle.Single : TenancyStyle.Conjoined;
             opts.Events.AddEventType<OrderPlaced>();
             opts.Events.AddEventType<OrderShipped>();
+            if (request.Schema is not null)
+            {
+                opts.DatabaseSchemaName = request.Schema;
+                Documents.Configure(opts, request);
+            }
 
             if (request.Command == "project")
             {
@@ -99,7 +104,7 @@ public static class Bridge
                 return await ReadAsync(session, request);
 
             default:
-                throw new ArgumentException($"Unknown command {request.Command}");
+                return await Documents.HandleAsync(session, request);
         }
 
         return new JsonObject();
@@ -199,7 +204,7 @@ public static class Bridge
 
 public record Request(
     string Command, string Connection, bool StringIds, string? Tenant, string? Stream, string? Taken,
-    EventData[]? Events, int Workers, int SavesPerWorker, int StartLock, int TimeoutSeconds);
+    EventData[]? Events, int Workers, int SavesPerWorker, int StartLock, int TimeoutSeconds, string? Schema, int Number);
 
 public record EventData(string Type, JsonElement Data);
 

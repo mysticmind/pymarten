@@ -29,6 +29,20 @@ foreach (var metadata in new[] { false, true })
     Console.WriteLine(name);
 }
 
+// What numeric document ids need.
+using (var store = DocumentStore.For(opts =>
+{
+    opts.Connection("Host=localhost;Database=unused");
+    opts.Schema.For<Numbered>();
+}))
+{
+    var script = store.Storage.ToDatabaseScript();
+    var start = script.IndexOf("CREATE TABLE IF NOT EXISTS public.mt_hilo", StringComparison.Ordinal);
+    const string end = "LANGUAGE plpgsql;";
+    var stop = script.IndexOf(end, start, StringComparison.Ordinal) + end.Length;
+    await File.WriteAllTextAsync(Path.Combine(output, "hilo.sql"), script[start..stop] + "\n");
+}
+
 using (var store = DocumentStore.For("Host=localhost;Database=unused"))
 {
     Type[] types =
@@ -49,6 +63,7 @@ using (var store = DocumentStore.For("Host=localhost;Database=unused"))
     await File.WriteAllTextAsync(Path.Combine(facts, "type_names.json"), json + "\n");
 }
 
+public class Numbered { public int Id { get; set; } }
 public record Placeholder;
 public record OrderShipped;
 public record Order;

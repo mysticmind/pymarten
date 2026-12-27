@@ -1,8 +1,8 @@
 # PyMarten design
 
-**Status:** in development. Starting streams, appending and reading events work on single and multi-tenant stores with
-Guid or string ids, and failed saves write tombstones. `EventAppendCompliance` is ported, and automated tests exchange
-events with .NET. Not written yet: event metadata (headers, correlation), append notifications and partitioned tables.
+**Status:** in development. The document store and the event store are usable; the README shows how. Phase 2 lacks some
+suites, append notifications and partitioned tables. Phase 3 lacks identity sessions, hierarchies, joins, grouping and
+patching. `tests/parity/plan.toml` lists the suites that are ported in full.
 **Reference:** the released Marten 10.7.0 package, which the tests run. The source in `../marten` is commit `f066b68f7`,
 49 commits later, so it can describe fixes that 10.7.0 lacks. File paths below are relative to that repo.
 
@@ -22,7 +22,7 @@ modern, idiomatic Python.
 |---|---|---|
 | Models | Pydantic v2, behind a swappable serializer | Agreed |
 | Query API | SQLAlchemy-style: `where`, `order_by`, `in_()` | Agreed |
-| SQL generation for queries | SQLAlchemy Core, never its ORM | Pending a prototype (section 8) |
+| SQL generation for queries | SQLAlchemy Core, never its ORM | Adopted (section 8) |
 | JSON format | Settings that mirror the .NET store | Agreed |
 | End goal | Feature, API and storage parity with .NET Marten | Agreed |
 | Marten version | 10.7 only, and only what it recommends | Agreed |
@@ -360,9 +360,11 @@ async with store.query_session() as session:
 src/pymarten/
   store.py            DocumentStore and options
   session.py          unit of work
-  serialization/      JSON settings, Pydantic adapter, serializer protocol
+  connection.py       the connection of a session
+  serialization.py    JSON as .NET writes it
+  documents/          mapping, tables, changes, queries
   events/             registry, append, fetch, aggregation
-  schema/             validation, later creation and migration
+  schema/             validation and creation, later migration
   errors.py
 tools/
   parity_catalog.py   generates the parity catalogues
@@ -374,7 +376,7 @@ tests/
   compat/dotnet/      small .NET app using Marten 10.7
 ```
 
-The first release depends only on psycopg and Pydantic. SQLAlchemy arrives with document queries.
+PyMarten depends on psycopg, Pydantic and SQLAlchemy Core.
 
 ## 7. Testing
 
@@ -433,7 +435,8 @@ These run for each combination of casing, enum storage and stream identity, plus
 hard cases: large and precise decimals, dates with offsets, durations, nulls, enums, nested objects and Unicode.
 
 So far (`tests/compat`), 1 to 4 run for each stream identity and for single and conjoined tenancy, with default JSON
-settings on the latest Postgres. Tombstone rows are compared, and the .NET daemon moves past failed Python saves. The
+settings on the latest Postgres. So do documents, in both directions, and .NET Marten's own schema check accepts the
+tables, indexes and functions that PyMarten creates. Tombstone rows are compared, and the .NET daemon moves past failed Python saves. The
 rest is still to do.
 
 Stored rows and JSON are also compared directly, not only through each side's lenient reader. The schema PyMarten
@@ -444,7 +447,7 @@ creates is compared with Marten's in the same way.
 `ruff` for linting and formatting, `mypy` in strict mode, `pytest`, and `uv`
 with a lock file. CI covers Python 3.14 and 3.15.
 
-## 8. Document queries (later)
+## 8. Documents
 
 ```python
 o = fields(Order)
@@ -467,17 +470,34 @@ Raw SQL is fully supported through template strings, which send values as parame
 orders = await session.query_sql(Order, t"where data ->> 'Carrier' = {carrier}")
 ```
 
-SQLAlchemy Core is adopted only if a prototype shows it can:
+SQLAlchemy Core writes the SQL. Before it was adopted, a prototype showed that it can:
 
 1. Produce the same JSON expressions as Marten, with field names as literals rather than bound parameters, so that
    Postgres can use indexes .NET created.
 2. Handle nested fields, child collections and every casing.
 3. Produce SQL that runs directly through psycopg.
 
-Otherwise a small SQL builder goes behind the same API.
+`fields(Order)` returns SQLAlchemy expressions that look up JSON names when the query runs, because the casing belongs to
+the store and not to the model.
 
 Document writes also need care. Marten 10 no longer creates `mt_upsert_*` functions for documents
-(`docs/documents/storage.md`), so PyMarten must generate equivalent SQL, including version checks.
+(`docs/documents/storage.md`), so PyMarten generates equivalent SQL, including version checks.
+
+**Deliberate differences from .NET Marten 10.7.0**
+
+| Topic | .NET | PyMarten | Why |
+|---|---|---|---|
+| Durations over a day | Casts `1.02:00:00` to an interval, which Postgres reads as 1.02 days | Reads it as a day and two hours | The .NET result is wrong |
+| Integer ids | Assigned by `Store()` | Assigned by `save_changes()` | Reserving them needs the database, and `store` is not async |
+| Optimistic concurrency without a version field | The session remembers the version | The document remembers it | It also works across sessions |
+| Raw SQL on tenanted types | Sees every tenant | Sees the session's tenant | Safety |
+| Type name, if none is registered | Always written | Left as it was | Python does not know the .NET name |
+| Conditions on list items | Often `@>` or JSON path | A subquery; only `contains` uses a GIN index | One form that supports every condition |
+
+A flag that is missing counts as not set, as in .NET, and `!=` leaves out missing values, as .NET 10.7.0 does.
+
+**Safeguards.** The first use of a type compares its table with its registration. Unknown columns are refused, because
+leaving them empty would mislead .NET queries. Unknown JSON properties are kept with the loaded document and written back.
 
 ## 9. Phases
 

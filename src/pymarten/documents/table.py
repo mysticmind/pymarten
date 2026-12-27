@@ -56,7 +56,7 @@ def table_definition(mapping: DocumentMapping[Any], serializer: JsonSerializer, 
     ]
     for index in mapping.indexes:
         kind = "uidx" if index.unique else "idx"
-        name = index.name or f"{mapping.table}_{kind}_{'_'.join(field.replace('.', '_') for field in index.fields)}"
+        name = index.name or f"{mapping.table}_{kind}_{''.join(field.replace('.', '_') for field in index.fields)}"
         expressions = ", ".join(field_sql(mapping, field, serializer, schema) for field in index.fields)
         indexes.append(f"create {'unique ' if index.unique else ''}index {name} on {table} ({expressions})")
     if mapping.gin_index:

@@ -1,0 +1,147 @@
+# PyMarten
+
+[Marten](https://martendb.io) for Python: a document database and event store on PostgreSQL. It uses the same tables and
+JSON as .NET Marten 10.7, so both can work on one database.
+
+**Status:** in development, and ready to try out. Do not use it on production data yet.
+
+Needs Python 3.14 and PostgreSQL. Install it with `pip install <path to this folder> "psycopg[binary]"`.
+
+## Quick start
+
+Save this as `shop.py`, set `DATABASE_URL`, and run it. It creates its own tables.
+
+```python
+import asyncio
+import os
+from datetime import UTC, datetime
+from decimal import Decimal
+from uuid import UUID, uuid7
+
+from pydantic import BaseModel, Field
+
+from pymarten import AutoCreate, DocumentStore, Event, StoreOptions, applies, fields
+
+
+# A document is a Pydantic model with an id.
+class Customer(BaseModel):
+    id: UUID = Field(default_factory=uuid7)
+    name: str
+    city: str
+    joined: datetime
+    tags: list[str] = []
+
+
+# Events are Pydantic models too, and an aggregate is built from them.
+class OrderPlaced(BaseModel):
+    customer_id: UUID
+    total: Decimal
+
+
+class OrderShipped(BaseModel):
+    carrier: str
+
+
+class Order(BaseModel):
+    id: UUID
+    total: Decimal
+    carrier: str | None = None
+
+    @classmethod
+    def create(cls, event: Event[OrderPlaced]) -> Order:
+        return cls(id=event.stream_id, total=event.data.total)
+
+    @applies
+    def on_shipped(self, event: OrderShipped) -> None:
+        self.carrier = event.carrier
+
+
+async def main() -> None:
+    options = StoreOptions(schema="shop", auto_create=AutoCreate.CREATE_ONLY)
+    async with DocumentStore(os.environ["DATABASE_URL"], options) as store:
+        customer = Customer(name="Asha", city="Chennai", joined=datetime.now(UTC), tags=["vip"])
+        order_id = uuid7()
+
+        # Nothing is written until save_changes, which writes everything in one transaction.
+        async with store.lightweight_session() as session:
+            session.store(customer)
+            session.events.start_stream(order_id, OrderPlaced(customer_id=customer.id, total=Decimal("99.50")))
+            await session.save_changes()
+
+        c = fields(Customer)
+        async with store.query_session() as session:
+            print(await session.load(Customer, customer.id))
+            print(
+                await session.query(Customer)
+                .where(c.city == "Chennai", c.tags.contains("vip"))
+                .order_by(c.joined.desc())
+                .limit(10)
+                .to_list()
+            )
+
+        # Saving fails with a ConcurrencyError if someone else changed the order in the meantime.
+        async with store.lightweight_session() as session:
+            stream = await session.events.fetch_for_writing(Order, order_id)
+            if stream.aggregate and not stream.aggregate.carrier:
+                stream.append(OrderShipped(carrier="DHL"))
+            await session.save_changes()
+            print(await session.events.aggregate_stream(Order, order_id))
+
+
+asyncio.run(main())
+```
+
+## Documents
+
+| To | Write |
+|---|---|
+| Save | `session.store(doc)`, or `insert` and `update` to insist that it is new or exists |
+| Read by id | `await session.load(Customer, id)`, `load_many(Customer, ids)` |
+| Delete | `session.delete(doc)`, `delete(Customer, id)`, `delete_where(Customer, c.city == "Pune")` |
+| Search | `session.query(Customer).where(...).order_by(...).limit(...)`, then `to_list()`, `first()`, `one()`, `count()`, `exists()`, `to_page(1, size=20)`, `sum(...)` |
+| Pick values | `.select(c.name, c.city).distinct()` |
+| Use SQL | ``await session.query_sql(Customer, t"where d.data ->> 'City' = {city}")`` |
+
+Conditions are SQLAlchemy expressions: `==`, `<`, `in_`, `is_(None)`, `contains`, `istartswith`, `sqlalchemy.or_(...)`,
+`~condition`. Reach into nested objects with `c.address.city`, and into lists with
+`c.orders.any(lambda order: order.total > 100)`.
+
+Types that need settings are registered before they are used:
+
+```python
+store.documents.register(
+    Customer,
+    soft_deleted=True,
+    concurrency=Concurrency.OPTIMISTIC,
+    indexes=[Index("city"), Index("name", unique=True)],
+)
+```
+
+## Events
+
+| To | Write |
+|---|---|
+| Start or extend a stream | `session.events.start_stream(id, *events)`, `append(id, *events)` |
+| Change a stream safely | `fetch_for_writing(Order, id)`, or `fetch_for_exclusive_writing` to lock it |
+| Read | `fetch_stream(id)`, `aggregate_stream(Order, id, version=3)`, `fetch_stream_state(id)` |
+
+An application that only reads must name its event types first: `store.events.register(OrderPlaced, OrderShipped)`.
+
+## Sharing a database with .NET Marten
+
+- Leave `auto_create` at its default, so that .NET alone manages the schema.
+- `StoreOptions` must match the .NET store: `schema`, `stream_identity`, `tenancy`, and `json` for casing and enums.
+- Register each document type with the settings it has in .NET. PyMarten refuses tables that do not fit.
+- **Inline projections do not run for events that Python appends.** Make them async in .NET first; see
+  [the design](docs/design.md#inline-projections).
+- Properties that your model does not have are kept when you save a document you loaded.
+
+## Not there yet
+
+Projections and the async daemon, identity map and dirty-tracking sessions, document hierarchies, joins and grouping in
+queries (use SQL), full-text search, patching, partitioned tables, and changing tables that already exist.
+
+## Development
+
+`uv run pytest` needs Docker, and the .NET 10 SDK for the tests against .NET Marten. The design is in
+[docs/design.md](docs/design.md).

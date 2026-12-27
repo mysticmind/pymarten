@@ -45,7 +45,7 @@ class DotnetMarten:
         stream: StreamId | None = None,
         taken: StreamId | None = None,
         events: Sequence[tuple[str, dict[str, Any]]] = (),
-        **settings: int,
+        **settings: int | str,
     ) -> dict[str, Any]:
         database = conninfo_to_dict(conninfo)
         request = {
