@@ -8,6 +8,7 @@
 ported = [
     "AggregateToLinqOperatorCompliance",
     "AggregateToManyCompliance",
+    "BinaryDocumentCompliance",
     "BinaryEventSerializationCompliance",
     "CompositeProjectionCompliance",
     "DaemonErrorHandlingCompliance",

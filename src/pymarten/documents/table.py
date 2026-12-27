@@ -10,6 +10,7 @@ from pymarten.documents.expressions import DOCUMENT, column_type, value_sql
 from pymarten.documents.index_sql import index_statements
 from pymarten.documents.indexes import VectorIndex
 from pymarten.documents.mapping import (
+    BINARY_COLUMN,
     ROOT_TYPE,
     CascadeAction,
     Concurrency,
@@ -110,6 +111,7 @@ def document_table(registry: DocumentRegistry, mapping: DocumentMapping[Any], se
         },
         **({"mt_doc_type": f"varchar null default '{ROOT_TYPE}'"} if mapping.hierarchy else {}),
         **(_SOFT_DELETE if mapping.soft_deleted else {}),
+        **({BINARY_COLUMN: "bytea null"} if mapping.binary_field else {}),
     }
     body = ", ".join(f"{name} {definition}" for name, definition in columns.items())
     key_name = shorten(f"pkey_{mapping.table}_{'_'.join(key)}")
@@ -183,7 +185,7 @@ def _problems(mapping: DocumentMapping[Any], columns: dict[str, str]) -> list[st
         problems.append("it has no version column")
     if has("mt_doc_type") != (mapping.hierarchy is not None):
         problems.append(f"it {'has' if has('mt_doc_type') else 'does not have'} a column for subclasses")
-    duplicated = set(mapping.duplicated_columns)
+    duplicated = {*mapping.duplicated_columns, *([BINARY_COLUMN] if mapping.binary_field else [])}
     needed = duplicated | {marker.value for marker in mapping.metadata_fields.values()}
     if missing := needed - columns.keys():
         problems.append(f"it has no column {', '.join(sorted(missing))}")
@@ -212,7 +214,8 @@ class DocumentTable[T: Any]:
         doc_type = ("mt_doc_type",) if self.mapping.hierarchy else ()
         soft_delete = _SOFT_DELETE if self.mapping.soft_deleted else ()
         metadata = (marker.value for marker in self.mapping.metadata_fields.values())
-        return tuple(dict.fromkeys((*doc_type, *version, *soft_delete, *metadata)))
+        binary = (BINARY_COLUMN,) if self.mapping.binary_field else ()
+        return tuple(dict.fromkeys((*doc_type, *version, *soft_delete, *metadata, *binary)))
 
     @cached_property
     def _values(self) -> dict[str, str]:
@@ -234,6 +237,7 @@ class DocumentTable[T: Any]:
             "mt_doc_type": "%(doc_type)s",
             "mt_deleted": "false",
             "mt_deleted_at": "null",
+            BINARY_COLUMN: "%(binary)s",
         }
         return {column: value for column, value in values.items() if column in self.columns}
 

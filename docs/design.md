@@ -242,7 +242,7 @@ gives the script to undo a migration. The rules are those of Weasel 10.5, Marten
 - `AutoCreate.NONE` counts as `CREATE_OR_UPDATE` when changes are asked for explicitly.
 
 A migration is one transaction per call, under the advisory lock of .NET (4004). It refuses to touch what .NET made for
-features that PyMarten does not have: partitions, binary documents, and other parameters of the append
+features that PyMarten does not have: partitions, and other parameters of the append
 function. `AutoCreate.ALL` never replaces the tables of the event store.
 
 A database has one schema owner. Marten's migration can drop columns it does not expect, as its version 10 migration
@@ -552,6 +552,8 @@ see it.
 | `ApplyEventDataMasking` | `IncludeStream` with a filter, `IncludeEvents` | Conditions on `Event`, at least one | One way to say which events |
 | Rewriting events | Also as a job of Wolverine, with its cursor in `mt_event_range_marks` | Only as a call, which reports its cursor | There is no Wolverine for Python |
 | Upcasting binary events | Not possible | Possible from the old class | The function gets an object, whatever its format was |
+| Binary documents | `BinaryData` of an `IBinaryDocument`; selecting only that fails | Any field of type `BinaryData` | Fields have Python names, and types can say how they are stored |
+| Bytes of a document type inside an event or another document | Lost | Text in the JSON, as for other bytes | Data must not get lost |
 | Conditions on the data of binary events | Find nothing | Refused | The database cannot look into the data |
 | Overwriting an event that does not exist | Does nothing | `EventNotFoundError` | A correction must not get lost |
 | Vector searches | Methods for documents with and without the distance; a wrong length is an error of its own | `vector_search` always returns matches with their `distance` | One way to search |

@@ -30,7 +30,7 @@ from pymarten.documents.expressions import (
     whole,
 )
 from pymarten.documents.indexes import VectorDistance
-from pymarten.documents.mapping import DocumentMapping
+from pymarten.documents.mapping import BINARY_COLUMN, DocumentMapping
 from pymarten.documents.search import TextMatch
 from pymarten.documents.storage import DocumentId, DocumentStorage
 from pymarten.documents.table import DocumentTable
@@ -130,6 +130,7 @@ _COLUMN_TYPES: dict[str, sa.types.TypeEngine[Any]] = {
     "mt_created_at": sa.DateTime(timezone=True),
     "mt_dotnet_type": sa.String(),
     "headers": JSONB(),
+    BINARY_COLUMN: sa.LargeBinary(),
 }
 
 
@@ -138,6 +139,7 @@ def table_clause(mapping: DocumentMapping[Any], schema: str, alias: str = DOCUME
     names = (
         *("tenant_id", "id", "data", "mt_last_modified", "mt_version", "mt_doc_type", "mt_deleted", "mt_deleted_at"),
         *("correlation_id", "causation_id", "last_modified_by", "mt_created_at", "mt_dotnet_type", "headers"),
+        BINARY_COLUMN,
     )
     columns = [sa.column(name, _COLUMN_TYPES.get(name)) for name in names]
     return cast("sa.Alias", sa.alias(sa.table(mapping.table, *columns, schema=schema), name=alias))

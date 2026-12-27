@@ -71,6 +71,7 @@ public static class Bridge
             else if (request.Command == "listen") Listening.Configure(opts, request, log);
             else if (request.Command == "compact") Compacting.Configure(opts, request);
             else if (request.Command == "binary") BinaryEvents.Configure(opts);
+            else if (request.Command == "binary_documents") BinaryDocuments.Configure(opts, request);
             else if (request.Command == "patch") Patches.Configure(opts, request);
             else if (request.Command == "typed_ids") TypedIds.Configure(opts, request);
             else if (request.Command == "foreign_keys") ForeignKeys.Configure(opts, request);
@@ -272,6 +273,9 @@ public static class Bridge
 
             case "binary":
                 return await BinaryEvents.HandleAsync(session, request);
+
+            case "binary_documents":
+                return await BinaryDocuments.HandleAsync(session);
 
             case "patch":
                 return await Patches.HandleAsync(session, request);

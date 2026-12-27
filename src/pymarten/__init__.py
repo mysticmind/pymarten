@@ -11,7 +11,7 @@ from pymarten.documents.indexes import (
     VectorDistance,
     VectorIndex,
 )
-from pymarten.documents.mapping import CascadeAction, Concurrency, ForeignKey, Int64
+from pymarten.documents.mapping import BinaryData, CascadeAction, Concurrency, ForeignKey, Int64
 from pymarten.documents.patching import Patch
 from pymarten.documents.query import DocumentMetadata, Page, Query
 from pymarten.documents.search import TextSearch, text_search
@@ -91,6 +91,7 @@ __all__ = [
     "Archived",
     "ArchivedStreamError",
     "AutoCreate",
+    "BinaryData",
     "CascadeAction",
     "Casing",
     "ChangeListener",

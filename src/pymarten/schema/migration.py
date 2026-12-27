@@ -28,7 +28,7 @@ _APPLY_CHANGES_LOCK = 4004
 _VERSION = "mt_version"
 _NEVER_DROPPED = {
     "mt_doc_type": "holds documents of several classes; register its model with `subclasses`",
-    "mt_binary": "uses binary documents, which are not supported yet",
+    "mt_binary": "holds the bytes of documents; give its model a field of type `BinaryData`",
 }
 
 

@@ -175,6 +175,9 @@ session.metadata.last_modified_by = "alice"
 One session can change the data of several tenants, all in one transaction: `session.for_tenant("acme").store(order)`.
 Your own SQL can be part of it too: `session.queue_sql(t"update stock set count = count - 1 where item = {item}")`.
 
+A field of type `BinaryData` holds a file or other large content. It is stored as bytes in a column of its own instead of
+in the JSON.
+
 Ids are UUIDs, strings, integers or dates. `class CustomerId(RootModel[UUID], frozen=True)` gives them a type of their own.
 
 ## Events

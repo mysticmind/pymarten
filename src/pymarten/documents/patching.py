@@ -188,6 +188,9 @@ class Patch[T]:
             raise ConfigurationError(f"{part!r} is not a part of a document; use fields() or the name of a property")
         if names == [self._serializer.name_of(self._mapping.model, self._mapping.id_field)]:
             raise ConfigurationError(f"the id of a {self._mapping.model.__name__} cannot be changed")
+        binary = self._mapping.binary_field
+        if binary and names[0] == self._serializer.name_of(self._mapping.model, binary):
+            raise ConfigurationError(f"{binary} is not in the JSON, so a patch cannot change it")
         return names
 
     def _item(self, part: Part, value: object) -> object:

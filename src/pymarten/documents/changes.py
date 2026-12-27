@@ -296,7 +296,8 @@ class DocumentChanges:
         return {
             "tenant": change.tenant,
             "id": mapping.id_of(document),
-            "data": serializer.dumps(document),
+            "data": serializer.dump_document(document, mapping.binary_field),
+            "binary": getattr(document, mapping.binary_field) if mapping.binary_field else None,
             "version": uuid7(),
             "expected": expected,
             "revision": revision or 0,

@@ -1,7 +1,7 @@
 """How each document type is stored."""
 
 import re
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime
 from enum import Enum, auto
@@ -26,6 +26,25 @@ type_is_bigint = _BigInt()
 Int64 = Annotated[int, type_is_bigint]
 """An integer that may not fit in 32 bits: a `long` in .NET, and a `bigint` in PostgreSQL."""
 
+
+class _Binary:
+    """Marks a field that is stored outside of the JSON."""
+
+
+_stored_as_bytes = _Binary()
+BinaryData = Annotated[bytes | None, _stored_as_bytes]
+"""The large content of a document, such as a file. It gets a column of its own, `mt_binary`, instead of becoming text
+in the JSON::
+
+    class StoredFile(BaseModel):
+        id: UUID
+        name: str
+        content: BinaryData = None
+
+A document can have one such field. In .NET, that is `BinaryData` of an `IBinaryDocument`.
+"""
+
+BINARY_COLUMN = "mt_binary"
 
 ROOT_TYPE = "BASE"
 """What the rows of a hierarchy have for documents of its base class."""
@@ -136,6 +155,21 @@ def _metadata_fields(models: Iterable[type[BaseModel]]) -> dict[str, Metadata]:
     return result
 
 
+def _binary_field(models: Sequence[type[BaseModel]]) -> str | None:
+    """The field that is stored as bytes. The first class is the base class of the others."""
+    found = [
+        name
+        for model in models
+        for name, info in model.model_fields.items()
+        if _stored_as_bytes in markers(info.annotation, info.metadata)
+    ]
+    if len(set(found)) > 1:
+        raise ConfigurationError(f"{models[0].__name__} can only have one field of type BinaryData, not {set(found)}")
+    if found and len(found) < len(models):
+        raise ConfigurationError(f"{models[0].__name__} itself must have the field {found[0]}, not only a subclass")
+    return found[0] if found else None
+
+
 def is_value_type(annotation: object) -> bool:
     """Whether this is a class like ``class OrderId(RootModel[UUID])``, which is stored as the value it holds."""
     return isinstance(annotation, type) and issubclass(annotation, RootModel) and "root" in annotation.model_fields
@@ -205,6 +239,8 @@ class DocumentMapping[T: BaseModel]:
     """Those of the duplicated fields that have no index."""
     metadata_fields: Mapping[str, Metadata] = field(default_factory=dict)
     """The fields that are filled in from the columns with metadata."""
+    binary_field: str | None = None
+    """The field that has a column of its own, and is not in the JSON."""
 
     @property
     def root(self) -> type[BaseModel]:
@@ -280,6 +316,8 @@ class DocumentMapping[T: BaseModel]:
         """The column that holds a field, unless that is only in the JSON."""
         if path == self.id_field:
             return "id"
+        if path == self.binary_field:
+            return BINARY_COLUMN
         if path in self.metadata_fields:
             return self.metadata_fields[path].value
         return path.replace(".", "_") if path in self.duplicated else None
@@ -437,6 +475,11 @@ class DocumentRegistry:
         recorded |= OPTIONAL_METADATA & {*metadata_fields.values(), *indexed}
         for path in (*duplicated, *(path for path in indexed if not isinstance(path, Metadata))):
             _check_path(_owner_of(models, path), path)
+        binary_field = _binary_field(models)
+        if binary_field in (*duplicated, *indexed):
+            raise ConfigurationError(
+                f"{model.__name__}.{binary_field} is binary, so it cannot be duplicated or indexed"
+            )
         has_version = concurrency is not Concurrency.NONE and version_field in model.model_fields
         if has_version:
             expected = int if concurrency is Concurrency.REVISIONS else UUID
@@ -454,6 +497,7 @@ class DocumentRegistry:
             concurrency=concurrency,
             metadata=recorded,
             metadata_fields=metadata_fields,
+            binary_field=binary_field,
             gin_index=gin_index,
             indexes=indexes,
             duplicated=duplicated,

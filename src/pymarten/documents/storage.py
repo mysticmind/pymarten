@@ -13,7 +13,7 @@ from psycopg import AsyncConnection
 from pydantic import BaseModel, RootModel
 
 from pymarten.documents.expressions import MartenDialect
-from pymarten.documents.mapping import DocumentMapping, DocumentRegistry, as_declared, field_type, plain
+from pymarten.documents.mapping import BINARY_COLUMN, DocumentMapping, DocumentRegistry, as_declared, field_type, plain
 from pymarten.documents.table import DocumentTable, open_table
 from pymarten.errors import ConfigurationError
 from pymarten.options import StoreOptions
@@ -112,7 +112,9 @@ class DocumentStorage:
         mapping = table.mapping
         columns = dict(zip(table.selected, values, strict=True))
         model: Any = mapping.class_of(columns["mt_doc_type"]) if mapping.hierarchy else mapping.model
-        document: T = self.serializer.load_document(model, text)
+        document: T = self.serializer.load_document(
+            model, text, {mapping.binary_field: columns[BINARY_COLUMN]} if mapping.binary_field else {}
+        )
         if "mt_version" in columns:
             remember_version(mapping, document, columns["mt_version"])
         if mapping.soft_deleted:

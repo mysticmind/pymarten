@@ -116,17 +116,22 @@ class JsonSerializer:
             case _:
                 raise SerializationError(f"cannot write a {type(value).__name__} as JSON")
 
-    def loads[M: BaseModel](self, model: type[M], text: str) -> M:
-        """Read a model from JSON text."""
+    def dump_document(self, document: BaseModel, without: str | None) -> str:
+        """Write a document as JSON text, except for one of its fields."""
+        return self._dump_model(document, without)
+
+    def loads[M: BaseModel](self, model: type[M], text: str, given: Mapping[str, object] | None = None) -> M:
+        """Read a model from JSON text, except for the fields whose values are given."""
         data = json.loads(text, parse_float=Decimal)
         try:
-            return model.model_validate(self._to_python(model, data), by_name=True, by_alias=False)
+            fields = {**self._to_python(model, data), **given} if given else self._to_python(model, data)
+            return model.model_validate(fields, by_name=True, by_alias=False)
         except ValidationError as error:
             raise SerializationError(f"stored JSON is not a valid {model.__name__}: {error}") from error
 
-    def load_document[M: BaseModel](self, model: type[M], text: str) -> M:
+    def load_document[M: BaseModel](self, model: type[M], text: str, given: Mapping[str, object] | None = None) -> M:
         """Read a model, and remember stored properties it does not know so that saving it does not remove them."""
-        document = self.loads(model, text)
+        document = self.loads(model, text, given)
         self._keep_unknown(document, json.loads(text, parse_float=Decimal))
         return document
 
@@ -170,11 +175,11 @@ class JsonSerializer:
         body = ",".join(f"{json.dumps(key, ensure_ascii=False)}:{self.dumps(item)}" for key, item in items.items())
         return f"{{{body}}}"
 
-    def _dump_model(self, model: BaseModel) -> str:
+    def _dump_model(self, model: BaseModel, without: str | None = None) -> str:
         cls = type(model)
         _check_serializers(cls)
         names = self._field_names(cls)
-        items = {names[field]: getattr(model, field) for field in names}
+        items = {names[field]: getattr(model, field) for field in names if field != without}
         unknown = {**model.__dict__.get(_UNKNOWN, {}), **(model.__pydantic_extra__ or {})}
         return self._dump_object({**items, **{key: item for key, item in unknown.items() if key not in items}})
 
