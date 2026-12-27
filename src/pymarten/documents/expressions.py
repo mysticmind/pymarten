@@ -6,6 +6,7 @@
 The JSON names depend on the store's settings, so they are only looked up when a query runs.
 """
 
+import re
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
@@ -29,6 +30,9 @@ from pymarten.serialization import JsonSerializer
 
 DOCUMENT = "d"
 """The alias of the document table, as in Marten. Raw SQL conditions can use it."""
+
+EACH = "each_"
+"""What the aliases of joined items of lists start with."""
 
 
 class MartenDialect(PGDialect_psycopg):
@@ -227,6 +231,8 @@ class Joined:
     """The document types, by the aliases of their tables. The first is the one that the query is for."""
     named: frozenset[str]
     """The aliases that the user chose. Only fields with the same alias are meant for these."""
+    items: frozenset[str] = frozenset()
+    """The aliases of lists whose items are joined."""
 
     @property
     def model(self) -> type[BaseModel]:
@@ -252,6 +258,8 @@ def _locate(
     alias: str, owner: type[BaseModel] | None, contents: Contents | None
 ) -> tuple[str, DocumentMapping[Any] | RecordSource | None]:
     """The alias of the table that a field is in, and what that holds."""
+    if alias.startswith(EACH) and not (isinstance(contents, Joined) and alias in contents.items):
+        raise ConfigurationError("this query does not have these items of a list yet; join() what each() returned")
     if isinstance(contents, Joined):
         if alias == DOCUMENT:
             alias = contents.alias_for(owner)
@@ -282,12 +290,19 @@ def _dialect(compiler: SQLCompiler) -> MartenDialect:
 
 
 class Condition(_Expression):
-    """A condition made of SQL text and other expressions."""
+    """A condition, or something else, made of SQL text and other expressions."""
 
     inherit_cache = False
-    type = sa.Boolean()
+    type: sa.types.TypeEngine[Any] = sa.Boolean()
 
-    def __init__(self, template: str, *parts: sa.ColumnElement[Any] | sa.TextClause) -> None:
+    def __init__(
+        self,
+        template: str,
+        *parts: sa.ColumnElement[Any] | sa.TextClause,
+        sql_type: sa.types.TypeEngine[Any] | None = None,
+    ) -> None:
+        if sql_type is not None:
+            self.type = sql_type
         self._template = template
         self._parts = parts
 
@@ -296,10 +311,31 @@ class Condition(_Expression):
         return self._template.format(*(compiler.process(part, **kw) for part in self._parts))
 
 
+class DatePart(_Expression):
+    """A part of a moment as it was written, so at the offset of the value itself, like Python's own attributes."""
+
+    inherit_cache = False
+    type = sa.Integer()
+
+    def __init__(self, moment: Field, part: str, clock: str) -> None:
+        self._moment = moment
+        self._part = part
+        self._clock = clock
+
+    @override
+    def write(self, compiler: SQLCompiler, **kw: Any) -> str:
+        # A column of its own would hold the moment without its offset.
+        wall_clock = f"CAST({self._moment.text(compiler, **kw)} as {self._clock})"
+        extracted = f"extract({self._part} from {wall_clock})"
+        return f"floor({extracted})::integer" if self._part == "second" else f"{extracted}::integer"
+
+
 class Field(_Expression):
     """A single value in a document. It supports SQLAlchemy's operators, such as ``==``, ``>``, ``is_`` and ``desc``."""
 
     inherit_cache = False
+    source: Items | None = None
+    """The list, if this is what each() returned."""
 
     def __init__(
         self,
@@ -335,10 +371,15 @@ class Field(_Expression):
             raise ConfigurationError(f"nothing in this query has the alias {alias!r}; join it")
         if column := self._column(contents):
             return f"{alias}.{column}"
-        text = _json_text(alias, self._path, dialect.serializer).replace("%", "%%")
+        text = self.text(compiler, **kw)
         scalar = _scalar(self.annotation, big=self._big, enums=dialect.serializer.enums)
         converted = scalar.convert(text, dialect.marten_schema)
         return f"({converted})" if converted is text else converted
+
+    def text(self, compiler: SQLCompiler, **kw: Any) -> str:  # noqa: ANN401
+        """The value as it is written in the JSON."""
+        alias, _ = _locate(self._alias, self._path[0].model if self._path else self._root, kw.get("contents"))
+        return _json_text(alias, self._path, _dialect(compiler).serializer).replace("%", "%%")
 
     def _column(self, contents: DocumentMapping[Any] | RecordSource | None) -> str | None:
         """The column that holds this value, if it has one of its own."""
@@ -362,8 +403,14 @@ class Field(_Expression):
     @override
     def in_(self, other: Any) -> Any:
         """Whether the value is one of those given."""
-        values = sa.bindparam(None, list(other), ARRAY(self.type), unique=True)
+        values = sa.bindparam(None, [self._same_type(value) for value in other], ARRAY(self.type), unique=True)
         return Condition("({} = ANY ({}))", self, values)
+
+    def _same_type(self, value: object) -> object:
+        """psycopg wants all numbers of a list to have the same type."""
+        if self.annotation is float and isinstance(value, int):
+            return float(value)
+        return Decimal(str(value)) if self.annotation is Decimal and isinstance(value, int | float) else value
 
     @override
     def not_in(self, other: Any) -> Any:
@@ -400,6 +447,44 @@ class Field(_Expression):
         return self.is_not(sa.true()) if self.annotation is bool else super()._negate()
 
 
+class Moment(Field):
+    """A date, a time, or both. Its parts are attributes, as in Python."""
+
+    inherit_cache = False
+
+    def _part(self, name: str, *kinds: type) -> DatePart:
+        for kind, clock in ((datetime, "timestamp without time zone"), (date, "date"), (time, "time")):
+            if issubclass(self.annotation, kind):
+                if kind not in kinds:
+                    break
+                return DatePart(self, name, clock)
+        raise AttributeError(f"a {self.annotation.__name__} has no {name}")
+
+    @property
+    def year(self) -> DatePart:
+        return self._part("year", datetime, date)
+
+    @property
+    def month(self) -> DatePart:
+        return self._part("month", datetime, date)
+
+    @property
+    def day(self) -> DatePart:
+        return self._part("day", datetime, date)
+
+    @property
+    def hour(self) -> DatePart:
+        return self._part("hour", datetime, time)
+
+    @property
+    def minute(self) -> DatePart:
+        return self._part("minute", datetime, time)
+
+    @property
+    def second(self) -> DatePart:
+        return self._part("second", datetime, time)
+
+
 class _Holds(_Expression):
     """Whether a list in a document holds a value. Marten writes this so that a GIN index can answer it."""
 
@@ -420,13 +505,15 @@ class _Holds(_Expression):
             if isinstance(key, int):
                 raise ConfigurationError("contains() cannot be used inside a position of a list")
             value = {key: value}
-        alias, _ = _locate(self._alias, self._path[0].model, kw.get("contents"))
+        alias, _ = _locate(self._alias, self._path[0].model if self._path else None, kw.get("contents"))
         text = compiler.process(sa.bindparam(None, serializer.dumps(value), sa.Text(), unique=True), **kw)
         return f"({alias}.data @> CAST({text} as jsonb))"
 
 
 class Items:
     """A list in a document."""
+
+    source: Items | None = None
 
     def __init__(self, alias: str, path: _Path, item: Any) -> None:  # noqa: ANN401
         self._alias = alias
@@ -445,11 +532,15 @@ class Items:
         """
         if condition is None:
             return Condition("(coalesce({}, 0) > 0)", self.length())
-        return self._exists("EXISTS", condition, "{1}")
+        return self._select("(EXISTS (SELECT 1 FROM {source} WHERE {{1}}))", condition)
 
     def all(self, condition: Callable[[Any], Predicate]) -> Condition:
         """Whether every item meets a condition. This is true of an empty list."""
-        return self._exists("NOT EXISTS", condition, "({1}) IS NOT TRUE")
+        return self._select("(NOT EXISTS (SELECT 1 FROM {source} WHERE ({{1}}) IS NOT TRUE))", condition)
+
+    def count(self, condition: Callable[[Any], Predicate]) -> Condition:
+        """How many items meet a condition."""
+        return self._select("(SELECT count(*) FROM {source} WHERE {{1}})", condition, sa.Integer())
 
     def length(self) -> sa.ColumnElement[int]:
         return sa.func.jsonb_array_length(sa.cast(self.whole(), JSONB), type_=sa.Integer())
@@ -462,16 +553,30 @@ class Items:
     def whole(self) -> Field:
         return Field(self._alias, None, self._path, str, big=False)
 
-    def _exists(self, exists: str, condition: Callable[[Any], Predicate], where: str) -> Condition:
+    def _select(
+        self, query: str, condition: Callable[[Any], Predicate], sql_type: sa.types.TypeEngine[Any] | None = None
+    ) -> Condition:
         # Each level of nesting has an alias of its own, so that a condition can also use the levels around it.
-        alias = f"{'' if self._alias == DOCUMENT else self._alias}i"
+        alias = "i" if self._alias == DOCUMENT else f"i_{self._alias}"
         item = _member(alias, None, (), self._item)
         source = f"jsonb_array_elements(CAST({{0}} as jsonb)) AS {alias}(data)"
-        return Condition(f"({exists} (SELECT 1 FROM {source} WHERE {where}))", self.whole(), condition(item))
+        return Condition(query.format(source=source), self.whole(), condition(item), sql_type=sql_type)
+
+    def each(self, alias: str | None) -> Any:  # noqa: ANN401
+        """Stands for every item, in a query that joins these."""
+        if alias is None:
+            model = self._path[0].model if self._path else None
+            names = [model.__name__] if model else [self._alias.removeprefix(EACH)]
+            alias = re.sub(r"\W+", "_", "_".join([*names, *(str(step.key) for step in self._path)])).lower()
+        item = _member(f"{EACH}{alias}", None, (), self._item)
+        item.source = self
+        return item
 
 
 class Entries:
     """A dictionary in a document."""
+
+    source: Items | None = None
 
     def __init__(self, alias: str, path: _Path, annotation: Any) -> None:  # noqa: ANN401
         self._alias = alias
@@ -492,13 +597,14 @@ class Entries:
 class Fields:
     """The fields of a model, as attributes. Compare it to `None` to test whether there is an object at all."""
 
-    __slots__ = ("_alias", "_model", "_path", "_root")
+    __slots__ = ("_alias", "_model", "_path", "_root", "source")
 
     def __init__(self, alias: str, root: type[BaseModel] | None, path: _Path, model: type[BaseModel]) -> None:
         self._alias = alias
         self._root = root
         self._path = path
         self._model = model
+        self.source: Items | None = None
 
     def __getattr__(self, name: str) -> Any:  # noqa: ANN401
         if name not in self._model.model_fields:
@@ -541,6 +647,10 @@ def root_of(value: object) -> tuple[str, type[BaseModel]] | None:
     return None
 
 
+def alias_of(value: Field | Fields | Items | Entries) -> str:
+    return value._alias
+
+
 def annotation_of(value: Fields | Items | Entries) -> Any:  # noqa: ANN401
     return value._model if isinstance(value, Fields) else value.annotation
 
@@ -560,4 +670,7 @@ def _member(
         return Items(alias, path, args[0])
     if origin is dict:
         return Entries(alias, path, python_type)
-    return Field(alias, root, path, python_type, big=big, value_type=value_type_of(annotation))
+    is_moment = isinstance(python_type, type) and issubclass(python_type, date | time)
+    return (Moment if is_moment else Field)(
+        alias, root, path, python_type, big=big, value_type=value_type_of(annotation)
+    )

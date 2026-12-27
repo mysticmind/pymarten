@@ -104,6 +104,10 @@ asyncio.run(main())
 | Pick values | `.select(c.name, c.city).distinct()` |
 | Group | `session.query(Customer).group_by(c.city).having(func.count() > 1).select(c.city, func.count())`, with SQLAlchemy's `func` |
 | Join | `session.query(Customer).join(Order, o.customer_id == c.id).select(c, o.total)`, or `outer_join` |
+| Items of lists | `line = each(o.lines)`, then `session.query(Order).join(line).select(o.id, line.quantity)` |
+| Make objects | `.select_as(Summary, name=c.name, city=c.city)` |
+| One per value | `.distinct_on(o.customer_id).order_by(o.placed_at.desc())` |
+| Continue after `limit` | `.limit(10).from_self().where(o.total > 100)` |
 | Use SQL | ``await session.query_sql(Customer, t"where d.data ->> 'City' = {city}")`` |
 | Read several things at once | `customer, count = await session.batch(session.load(Customer, id), session.query(Order).count())`, in one trip to the database |
 

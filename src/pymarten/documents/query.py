@@ -11,8 +11,8 @@ import sqlalchemy as sa
 from psycopg import sql
 from psycopg.rows import scalar_row, tuple_row
 from pydantic import BaseModel
-from sqlalchemy.dialects.postgresql import JSONB
-from sqlalchemy.sql import functions
+from sqlalchemy.dialects.postgresql import JSONB, distinct_on
+from sqlalchemy.sql import functions, operators
 
 from pymarten.connection import SessionConnection
 from pymarten.documents.expressions import (
@@ -24,6 +24,7 @@ from pymarten.documents.expressions import (
     Items,
     Joined,
     Predicate,
+    alias_of,
     annotation_of,
     root_of,
     whole,
@@ -111,25 +112,27 @@ def check_tenant(options: StoreOptions, mapping: DocumentMapping[Any], tenant_id
         raise ConfigurationError(f"{mapping.model.__name__} is multi-tenant, so the session needs a tenant")
 
 
+_COLUMN_TYPES: dict[str, sa.types.TypeEngine[Any]] = {
+    "tenant_id": sa.String(),
+    "data": JSONB(),
+    "mt_last_modified": sa.DateTime(timezone=True),
+    "mt_doc_type": sa.String(),
+    "mt_deleted": sa.Boolean(),
+    "mt_deleted_at": sa.DateTime(timezone=True),
+}
+
+
 def table_clause(mapping: DocumentMapping[Any], schema: str, alias: str = DOCUMENT) -> sa.Alias:
     """The table of a document type, under the alias that Marten gives it."""
     names = (
         *("tenant_id", "id", "data", "mt_last_modified", "mt_version", "mt_doc_type", "mt_deleted", "mt_deleted_at"),
         *("correlation_id", "causation_id", "last_modified_by"),
     )
-    types: dict[str, sa.types.TypeEngine[Any]] = {
-        "tenant_id": sa.String(),
-        "data": JSONB(),
-        "mt_last_modified": sa.DateTime(timezone=True),
-        "mt_doc_type": sa.String(),
-        "mt_deleted": sa.Boolean(),
-        "mt_deleted_at": sa.DateTime(timezone=True),
-    }
-    columns = [sa.column(name, types.get(name)) for name in names]
+    columns = [sa.column(name, _COLUMN_TYPES.get(name)) for name in names]
     return cast("sa.Alias", sa.alias(sa.table(mapping.table, *columns, schema=schema), name=alias))
 
 
-type _Filter = Callable[[sa.FromClause], sa.ColumnElement[bool]]
+type _Filter = Callable[[sa.FromClause | _Row], sa.ColumnElement[bool]]
 
 
 @dataclass(frozen=True, slots=True)
@@ -143,7 +146,25 @@ class Source:
     """Makes a result of the values of these columns."""
     clauses: Sequence[Predicate]
     """Conditions that come before those of the user, such as the one that keeps tenants apart."""
-    joins: Sequence[_JoinedTable] = ()
+    joins: Sequence[_JoinedTable | _JoinedItems] = ()
+    row: _Row | None = None
+    """The columns, if the table does not know them."""
+    position: str | None = None
+    """What tells the order of the rows, if they are a page of another query."""
+
+
+class _Row:
+    """The columns of a table by name, without making a statement select from that table."""
+
+    def __init__(self, alias: str) -> None:
+        self._alias = alias
+
+    @property
+    def c(self) -> Self:
+        return self
+
+    def __getattr__(self, name: str) -> sa.ColumnElement[Any]:
+        return sa.literal_column(f"{self._alias}.{name}", _COLUMN_TYPES.get(name))
 
 
 @dataclass(frozen=True, slots=True)
@@ -157,11 +178,27 @@ class _Join:
 
 
 @dataclass(frozen=True, slots=True)
+class _ItemJoin:
+    items: Items
+    alias: str
+    conditions: tuple[Predicate, ...]
+    outer: bool
+    named = True
+
+
+@dataclass(frozen=True, slots=True)
 class _JoinedTable:
     join: _Join
-    clause: sa.Alias
+    clause: sa.FromClause
     table: DocumentTable[Any]
     clauses: Sequence[Predicate]
+
+
+@dataclass(frozen=True, slots=True)
+class _JoinedItems:
+    join: _ItemJoin
+    clause: sa.FromClause
+    clauses: Sequence[Predicate] = ()
 
 
 class BaseQuery[T]:
@@ -176,9 +213,12 @@ class BaseQuery[T]:
         self._limit: int | None = None
         self._offset: int | None = None
         self._selection: tuple[Selection, ...] = ()
+        self._factory: tuple[Callable[..., Any], tuple[str, ...]] | None = None
         self._distinct = False
+        self._distinct_on: tuple[sa.ColumnElement[Any], ...] = ()
         self._groups: tuple[sa.ColumnElement[Any], ...] = ()
         self._having: tuple[Predicate, ...] = ()
+        self._backwards = False
         self._tenants: tuple[str, ...] | None = (reader.tenant_id,)
 
     def _with(self, **changes: object) -> Self:
@@ -190,8 +230,7 @@ class BaseQuery[T]:
 
     def where(self, *conditions: Predicate) -> Self:
         """Only documents that meet all of these conditions, and those of earlier calls."""
-        if self._limit is not None or self._offset is not None:
-            raise ConfigurationError("call where() before limit() and offset()")
+        self._require_unpaged("where")
         return self._with(_conditions=(*self._conditions, *conditions))
 
     def for_tenants(self, *tenants: str) -> Self:
@@ -208,6 +247,7 @@ class BaseQuery[T]:
 
     def order_by(self, *order: sa.ColumnElement[Any]) -> Self:
         """Sort by these fields, after those of earlier calls. Use ``o.total.desc()`` for the opposite order."""
+        self._require_unpaged("order_by")
         return self._with(_order=(*self._order, *order))
 
     def limit(self, count: int) -> Self:
@@ -220,14 +260,32 @@ class BaseQuery[T]:
         """Return these values instead of whole results: tuples, or bare values if there is only one."""
         if not values:
             raise ConfigurationError("select() needs at least one value")
-        query: BaseQuery[Any] = self._with(_selection=values)
+        query: BaseQuery[Any] = self._with(_selection=values, _factory=None)
         return query
+
+    def select_as[R](self, factory: Callable[..., R], **values: Selection) -> BaseQuery[R]:
+        """Call something, such as a class, with these values for each result, and return what it makes::
+
+        query.select_as(Summary, name=o.customer.name, total=o.total)
+        """
+        return self.select(*values.values())._with(_factory=(factory, tuple(values)))
 
     def distinct(self) -> Self:
         """Leave out duplicates of the selected values."""
         if not self._selection:
             raise ConfigurationError("call select() before distinct()")
+        self._require_unpaged("distinct")
         return self._with(_distinct=True)
+
+    def distinct_on(self, *keys: sa.ColumnElement[Any]) -> Self:
+        """Only one result for each combination of these values: the first one, according to `order_by`.
+
+        The results are sorted by these values before anything else.
+        """
+        if not keys:
+            raise ConfigurationError("distinct_on() needs at least one value")
+        self._require_unpaged("distinct_on")
+        return self._with(_distinct_on=keys)
 
     def group_by(self, *keys: sa.ColumnElement[Any]) -> Self:
         """Combine all documents that have the same values here. Then select these values and SQL functions::
@@ -238,6 +296,7 @@ class BaseQuery[T]:
         """
         if not keys:
             raise ConfigurationError("group_by() needs at least one value")
+        self._require_unpaged("group_by")
         return self._with(_groups=(*self._groups, *keys))
 
     def having(self, *conditions: Predicate) -> Self:
@@ -258,7 +317,7 @@ class BaseQuery[T]:
         """One page of the results, starting at 1, and the number of results in total."""
         if number < 1 or size < 1:
             raise ValueError("the page number and size start at 1")
-        if self._limit is not None or self._offset is not None:
+        if self._is_paged:
             raise ConfigurationError("to_page() replaces limit() and offset()")
         items = await self.limit(size).offset((number - 1) * size).to_list()
         # The first page often holds everything, which saves counting.
@@ -269,6 +328,15 @@ class BaseQuery[T]:
         """The first result, or `None` if there is none."""
         results: list[T] = await self._at_most(1)
         return results[0] if results else None
+
+    async def last(self) -> T | None:
+        """The last result, or `None` if there is none. The query needs an order."""
+        query = self._ordered()
+        if query._is_paged or query._distinct_on:
+            query = query._of_page()
+        elif not query._order:
+            raise ConfigurationError("last() needs an order; call order_by()")
+        return await query._with(_backwards=True).first()
 
     async def one(self) -> T:
         """The only result. Fails if there is none, or more than one."""
@@ -293,6 +361,8 @@ class BaseQuery[T]:
 
     async def exists(self) -> bool:
         """Whether there is any result."""
+        if self._distinct:
+            return bool(await self._at_most(1))  # A page of these depends on the values.
         return bool(await self._at_most(1, columns=[sa.true()]))
 
     async def sum(self, value: sa.ColumnElement[Any]) -> Any:  # noqa: ANN401
@@ -320,7 +390,22 @@ class BaseQuery[T]:
 
     # How it works
 
+    @property
+    def _is_paged(self) -> bool:
+        return self._limit is not None or self._offset is not None
+
+    def _require_unpaged(self, method: str) -> None:
+        if self._is_paged:
+            raise ConfigurationError(
+                f"call {method}() before limit() and offset(), or from_self() in between to use it on the page"
+            )
+
+    def _of_page(self) -> Self:
+        """A query for what this one finds, that can be changed further."""
+        raise ConfigurationError("this cannot be used after limit() and offset()")
+
     def _filter(self, condition: _Filter) -> Self:
+        self._require_unpaged("this")
         return self._with(_filters=(*self._filters, condition))
 
     async def _open(self) -> Source:
@@ -342,16 +427,36 @@ class BaseQuery[T]:
     def _statement(self, source: Source, columns: Sequence[sa.ColumnElement[Any]]) -> sa.Select[Any]:
         tables: sa.FromClause = source.table
         for joined in source.joins:
-            on = sa.and_(*joined.join.conditions, *joined.clauses)
+            on = sa.and_(sa.true(), *joined.join.conditions, *joined.clauses)
             tables = tables.join(joined.clause, on, isouter=joined.join.outer)
         statement = sa.select(*columns).select_from(tables)
-        if clauses := [*source.clauses, *(condition(source.table) for condition in self._filters), *self._conditions]:
+        row = source.table if source.row is None else source.row
+        if clauses := [*source.clauses, *(condition(row) for condition in self._filters), *self._conditions]:
             statement = statement.where(*clauses)
         if self._distinct:
             statement = statement.distinct()
         if self._groups:
             statement = statement.group_by(*self._groups).having(sa.and_(sa.true(), *self._having))
-        return statement.order_by(*self._order).limit(self._limit).offset(self._offset)
+        order = self._full_order(source)
+        if self._distinct_on:
+            statement = statement.ext(distinct_on(*self._distinct_on))
+        if self._backwards:
+            order = [_reversed(value) for value in order]
+        return statement.order_by(*order).limit(self._limit).offset(self._offset)
+
+    def _full_order(self, source: Source) -> list[sa.ColumnElement[Any]]:
+        order = [*self._distinct_on, *self._order]
+        if self._distinct or self._groups:
+            return order
+        items = [joined.join.alias for joined in source.joins if isinstance(joined, _JoinedItems)]
+        if source.position:
+            order.append(sa.literal_column(f"{DOCUMENT}.{source.position}"))
+        elif order and items:
+            order.append(sa.literal_column(f"{DOCUMENT}.id"))
+        if order:
+            # Items stay in the order of their list.
+            order += [sa.literal_column(f"{alias}.position") for alias in items]
+        return order
 
     def _columns(self, source: Source) -> Sequence[sa.ColumnElement[Any]]:
         if self._selection:
@@ -366,7 +471,10 @@ class BaseQuery[T]:
         """The columns that a selected value needs, and what makes the value of them."""
         if root := root_of(value):
             for joined in source.joins:
-                if root == (joined.join.alias if joined.join.named else DOCUMENT, joined.join.model):
+                if isinstance(joined, _JoinedTable) and root == (
+                    joined.join.alias if joined.join.named else DOCUMENT,
+                    joined.join.model,
+                ):
                     return _document(self._reader, joined.table, joined.join.alias)
             if root == (DOCUMENT, self._model):
                 return source.columns, source.read
@@ -381,6 +489,9 @@ class BaseQuery[T]:
             columns, read = self._parts(source, value)
             values.append(read(row[position : position + len(columns)]))
             position += len(columns)
+        if self._factory:
+            factory, names = self._factory
+            return factory(**dict(zip(names, values, strict=True)))
         return values[0] if len(values) == 1 else tuple(values)
 
     def _convert(self, selected: Selection, value: Any) -> Any:  # noqa: ANN401
@@ -412,8 +523,8 @@ class BaseQuery[T]:
     async def _aggregate(self, value: sa.ColumnElement[Any] | None, function: sa.ColumnElement[Any]) -> Any:  # noqa: ANN401
         """Apply a function to the results, after any limit and offset."""
         source = await self._open()
-        paged = self._limit is not None or self._offset is not None
-        query = self._ordered() if paged else self._with(_order=())
+        # The order only matters if it decides which results there are.
+        query = self._ordered() if self._is_paged or self._distinct_on else self._with(_order=())
         if value is not None:
             columns: list[sa.ColumnElement[Any]] = [value.label("value")]
         elif self._distinct:
@@ -436,23 +547,57 @@ class Query[T](BaseQuery[T]):
     def __init__(self, reader: Reader, model: type[BaseModel]) -> None:
         super().__init__(reader, model)
         self._deleted: bool | None = False
-        self._joins: tuple[_Join, ...] = ()
+        self._joins: tuple[_Join | _ItemJoin, ...] = ()
+        self._base: Query[Any] | None = None
 
-    def join(self, other: type[BaseModel] | Fields, *on: Predicate) -> Self:
+    def from_self(self) -> Self:
+        """Treat what this query finds as all there is, so that later calls apply to that::
+
+            latest = session.query(Order).order_by(o.placed_at.desc()).limit(10).from_self()
+            await latest.where(o.total > 100).order_by(o.total).to_list()
+
+        The results keep their order, unless you give them another one.
+        """
+        if self._joins or self._distinct or self._groups:
+            raise ConfigurationError("call from_self() before join(), group_by() and distinct()")
+        query = Query[Any](self._reader, self._model)
+        base = self._with(_selection=(), _factory=None)
+        # _joined() still needs the tenants.
+        return cast(
+            "Self",
+            query._with(_base=base, _selection=self._selection, _factory=self._factory, _tenants=self._tenants),
+        )
+
+    @override
+    def _of_page(self) -> Self:
+        return self.from_self()
+
+    def join(self, other: type[BaseModel] | Fields | Selection, *on: Predicate) -> Self:
         """Combine each document with every document of another type for which all of these conditions are met::
 
             session.query(Customer).join(Order, o.customer_id == c.id).select(c, o)
 
         To join a type with itself, or twice, give its fields an alias: ``parent = fields(Item, alias="parent")``, and
         ``join(parent, parent.id == i.parent_id)``.
+
+        This also combines each document with the items of a list in it, without a need for conditions. See `each`.
         """
         return self._joining(other, on, outer=False)
 
-    def outer_join(self, other: type[BaseModel] | Fields, *on: Predicate) -> Self:
+    def outer_join(self, other: type[BaseModel] | Fields | Selection, *on: Predicate) -> Self:
         """Like `join`, but keep documents without a counterpart. The fields of the counterpart are `None` then."""
         return self._joining(other, on, outer=True)
 
-    def _joining(self, other: type[BaseModel] | Fields, on: tuple[Predicate, ...], *, outer: bool) -> Self:
+    def _joining(self, other: type[BaseModel] | Fields | Selection, on: tuple[Predicate, ...], *, outer: bool) -> Self:
+        self._require_unpaged("join")
+        items = other.source if isinstance(other, Field | Fields | Items | Entries) else None
+        if items is not None:
+            alias = alias_of(cast("Field | Fields | Items | Entries", other))
+            if alias in {join.alias for join in self._joins}:
+                raise ConfigurationError(
+                    "this list is in the query already; give it another name: each(..., alias=...)"
+                )
+            return self._with(_joins=(*self._joins, _ItemJoin(items, alias, on, outer)))
         if not on:
             raise ConfigurationError("a join needs a condition, such as ``o.customer_id == c.id``")
         root = (DOCUMENT, other) if isinstance(other, type) else root_of(other)
@@ -460,7 +605,8 @@ class Query[T](BaseQuery[T]):
             raise ConfigurationError("join() needs a document type, or the fields() of one")
         alias, model = root
         if alias == DOCUMENT:
-            if model in (self._model, *(join.model for join in self._joins if not join.named)):
+            unnamed = {join.model for join in self._joins if isinstance(join, _Join) and not join.named}
+            if model in {self._model, *unnamed}:
                 raise ConfigurationError(
                     f"{model.__name__} is in this query already; give it another name with fields(..., alias=...)"
                 )
@@ -474,6 +620,10 @@ class Query[T](BaseQuery[T]):
     @override
     def select(self, *values: Selection) -> Query[Any]:
         return cast("Query[Any]", super().select(*values))
+
+    @override
+    def select_as[R](self, factory: Callable[..., R], **values: Selection) -> Query[R]:
+        return cast("Query[R]", super().select_as(factory, **values))
 
     def with_id(self, document_id: DocumentId) -> Self:
         """Only the document with this id."""
@@ -507,12 +657,21 @@ class Query[T](BaseQuery[T]):
         target = table_clause(table.mapping, table.schema)
         columns, read = _document(self._reader, table, DOCUMENT)
         contents: Contents = table.mapping
-        joins = [await self._joined(join, target, table.mapping) for join in self._joins]
+        row = None if self._base is None else _Row(DOCUMENT)
+        joins = [
+            await self._joined(join, row or target, table.mapping) if isinstance(join, _Join) else _join_items(join)
+            for join in self._joins
+        ]
         if joins:
+            tables = {joined.join.alias: joined.table.mapping for joined in joins if isinstance(joined, _JoinedTable)}
             contents = Joined(
-                {DOCUMENT: table.mapping, **{joined.join.alias: joined.table.mapping for joined in joins}},
+                {DOCUMENT: table.mapping, **tables},
                 named=frozenset(join.alias for join in self._joins if join.named),
+                items=frozenset(join.alias for join in self._joins if isinstance(join, _ItemJoin)),
             )
+        if self._base is not None:
+            page, position = await self._base._as_page()
+            return Source(page, contents, columns, read, clauses=[], joins=joins, row=row, position=position)
         return Source(
             table=target,
             contents=contents,
@@ -522,7 +681,17 @@ class Query[T](BaseQuery[T]):
             joins=joins,
         )
 
-    async def _joined(self, join: _Join, target: sa.Alias, mapping: DocumentMapping[Any]) -> _JoinedTable:
+    async def _as_page(self) -> tuple[sa.FromClause, str]:
+        """This query as a table, and the column that tells its order."""
+        source = await self._open()
+        everything: sa.ColumnElement[Any] = sa.literal_column(f"{DOCUMENT}.*")
+        # Each page inside another needs its own name for this.
+        position = f"{source.position}_" if source.position else "page_position"
+        numbered: sa.ColumnElement[Any] = sa.literal_column("row_number() over ()").label(position)
+        rows = self._statement(source, [everything]).subquery(DOCUMENT)
+        return sa.select(everything, numbered).select_from(rows).subquery(DOCUMENT), position
+
+    async def _joined(self, join: _Join, target: sa.FromClause | _Row, mapping: DocumentMapping[Any]) -> _JoinedTable:
         table: DocumentTable[Any] = await self._reader.table(join.model)
         clause = table_clause(table.mapping, table.schema, join.alias)
         # These belong to the join, because an outer join must keep documents whose counterpart is hidden.
@@ -539,6 +708,20 @@ class Query[T](BaseQuery[T]):
         """Every condition, for a statement that is not a query."""
         return [*self._hiding(table, mapping), *(condition(table) for condition in self._filters), *self._conditions]
 
+    @override
+    def for_tenants(self, *tenants: str) -> Self:
+        self._require_no_base()
+        return super().for_tenants(*tenants)
+
+    @override
+    def for_all_tenants(self) -> Self:
+        self._require_no_base()
+        return super().for_all_tenants()
+
+    def _require_no_base(self) -> None:
+        if self._base is not None:
+            raise ConfigurationError("choose tenants and deleted documents before from_self()")
+
     def _hiding(self, table: sa.FromClause, mapping: DocumentMapping[Any]) -> list[Predicate]:
         """The conditions that keep tenants apart, and hide other classes of a hierarchy and deleted documents."""
         clauses = self._tenant_clauses(table) if mapping.conjoined else []
@@ -552,6 +735,7 @@ class Query[T](BaseQuery[T]):
         return self._reader.storage.registry.mapping_for(self._model)
 
     def _require_soft_deletes(self) -> None:
+        self._require_no_base()
         if not self._mapping.soft_deleted:
             raise ConfigurationError(f"{self._model.__name__} does not use soft deletes")
 
@@ -559,6 +743,30 @@ class Query[T](BaseQuery[T]):
     def _require_tenants(self) -> None:
         if not self._mapping.conjoined:
             raise ConfigurationError(f"{self._model.__name__} is not multi-tenant")
+
+
+def _join_items(join: _ItemJoin) -> _JoinedItems:
+    items = sa.func.jsonb_array_elements(sa.cast(join.items.whole(), JSONB))
+    table = items.table_valued("data", with_ordinality="position", joins_implicitly=True)
+    return _JoinedItems(join, table.render_derived(name=join.alias))
+
+
+def _reversed(value: sa.ColumnElement[Any]) -> sa.ColumnElement[Any]:
+    """The opposite order."""
+    descending, nulls_first = False, None
+    while isinstance(value, sa.UnaryExpression) and value.modifier in _ORDERS:
+        if value.modifier in (operators.nulls_first_op, operators.nulls_last_op):
+            nulls_first = value.modifier is operators.nulls_first_op
+        else:
+            descending = value.modifier is operators.desc_op
+        value = value.element
+    opposite = value.asc() if descending else value.desc()
+    if nulls_first is None:
+        return opposite  # PostgreSQL also reverses where nulls go.
+    return opposite.nulls_last() if nulls_first else opposite.nulls_first()
+
+
+_ORDERS = (operators.asc_op, operators.desc_op, operators.nulls_first_op, operators.nulls_last_op)
 
 
 def _narrowing(table: sa.FromClause, mapping: DocumentMapping[Any]) -> list[Predicate]:

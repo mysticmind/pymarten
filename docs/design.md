@@ -511,6 +511,10 @@ Grouping and joins follow SQLAlchemy too. The conditions that hide documents, su
 apply to each joined type. For an outer join they are part of the join, so the other side is kept. .NET Marten joins two
 sources at most, and refuses some conditions after an outer join; PyMarten has neither limit.
 
+`each(o.lines)` stands for the items of a list. Joining it does what `SelectMany` does in .NET, and leaves the fields of
+the document available. In .NET, operators after `Take` work on that page. SQLAlchemy does not agree, so PyMarten
+refuses them unless `from_self()` comes first. A second `order_by()` adds to the first, also as in SQLAlchemy.
+
 `session.patch(Order, id)` and `patch_where(Order, *conditions)` change parts of documents with Marten's own SQL
 functions, and then refresh the duplicated columns. The methods are those of .NET, except that `where=`, `key=` and
 `every=` replace overloads, and `remove_where` and `remove_key` have names of their own.

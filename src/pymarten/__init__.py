@@ -50,7 +50,7 @@ from pymarten.events.subscriptions import (
     Subscription,
     SubscriptionController,
 )
-from pymarten.expressions import fields
+from pymarten.expressions import each, fields
 from pymarten.listeners import ChangeListener, ChangeSet, DeletedDocument, SessionListener
 from pymarten.options import (
     DEFAULT_TENANT,
@@ -148,6 +148,7 @@ __all__ = [
     "UnknownEventTypeError",
     "Updated",
     "applies",
+    "each",
     "fields",
     "projects",
 ]

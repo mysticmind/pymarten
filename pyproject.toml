@@ -11,7 +11,7 @@ requires-python = ">=3.14"
 dependencies = [
     "psycopg[pool]>=3.3",
     "pydantic>=2.12",
-    "sqlalchemy>=2.0.44",
+    "sqlalchemy>=2.1",
 ]
 classifiers = [
     "Development Status :: 1 - Planning",

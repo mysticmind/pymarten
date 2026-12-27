@@ -438,7 +438,7 @@ async def test_mistakes_with_joins(shop: DocumentStore) -> None:
             await customers.where(other.name == "x").to_list()
         with pytest.raises(ConfigurationError, match="has the alias 'other'"):
             await customers.join(Order, ON).where(other.name == "x").to_list()
-    for alias in ("d", "d2", "i", "ii", "it's", "Upper", ""):
+    for alias in ("d", "d2", "i", "i_x", "each_x", "it's", "Upper", ""):
         with pytest.raises(ConfigurationError, match="cannot be an alias"):
             fields(Customer, alias=alias)
     with pytest.raises(ConfigurationError, match="cannot be joined"):

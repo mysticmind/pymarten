@@ -27,8 +27,15 @@ ported = [
     "FetchLatestCompliance",
     "FlatTableProjectionCompliance",
     "GuidOptimisticConcurrencyCompliance",
+    "LinqAggregateCompliance",
+    "LinqChildCollectionCompliance",
+    "LinqDateCompliance",
     "LinqGroupByCompliance",
     "LinqJoinCompliance",
+    "LinqOrderingAndPagingCompliance",
+    "LinqSelectCompliance",
+    "LinqStringCompliance",
+    "LinqWhereCompliance",
     "LiveAggregationCompliance",
     "MultiStreamProjectionCompliance",
     "NumericRevisionCompliance",
@@ -212,6 +219,31 @@ the_comparer_overload_of_join_is_refused = "Conditions of joins are expressions,
 a_join_of_a_join_is_refused = "Python can join any number of types"
 a_where_on_the_nullable_side_after_a_left_join_is_refused = "Python supports this condition"
 full_join_is_refused = "There is no full join"
+
+a_null_child_member_is_not_equal_to_a_value_as_in_csharp = "Python queries follow SQL here, as Marten does: a comparison with a missing value is never true"
+not_equal_keeps_the_rows_whose_member_is_null = "Python queries follow SQL here, as Marten does: a comparison with a missing value is never true"
+not_equal_and_negation_keep_null_rows_as_csharp_does = "Python queries follow SQL here, as Marten does: a comparison with a missing value is never true"
+compare_to_on_date_time_and_date_time_offset = "Python has comparison operators instead of CompareTo and Equals"
+compare_to_on_date_only = "Python has comparison operators instead of CompareTo and Equals"
+compare_to_against_zero_matches_linq_to_objects = "Python has comparison operators instead of CompareTo and Equals"
+compare_to_against_anything_but_zero_is_refused = "Python has comparison operators instead of CompareTo and Equals"
+compare_to_used_as_a_value_is_refused = "Python has comparison operators instead of CompareTo and Equals"
+the_equals_method_compares_like_the_operator = "Python has comparison operators instead of CompareTo and Equals"
+a_captured_nullable_guard_is_decided_before_the_query_runs = "Python evaluates everything but fields before the query is built"
+static_members_in_a_predicate_are_constants = "Python evaluates everything but fields before the query is built"
+a_static_value_is_read_again_on_every_execution = "Python evaluates everything but fields before the query is built"
+a_closed_key_leaves_the_order_to_the_other_keys = "Python evaluates everything but fields before the query is built"
+only_closed_keys_still_return_every_row = "Python evaluates everything but fields before the query is built"
+a_static_named_like_a_document_member_is_not_read_from_the_document = "Python evaluates everything but fields before the query is built"
+first_after_a_closed_key = "Python evaluates everything but fields before the query is built"
+paging_after_a_closed_key = "Python evaluates everything but fields before the query is built"
+a_closed_key_with_a_comparer = "Python evaluates everything but fields before the query is built"
+a_second_order_by_matches_linq_to_objects = "A second order_by() adds to the first, as in SQLAlchemy"
+first_after_a_second_order_by_reads_the_new_order = "A second order_by() adds to the first, as in SQLAlchemy"
+last_after_a_second_order_by_reads_the_new_order = "A second order_by() adds to the first, as in SQLAlchemy"
+a_second_order_by_with_a_computed_key = "A second order_by() adds to the first, as in SQLAlchemy"
+a_computed_key_without_an_exact_translation_is_refused = "SQLAlchemy has a translation for everything it offers"
+ordering_by_a_time_span_total_is_refused = "SQLAlchemy has a translation for everything it offers"
 
 events_appended_without_registration_read_back_in_a_store_that_never_saw_them = "Python has no type names to look up; every event type is registered"
 string_keyed_events_appended_without_registration_read_back_in_a_store_that_never_saw_them = "Python has no type names to look up; every event type is registered"

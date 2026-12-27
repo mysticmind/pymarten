@@ -565,7 +565,7 @@ dev = [
 requires-dist = [
     { name = "psycopg", extras = ["pool"], specifier = ">=3.3" },
     { name = "pydantic", specifier = ">=2.12" },
-    { name = "sqlalchemy", specifier = ">=2.0.44" },
+    { name = "sqlalchemy", specifier = ">=2.1" },
 ]
 
 [package.metadata.requires-dev]
