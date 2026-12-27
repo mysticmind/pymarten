@@ -30,6 +30,8 @@ class Write(Enum):
     STORE = auto()
     INSERT = auto()
     UPDATE = auto()
+    OVERWRITE = auto()
+    """Save whatever the stored version is. Only for a caller that keeps others from writing."""
 
 
 class Deletion(Enum):
@@ -75,6 +77,9 @@ class DocumentChanges:
         self._pending: list[Change] = []
         # A document that is written twice expects, the second time, the version that the first gave it.
         self._given: dict[int, UUID] = {}
+
+    def mapping_for[T: BaseModel](self, model: type[T]) -> DocumentMapping[T]:
+        return self._reader.storage.registry.mapping_for(model)
 
     def add(self, *changes: Change) -> None:
         for change in changes:
@@ -138,7 +143,12 @@ class DocumentChanges:
     async def _write(self, cursor: AsyncCursor[Any], table: DocumentTable[Any], changes: list[WriteDocument]) -> None:
         mapping = table.mapping
         write = changes[0].write
-        query: sql.SQL = {Write.STORE: table.upsert, Write.INSERT: table.insert, Write.UPDATE: table.update}[write]
+        query: sql.SQL = {
+            Write.STORE: table.upsert,
+            Write.INSERT: table.insert,
+            Write.UPDATE: table.update,
+            Write.OVERWRITE: table.overwrite,
+        }[write]
         try:
             versions = await self._execute(cursor, query, table, changes)
         except UniqueViolation as error:

@@ -64,7 +64,7 @@ class QuerySession:
         self._connection = connection
         self._tenant_id = tenant_id
         self._reader = Reader(storage, connection, tenant_id)
-        self._events = QueryEventStore(context, connection, tenant_id)
+        self._events = QueryEventStore(context, connection, self._reader)
 
     @property
     def tenant_id(self) -> str:
@@ -87,12 +87,7 @@ class QuerySession:
         ids = list(document_ids)
         for document_id in ids:
             check_id(self._reader.storage.registry.mapping_for(model), document_id)
-        table = await self._reader.table(model)
-        if not ids:
-            return []
-        async with self._connection() as connection, connection.cursor(row_factory=tuple_row) as cursor:
-            await cursor.execute(table.load, {"ids": ids, "tenant": self._tenant_id})
-            return [self._reader.storage.read(table, row) for row in await cursor.fetchall()]
+        return await self._reader.load(model, ids)
 
     def query[T: BaseModel](self, model: type[T]) -> Query[T]:
         """Search the documents of one type. Use `fields` to refer to their fields."""
@@ -154,7 +149,7 @@ class DocumentSession(QuerySession):
         self._tombstones = tombstones
         self.metadata = SessionMetadata()
         """Recorded with every change this session saves."""
-        self._events: EventStore = EventStore(context, self._connection, tenant_id, self.metadata)
+        self._events: EventStore = EventStore(context, self._connection, self._reader, self.metadata)
         self._changes = DocumentChanges(self._reader, self.metadata)
 
     @property
@@ -249,7 +244,10 @@ class DocumentSession(QuerySession):
             raise ConfigurationError(f"{model.__name__} is not registered with Concurrency.{concurrency.name}")
 
     async def save_changes(self) -> None:
-        """Write every pending change in one transaction. If it fails, nothing is written and the changes stay."""
+        """Write every pending change in one transaction, and bring inline snapshots up to date in it.
+
+        If it fails, nothing is written and the changes stay.
+        """
         await self._changes.prepare()
         await self._events.prepare()
         # A transaction that is already open cannot be repeated.

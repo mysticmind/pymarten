@@ -51,6 +51,13 @@ public static class Bridge
                 Documents.Configure(opts, request);
             }
 
+            if (request.Inline)
+            {
+                opts.Policies.ForAllDocuments(m => m.TenancyStyle = opts.Events.TenancyStyle);
+                if (request.StringIds) opts.Projections.Snapshot<KeyedInvoiceTotal>(SnapshotLifecycle.Inline);
+                else opts.Projections.Snapshot<InvoiceTotal>(SnapshotLifecycle.Inline);
+            }
+
             if (request.Command == "project")
             {
                 opts.AutoCreateSchemaObjects = AutoCreate.CreateOrUpdate;
@@ -99,6 +106,12 @@ public static class Bridge
 
             case "project":
                 return await ProjectAsync(store, session, request);
+
+            case "fetch_total":
+                object? total = request.StringIds
+                    ? (await session.Events.FetchForWriting<KeyedInvoiceTotal>(request.Stream!)).Aggregate
+                    : (await session.Events.FetchForWriting<InvoiceTotal>(Guid.Parse(request.Stream!))).Aggregate;
+                return new JsonObject { ["total"] = JsonSerializer.SerializeToNode(total) };
 
             case "read":
                 return await ReadAsync(session, request);
@@ -204,7 +217,8 @@ public static class Bridge
 
 public record Request(
     string Command, string Connection, bool StringIds, string? Tenant, string? Stream, string? Taken,
-    EventData[]? Events, int Workers, int SavesPerWorker, int StartLock, int TimeoutSeconds, string? Schema, int Number);
+    EventData[]? Events, int Workers, int SavesPerWorker, int StartLock, int TimeoutSeconds, string? Schema, int Number,
+    bool Inline);
 
 public record EventData(string Type, JsonElement Data);
 
@@ -229,6 +243,23 @@ public partial class Order
     public OrderSummary Summary { get; set; } = OrderSummary.Empty;
     public void Apply(OrderPlaced e) => Summary = Summary with { Total = Summary.Total + e.Total };
     public void Apply(OrderShipped e) => Summary = Summary with { Carrier = e.Carrier };
+}
+
+// Ignores OrderShipped.
+public partial class InvoiceTotal
+{
+    public Guid Id { get; set; }
+    public int Version { get; set; }
+    public decimal Total { get; set; }
+    public void Apply(OrderPlaced e) => Total += e.Total;
+}
+
+public partial class KeyedInvoiceTotal
+{
+    public string Id { get; set; } = "";
+    public int Version { get; set; }
+    public decimal Total { get; set; }
+    public void Apply(OrderPlaced e) => Total += e.Total;
 }
 
 public partial class KeyedOrder

@@ -1,5 +1,7 @@
 """The event store as a session sees it."""
 
+from collections.abc import Iterable
+from dataclasses import replace
 from datetime import datetime
 from typing import Any, overload
 from uuid import UUID, uuid7
@@ -10,6 +12,8 @@ from psycopg.rows import DictRow, dict_row
 from pydantic import BaseModel
 
 from pymarten.connection import SessionConnection
+from pymarten.documents.changes import DocumentChanges
+from pymarten.documents.query import Reader
 from pymarten.errors import (
     ArchivedStreamError,
     ConfigurationError,
@@ -22,6 +26,7 @@ from pymarten.errors import (
 from pymarten.events.aggregation import Aggregator, aggregator_for
 from pymarten.events.context import EventStoreContext
 from pymarten.events.model import Event, NewEvent, PendingStream, StreamState
+from pymarten.events.projections import SnapshotLifecycle, fold_onto, record, version_of
 from pymarten.metadata import SessionMetadata
 from pymarten.naming import type_alias
 from pymarten.options import StreamIdentity
@@ -37,10 +42,11 @@ _LOCK_TIMEOUT = "30s"
 class QueryEventStore:
     """Reads streams for one tenant."""
 
-    def __init__(self, context: EventStoreContext, connection: SessionConnection, tenant_id: str) -> None:
+    def __init__(self, context: EventStoreContext, connection: SessionConnection, reader: Reader) -> None:
         self._context = context
         self._connection = connection
-        self._tenant_id = tenant_id
+        self._reader = reader
+        self._tenant_id = reader.tenant_id
 
     async def fetch_stream(
         self,
@@ -114,8 +120,29 @@ class QueryEventStore:
         return aggregator.fold_to_last_known(await self.fetch_stream(stream_id))
 
     async def fetch_latest[T: BaseModel](self, aggregate_type: type[T], stream_id: StreamId) -> T | None:
-        """The current state of an aggregate, for reading only."""
-        return await self.aggregate_stream(aggregate_type, stream_id)
+        """The current state of an aggregate, for reading only.
+
+        This is the stored document if the aggregate has an inline snapshot. An async one is completed with the events
+        that it does not reflect yet.
+        """
+        self._check_identity(stream_id)
+        return await self._current(aggregate_type, stream_id, None)
+
+    async def _current[T: BaseModel](
+        self, aggregate_type: type[T], stream_id: StreamId, stream_version: int | None
+    ) -> T | None:
+        """An aggregate from its snapshot, if it has one, and the events after that."""
+        aggregator = self._aggregator(aggregate_type)
+        lifecycle = self._context.projections.lifecycle_of(aggregate_type)
+        if lifecycle is None:
+            return aggregator.fold(await self.fetch_stream(stream_id))
+        snapshot = next(iter(await self._reader.load(aggregate_type, [stream_id])), None)
+        known = version_of(self._reader, snapshot) if snapshot is not None else 0
+        if snapshot is not None and (
+            lifecycle is SnapshotLifecycle.INLINE if stream_version is None else known >= stream_version
+        ):
+            return snapshot
+        return fold_onto(self._reader, aggregator, snapshot, await self.fetch_stream(stream_id, from_version=known + 1))
 
     def _aggregator[T: BaseModel](self, aggregate_type: type[T]) -> Aggregator[T]:
         aggregator = aggregator_for(aggregate_type)
@@ -218,11 +245,12 @@ class EventStore(QueryEventStore):
     """Reads streams, and collects events to append when the session is saved."""
 
     def __init__(
-        self, context: EventStoreContext, connection: SessionConnection, tenant_id: str, metadata: SessionMetadata
+        self, context: EventStoreContext, connection: SessionConnection, reader: Reader, metadata: SessionMetadata
     ) -> None:
-        super().__init__(context, connection, tenant_id)
+        super().__init__(context, connection, reader)
         self._metadata = metadata
         self._pending: list[PendingStream] = []
+        self._snapshots = DocumentChanges(reader, metadata)
 
     def start_stream(
         self,
@@ -267,6 +295,30 @@ class EventStore(QueryEventStore):
         """
         return await self._fetch_for_writing(aggregate_type, stream_id, expected_version, lock=False)
 
+    async def fetch_many_for_writing[T: BaseModel](
+        self, aggregate_type: type[T], stream_ids: Iterable[StreamId]
+    ) -> list[EventStream[T]]:
+        """Like `fetch_for_writing` for several streams, in the order of their ids. Each keeps its own version."""
+        ids = list(stream_ids)
+        if len(set(ids)) < len(ids):
+            raise ValueError("a stream can only be fetched once")
+        return [await self.fetch_for_writing(aggregate_type, stream_id) for stream_id in ids]
+
+    async def project_latest[T: BaseModel](self, aggregate_type: type[T], stream_id: StreamId) -> T | None:
+        """The aggregate as it will be once this session is saved."""
+        self._check_identity(stream_id)
+        pending = [event for stream in self._pending if stream.id == stream_id for event in stream.events]
+        if not pending:
+            return await self.fetch_latest(aggregate_type, stream_id)
+        row = await self._fetch_stream_row(stream_id)
+        version = row["version"] if row else 0
+        current = await self._current(aggregate_type, stream_id, version) if row else None
+        events = [
+            replace(self._as_event(stream_id, event, version + i, 0), data=self._reread(event.data))
+            for i, event in enumerate(pending, 1)
+        ]
+        return self._aggregator(aggregate_type).fold(events, current)
+
     async def fetch_for_exclusive_writing[T: BaseModel](
         self, aggregate_type: type[T], stream_id: StreamId
     ) -> EventStream[T]:
@@ -282,7 +334,7 @@ class EventStore(QueryEventStore):
         self, aggregate_type: type[T], stream_id: StreamId, expected_version: int | None, *, lock: bool
     ) -> EventStream[T]:
         self._check_identity(stream_id)
-        aggregator = self._aggregator(aggregate_type)
+        self._aggregator(aggregate_type)  # fails now if the type is not an aggregate
         try:
             if lock:
                 async with self._connection() as connection:
@@ -295,7 +347,7 @@ class EventStore(QueryEventStore):
         version = row["version"] if row else 0
         if expected_version is not None and expected_version != version:
             raise StreamVersionError(stream_id)
-        aggregate = aggregator.fold(await self.fetch_stream(stream_id)) if row else None
+        aggregate = await self._current(aggregate_type, stream_id, version) if row else None
 
         pending = self._pending_stream(stream_id)
         if pending.expected_version is None:
@@ -315,6 +367,8 @@ class EventStore(QueryEventStore):
         """Do what cannot be done within the transaction of a save."""
         if self._pending:
             await self._context.prepare()
+            for aggregate_type in self._context.projections.inline:
+                await self._reader.table(aggregate_type)
 
     async def flush(self, connection: AsyncConnection[Any], drawn: list[int]) -> None:
         """Write the pending events in the caller's transaction.
@@ -323,6 +377,7 @@ class EventStore(QueryEventStore):
         this fails halfway.
         """
         streams = [stream for stream in self._pending if stream.events]
+        appended: dict[StreamId, list[Event[Any]]] = {}
         async with connection.cursor() as cursor:
             if len({stream.id for stream in streams}) > 1:
                 await self._lock_streams(cursor, [stream.id for stream in streams])
@@ -332,11 +387,74 @@ class EventStore(QueryEventStore):
                         await self._check_version(cursor, stream)
                     continue
                 try:
-                    drawn += await self._append(cursor, stream)
+                    version, sequences = await self._append(cursor, stream)
                 except DatabaseError as error:
                     if translated := _translate(error, stream):
                         raise translated from error
                     raise
+                drawn += sequences
+                first = version - len(sequences) + 1
+                appended.setdefault(stream.id, []).extend(
+                    self._as_event(stream.id, event, first + i, sequence)
+                    for i, (event, sequence) in enumerate(zip(stream.events, sequences, strict=True))
+                )
+        for aggregate_type in self._context.projections.inline:
+            await self._project(connection, aggregate_type, appended)
+
+    async def _project(
+        self,
+        connection: AsyncConnection[Any],
+        aggregate_type: type[BaseModel],
+        appended: dict[StreamId, list[Event[Any]]],
+    ) -> None:
+        """Bring the snapshots of these streams up to date.
+
+        The append has locked the streams, so nobody else can change their snapshots until this transaction ends.
+        """
+        aggregator = self._aggregator(aggregate_type)
+        streams = {stream_id: events for stream_id, events in appended.items() if any(map(aggregator.handles, events))}
+        mapping = self._snapshots.mapping_for(aggregate_type)
+        stored = {
+            mapping.id_of(document): document
+            for document in await self._reader.load(
+                aggregate_type, [stream_id for stream_id, events in streams.items() if events[0].version > 1]
+            )
+        }
+        self._snapshots.clear()
+        for stream_id, events in streams.items():
+            before = stored.get(stream_id)
+            known = version_of(self._reader, before) if before is not None else 0
+            if known + 1 < events[0].version:
+                # The snapshot lacks earlier events, perhaps because they were saved before it was registered.
+                later = await self.fetch_stream(stream_id, from_version=known + 1)
+            else:
+                # Each aggregate gets events of its own, in case it keeps and changes parts of them.
+                later = [replace(event, data=self._reread(event.data)) for event in events]
+            record(self._snapshots, stream_id, before, fold_onto(self._reader, aggregator, before, later))
+        await self._snapshots.flush(connection)
+        self._snapshots.clear()
+
+    def _reread[E: BaseModel](self, data: E) -> E:
+        """An event's data as it will be read back."""
+        serializer = self._context.serializer
+        return serializer.loads(type(data), serializer.dumps(data))
+
+    def _as_event(self, stream_id: StreamId, event: NewEvent[Any], version: int, sequence: int) -> Event[Any]:
+        metadata = self._metadata
+        return Event(
+            id=event.id,
+            sequence=sequence,
+            version=version,
+            stream_id=stream_id,
+            type_name=self._context.registry.alias_for(type(event.data)),
+            data=event.data,
+            timestamp=event.timestamp,
+            tenant_id=self._tenant_id,
+            correlation_id=event.correlation_id or metadata.correlation_id,
+            causation_id=event.causation_id or metadata.causation_id,
+            user_name=event.user_name or metadata.last_modified_by,
+            headers={**metadata.headers, **event.headers} or None,
+        )
 
     def clear(self) -> None:
         for stream in self._pending:
@@ -361,8 +479,8 @@ class EventStore(QueryEventStore):
         )
         await cursor.execute(query, (ids, self._tenant_id) if self._context.conjoined else (ids,))
 
-    async def _append(self, cursor: AsyncCursor[Any], stream: PendingStream) -> list[int]:
-        """Append one stream's events, and return their sequence numbers."""
+    async def _append(self, cursor: AsyncCursor[Any], stream: PendingStream) -> tuple[int, list[int]]:
+        """Append one stream's events. Returns its new version, and the sequence number of each event."""
         events, metadata = stream.events, self._metadata
         empty = [None] * len(events)
         arguments: dict[str, tuple[str, object]] = {
@@ -391,10 +509,9 @@ class EventStore(QueryEventStore):
             ),
         )
         await cursor.execute(query, {name: value for name, (_, value) in used.items()})
-        # The stream's new version, then a sequence number for each event.
         [[result]] = await cursor.fetchall()
-        _version, *sequences = result
-        return list(sequences)
+        version, *sequences = result
+        return version, sequences
 
     def _headers(self, event: NewEvent[Any]) -> str | None:
         headers = {**self._metadata.headers, **event.headers}

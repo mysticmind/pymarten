@@ -197,12 +197,18 @@ class DocumentTable[T: Any]:
     def _key(self) -> str:
         return "tenant_id = %(tenant)s and id = %(id)s" if self.mapping.conjoined else "id = %(id)s"
 
-    @cached_property
-    def upsert(self) -> sql.SQL:
+    def _upsert(self, where: str) -> sql.SQL:
         key = "tenant_id, id" if self.mapping.conjoined else "id"
-        where = f" where {self._guard}" if self._guard else ""
         changes = self._changes(excluded=True)
         return _sql(f"{self._insert_into} on conflict ({key}) do update set {changes}{where} {self._returning}")
+
+    @cached_property
+    def upsert(self) -> sql.SQL:
+        return self._upsert(f" where {self._guard}" if self._guard else "")
+
+    @cached_property
+    def overwrite(self) -> sql.SQL:
+        return self._upsert("")
 
     @cached_property
     def insert(self) -> sql.SQL:

@@ -91,6 +91,8 @@ class DocumentMapping[T: BaseModel]:
     id_field: str
     version_field: str | None
     dotnet_type: str | None
+    projected: bool = False
+    """Whether a projection writes these documents, with the version of the stream as their revision."""
 
     @property
     def table(self) -> str:
@@ -115,7 +117,7 @@ class DocumentMapping[T: BaseModel]:
     def version_type(self) -> str:
         if self.concurrency is not Concurrency.REVISIONS:
             return "uuid"
-        if self.version_field is None:
+        if self.version_field is None or self.projected:
             return "bigint"
         return "bigint" if field_type(self.model, self.version_field)[1] else "integer"
 
@@ -138,10 +140,19 @@ class DocumentRegistry:
     def __init__(self, options: StoreOptions) -> None:
         self._options = options
         self._mappings: dict[type[BaseModel], DocumentMapping[Any]] = {}
+        self._projected: set[type[BaseModel]] = set()
 
     @property
     def has_tenants(self) -> bool:
         return any(mapping.conjoined for mapping in self._mappings.values())
+
+    def project(self, model: type[BaseModel]) -> None:
+        """Note that a projection writes these documents. As in .NET, their revision is the version of the stream."""
+        if model in self._mappings or model in self._projected:
+            raise ConfigurationError(
+                f"{model.__name__} is already registered or in use; call store.projections.snapshot() once, and first"
+            )
+        self._projected.add(model)
 
     def register[T: BaseModel](
         self,
@@ -172,6 +183,12 @@ class DocumentRegistry:
         """
         if model in self._mappings:
             raise ConfigurationError(f"{model.__name__} is already registered or in use")
+        if model in self._projected:
+            concurrency = Concurrency.REVISIONS
+            if soft_deleted:
+                raise ConfigurationError(f"{model.__name__} is a snapshot, which cannot use soft deletes")
+            if (tenancy or self._options.tenancy) is not self._options.tenancy:
+                raise ConfigurationError(f"{model.__name__} is a snapshot, so its tenancy must be that of the events")
         indexes, duplicated = tuple(indexes), tuple(duplicated)
         for path in (*duplicated, *(field for index in indexes for field in index.fields)):
             _check_path(model, path)
@@ -196,6 +213,7 @@ class DocumentRegistry:
             id_field=id_field,
             version_field=version_field if has_version else None,
             dotnet_type=dotnet_type,
+            projected=model in self._projected,
         )
         if len(mapping.table) > _MAX_IDENTIFIER:
             raise ConfigurationError(f"{mapping.table} is too long for a table name; give {model.__name__} an alias")

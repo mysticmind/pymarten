@@ -24,6 +24,7 @@ from pymarten.errors import (
 from pymarten.events.aggregation import applies
 from pymarten.events.model import Event, NewEvent, StreamState
 from pymarten.events.operations import EventStream
+from pymarten.events.projections import SnapshotLifecycle
 from pymarten.options import (
     DEFAULT_TENANT,
     AutoCreate,
@@ -67,6 +68,7 @@ __all__ = [
     "QuerySession",
     "SchemaMismatchError",
     "SerializationError",
+    "SnapshotLifecycle",
     "StoreOptions",
     "StreamAlreadyExistsError",
     "StreamIdentity",

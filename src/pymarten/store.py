@@ -13,6 +13,7 @@ from pymarten.documents.mapping import DocumentRegistry
 from pymarten.documents.storage import DocumentStorage
 from pymarten.errors import ConfigurationError, SchemaMismatchError
 from pymarten.events.context import EventStoreContext
+from pymarten.events.projections import ProjectionRegistry
 from pymarten.events.registry import EventRegistry
 from pymarten.events.tombstones import TombstoneWriter
 from pymarten.options import DEFAULT_TENANT, AutoCreate, StoreOptions, TenancyStyle
@@ -38,6 +39,7 @@ class DocumentStore:
         self.options = options or StoreOptions()
         self.events = EventRegistry()
         self.documents = DocumentRegistry(self.options)
+        self.projections = ProjectionRegistry(self.options, self.documents, self.events)
         self._conninfo = conninfo
         self._pool = AsyncConnectionPool(conninfo, open=False)
         self._context: EventStoreContext | None = None
@@ -55,6 +57,7 @@ class DocumentStore:
         self._context = EventStoreContext(
             options=self.options,
             registry=self.events,
+            projections=self.projections,
             serializer=(serializer := JsonSerializer(self.options.json)),
             connect=self._pool.connection,
             open_schema=self._open_event_store,

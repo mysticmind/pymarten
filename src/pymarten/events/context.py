@@ -8,6 +8,7 @@ from psycopg import sql
 
 from pymarten.connection import Connect
 from pymarten.errors import ConfigurationError
+from pymarten.events.projections import ProjectionRegistry
 from pymarten.events.registry import EventRegistry
 from pymarten.options import StoreOptions, TenancyStyle
 from pymarten.schema.validation import EventSchema
@@ -18,6 +19,7 @@ from pymarten.serialization import JsonSerializer
 class EventStoreContext:
     options: StoreOptions
     registry: EventRegistry
+    projections: ProjectionRegistry
     serializer: JsonSerializer
     connect: Connect
     open_schema: Callable[[], Awaitable[EventSchema]]

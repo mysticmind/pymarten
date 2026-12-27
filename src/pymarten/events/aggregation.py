@@ -117,6 +117,10 @@ class Aggregator[T: BaseModel]:
         named = {**self._create, **self._apply, **self._delete}
         return [event_type for event_type in named if issubclass(event_type, BaseModel) and event_type is not BaseModel]
 
+    def handles(self, event: Event[Any]) -> bool:
+        """Whether any method of the aggregate receives this event."""
+        return any(_find(handlers, event) for handlers in (self._create, self._apply, self._delete))
+
     def fold(self, events: Iterable[Event[Any]], start: T | None = None) -> T | None:
         """Apply the events in order. The result is `None` if they never created the aggregate, or deleted it."""
         aggregate, version = start, 0

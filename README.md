@@ -125,6 +125,16 @@ store.documents.register(
 | Change a stream safely | `fetch_for_writing(Order, id)`, or `fetch_for_exclusive_writing` to lock it |
 | Read | `fetch_stream(id)`, `aggregate_stream(Order, id, version=3)`, `fetch_stream_state(id)` |
 
+To keep an aggregate as a document that you can load and query, register it before it is used. It is then brought up to
+date in the same transaction as its events:
+
+```python
+store.projections.snapshot(Order, SnapshotLifecycle.INLINE)
+```
+
+With `SnapshotLifecycle.ASYNC`, .NET's daemon writes the document. `fetch_latest` and `fetch_for_writing` add the events
+that it does not reflect yet.
+
 An application that only reads must name its event types first: `store.events.register(OrderPlaced, OrderShipped)`.
 
 ## Sharing a database with .NET Marten
@@ -132,13 +142,14 @@ An application that only reads must name its event types first: `store.events.re
 - Leave `auto_create` at its default, so that .NET alone manages the schema.
 - `StoreOptions` must match the .NET store: `schema`, `stream_identity`, `tenancy`, and `json` for casing and enums.
 - Register each document type with the settings it has in .NET. PyMarten refuses tables that do not fit.
-- **Inline projections do not run for events that Python appends.** Make them async in .NET first; see
+- **Inline projections written in .NET do not run for events that Python appends.** Make them async in .NET first, or
+  register the same snapshot in Python; see
   [the design](docs/design.md#inline-projections).
 - Properties that your model does not have are kept when you save a document you loaded.
 
 ## Not there yet
 
-Projections and the async daemon, identity map and dirty-tracking sessions, document hierarchies, joins and grouping in
+Multi-stream and event projections, projection classes, the async daemon, identity map and dirty-tracking sessions, document hierarchies, joins and grouping in
 queries (use SQL), full-text search, patching, partitioned tables, and changing tables that already exist.
 
 ## Development

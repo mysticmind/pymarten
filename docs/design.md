@@ -194,7 +194,11 @@ What moving to async means for the .NET apps:
   **system downtime**: Marten's docs warn that events can be skipped in a blue/green or rolling deployment. **Switch
   before Python starts writing**; otherwise rebuild the projection to pick up Python's events.
 
-PyMarten will run inline projections written in Python (phase 5), but it can never run ones written in C#.
+PyMarten runs inline snapshots written in Python, but it can never run projections written in C#. It appends the events
+first, which locks the stream, and then reads, folds and writes the snapshot in the same transaction. Handlers therefore
+see real versions and sequence numbers, and simultaneous appends cannot overwrite each other's work. .NET folds before
+the append. A snapshot that is missing, or behind its stream, is completed from the stored events. `mt_version` is the
+version of the stream, always as a `bigint`. As in .NET, an event that the aggregate ignores leaves the snapshot alone.
 
 The database does not reveal which projections are inline, so PyMarten cannot detect a mistake. As a safeguard, a
 stream type must be explicitly declared safe before Python can append to it:

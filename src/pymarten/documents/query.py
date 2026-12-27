@@ -1,6 +1,6 @@
 """Queries for documents."""
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
@@ -16,7 +16,7 @@ from sqlalchemy.dialects.postgresql import JSONB
 from pymarten.connection import SessionConnection
 from pymarten.documents.expressions import DOCUMENT, Entries, Field, Fields, Items, Predicate, annotation_of, whole
 from pymarten.documents.mapping import DocumentMapping
-from pymarten.documents.storage import DocumentStorage
+from pymarten.documents.storage import DocumentId, DocumentStorage
 from pymarten.documents.table import DocumentTable
 from pymarten.errors import ConfigurationError, MultipleDocumentsError, NoDocumentError
 from pymarten.options import DEFAULT_TENANT, StoreOptions
@@ -52,6 +52,15 @@ class Reader:
         table = await self.storage.table(model)
         check_tenant(self.storage.options, table.mapping, self.tenant_id)
         return table
+
+    async def load[T: BaseModel](self, model: type[T], ids: Sequence[DocumentId]) -> list[T]:
+        """The documents with these ids, in no particular order."""
+        table = await self.table(model)
+        if not ids:
+            return []
+        async with self.connection() as connection, connection.cursor(row_factory=tuple_row) as cursor:
+            await cursor.execute(table.load, {"ids": ids, "tenant": self.tenant_id})
+            return [self.storage.read(table, row) for row in await cursor.fetchall()]
 
     def compile(self, statement: sa.ClauseElement, mapping: DocumentMapping[Any]) -> tuple[sql.SQL, dict[str, Any]]:
         """The SQL and parameters for psycopg."""
