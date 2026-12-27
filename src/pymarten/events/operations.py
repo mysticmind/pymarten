@@ -490,6 +490,10 @@ class EventStore(QueryEventStore):
         )
 
     @property
+    def is_pending(self) -> bool:
+        return bool(self._pending or self._archiving or self._doomed)
+
+    @property
     def has_appends(self) -> bool:
         return any(stream.events for stream in self._pending)
 

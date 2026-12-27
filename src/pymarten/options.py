@@ -9,6 +9,7 @@ from pymarten.errors import ConfigurationError
 
 if TYPE_CHECKING:
     from pymarten.events.side_effects import MessageOutbox
+    from pymarten.listeners import ChangeListener, SessionListener
 
 DEFAULT_TENANT = "*DEFAULT*"
 """The tenant Marten uses when there is no other."""
@@ -86,6 +87,10 @@ class StoreOptions:
     """Where the messages go that projections and sessions publish. Without one, they are discarded."""
     inline_side_effects: bool = True
     """Whether projections that run inline have side effects. Those in the daemon always do."""
+    listeners: tuple[SessionListener, ...] = ()
+    """Learn what all sessions do."""
+    async_listeners: tuple[ChangeListener, ...] = ()
+    """Learn what the daemons of this store save."""
     ignored_event_indexes: frozenset[str] = frozenset()
     """Indexes that others have added to `mt_events` or `mt_streams`, and that must stay when the schema is updated."""
 

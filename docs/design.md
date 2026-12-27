@@ -523,8 +523,12 @@ Document writes also need care. Marten 10 no longer creates `mt_upsert_*` functi
 | `IsArchived` in a condition on events | Also finds archived events | Refused, unless `include_archived()` is called | A condition should not change which events are looked at |
 | `QueryEventsAsync(EventQuery)` | Takes the filters as an object | Conditions and `to_page()` | One way to query |
 | Conditions on list items | Often `@>` or JSON path | A subquery; only `contains` uses a GIN index | One form that supports every condition |
-
 | Side effects of a multi-stream projection that append to "its own" stream, when the id is no stream id | Go to a stream with an empty id | Refused | Nobody would find them |
+| Changes that `BeforeSaveChangesAsync` makes to events | Saved without a timestamp or metadata, or lost | Saved like any other | Marten's issue 6455 |
+| An error in a session listener after the commit | The next save writes the same changes again | They are done | They are saved |
+| An error in a daemon listener before the commit | Logged, and the work is saved | The work is undone and repeated | Marten's documentation promises "at least once" |
+| `HardDeleteWhere` on soft-deleted types | Listeners are not told | Told, like other deletions by a condition | They would miss it |
+| Events that projections or subscriptions append in the daemon | Listeners are not told | Told | They would miss them |
 | A version of a part of a composite projection | Ignored; that of the composite projection counts | Refused | It would have no effect |
 | Inline documents of a stream to which the daemon appends | Updated with the next save to that stream | Updated at once | They should not be out of date |
 

@@ -36,6 +36,7 @@ from pymarten.events.projections import AggregateSource, SingleProjection
 from pymarten.events.runner import ProjectionRunner, outcomes
 from pymarten.events.side_effects import MessageMetadata, SideEffects
 from pymarten.events.tombstones import TombstoneWriter
+from pymarten.listeners import ChangeLog, SessionListener
 from pymarten.metadata import SessionMetadata
 
 _RETRY_DELAYS = (0.05, 0.1, 0.2, 0.4)
@@ -66,16 +67,27 @@ class QuerySession:
     """Reads for one tenant."""
 
     def __init__(
-        self, context: EventStoreContext, storage: DocumentStorage, connection: SessionConnection, tenant_id: str
+        self,
+        context: EventStoreContext,
+        storage: DocumentStorage,
+        connection: SessionConnection,
+        tenant_id: str,
+        *,
+        listeners: Sequence[SessionListener] = (),
     ) -> None:
         self._connection = connection
         self._tenant_id = tenant_id
-        self._reader = Reader(storage, connection, tenant_id)
+        self._listeners = tuple(listeners)
+        self._reader = Reader(storage, connection, tenant_id, self._loaded)
         self._events = QueryEventStore(context, connection, self._reader)
 
     @property
     def tenant_id(self) -> str:
         return self._tenant_id
+
+    def _loaded(self, document: BaseModel) -> None:
+        for listener in self._listeners:
+            listener.document_loaded(document)
 
     @property
     def events(self) -> QueryEventStore:
@@ -116,7 +128,7 @@ class QuerySession:
         clauses = t"" if clauses is None else clauses
         async with self._connection() as connection, connection.cursor(row_factory=tuple_row) as cursor:
             await cursor.execute(t"select {columns:q} from {source:q} as d {clauses:q}")
-            return [self._reader.storage.read(table, row) for row in await cursor.fetchall()]
+            return [self._reader.read(table, row) for row in await cursor.fetchall()]
 
     async def metadata_for(self, document: BaseModel) -> DocumentMetadata | None:
         """What Marten recorded about a document, or `None` if it is not stored."""
@@ -158,8 +170,13 @@ class DocumentSession(QuerySession):
         *,
         connection: SessionConnection | None = None,
         metadata: SessionMetadata | None = None,
+        listeners: Sequence[SessionListener] = (),
+        log: ChangeLog | None = None,
     ) -> None:
-        super().__init__(context, storage, connection or SessionConnection(context.connect), tenant_id)
+        super().__init__(
+            context, storage, connection or SessionConnection(context.connect), tenant_id, listeners=listeners
+        )
+        self._log = log or ChangeLog()
         self._context = context
         self._tombstones = tombstones
         self.metadata = metadata or SessionMetadata()
@@ -178,30 +195,30 @@ class DocumentSession(QuerySession):
 
         A UUID id that is not set is assigned now, and an integer id when the session is saved.
         """
-        self._changes.add(*writes(documents, Write.STORE))
+        self._add(*writes(documents, Write.STORE))
 
     def insert(self, *documents: BaseModel) -> None:
         """Save new documents. Fails with `DocumentAlreadyExistsError` if one exists."""
-        self._changes.add(*writes(documents, Write.INSERT))
+        self._add(*writes(documents, Write.INSERT))
 
     def update(self, *documents: BaseModel) -> None:
         """Save existing documents. Fails with `DocumentNotFoundError` if one does not exist."""
-        self._changes.add(*writes(documents, Write.UPDATE))
+        self._add(*writes(documents, Write.UPDATE))
 
     def update_expected_version(self, document: BaseModel, version: UUID) -> None:
         """Save a document only if it is still at this version, and fail with `ConcurrencyError` otherwise."""
         self._require(type(document), Concurrency.OPTIMISTIC)
-        self._changes.add(WriteDocument(document, Write.STORE, expected=version))
+        self._add(WriteDocument(document, Write.STORE, expected=version))
 
     def update_revision(self, document: BaseModel, revision: int) -> None:
         """Save a document as this revision. Fails with `ConcurrencyError` unless it is higher than the stored one."""
         self._require(type(document), Concurrency.REVISIONS)
-        self._changes.add(WriteDocument(document, Write.STORE, expected=revision))
+        self._add(WriteDocument(document, Write.STORE, expected=revision))
 
     def try_update_revision(self, document: BaseModel, revision: int) -> None:
         """Like `update_revision`, but do nothing if the stored revision is not lower."""
         self._require(type(document), Concurrency.REVISIONS)
-        self._changes.add(WriteDocument(document, Write.STORE, expected=revision, ignore_conflict=True))
+        self._add(WriteDocument(document, Write.STORE, expected=revision, ignore_conflict=True))
 
     @overload
     def delete(self, target: BaseModel, /) -> None: ...
@@ -235,6 +252,12 @@ class DocumentSession(QuerySession):
     def undo_delete_where(self, model: type[BaseModel], *conditions: Predicate) -> None:
         """Bring back the soft-deleted documents that meet all of these conditions."""
         self._where(self.query(model).only_deleted(), model, conditions, Deletion.UNDO_DELETE)
+
+    def _add(self, *changes: WriteDocument) -> None:
+        self._changes.add(*changes)
+        for change in changes:
+            for listener in self._listeners:
+                listener.document_added(change.document)
 
     def _where(
         self, query: Query[Any], model: type[BaseModel], conditions: tuple[Predicate, ...], deletion: Deletion
@@ -271,6 +294,9 @@ class DocumentSession(QuerySession):
 
         If it fails, nothing is written and the changes stay.
         """
+        listeners = self._listeners if self._is_pending else ()
+        for listener in listeners:
+            await listener.before_save_changes(self)
         await self._changes.prepare()
         await self._events.prepare()
         # A transaction that is already open cannot be repeated.
@@ -286,16 +312,26 @@ class DocumentSession(QuerySession):
                 break
         else:
             effects = await self._save_once()
+        changes = self._log.change_set()
         await effects.after_commit()
+        for listener in listeners:
+            await listener.after_commit(self, changes)
+
+    @property
+    def _is_pending(self) -> bool:
+        return bool(self._changes.pending or self._events.is_pending or self._messages)
 
     async def _save_once(self) -> SideEffects:
         # Anew for every attempt, because projections have their side effects again.
         effects = SideEffects(self._context.options.message_outbox, may_append=False, messages=[*self._messages])
+        self._log = ChangeLog()
         try:
             await self._connection.begin()
             async with self._connection() as connection:
                 await self._changes.flush(connection)
+                self._log.record(self._changes.pending, self._changes.id_of)
                 if events := await self._events.flush(connection, effects.drawn[self._tenant_id]):
+                    self._log.events += events
                     await self._project(
                         connection, events, effects if self._context.options.inline_side_effects else None
                     )
@@ -332,6 +368,7 @@ class DocumentSession(QuerySession):
             connection=self._connection,
             metadata=self.metadata,
             side_effects=effects,
+            log=self._log,
         )
 
     def eject_all_pending_changes(self) -> None:
@@ -414,6 +451,7 @@ class ProjectionSession(DocumentSession):
         """Write the pending changes to documents, without ending the transaction."""
         await self._changes.prepare()
         await self._changes.flush(connection)
+        self._log.record(self._changes.pending, self._changes.id_of)
         self._changes.saved()
 
     async def finish(self, connection: AsyncConnection[Any]) -> None:
@@ -424,6 +462,7 @@ class ProjectionSession(DocumentSession):
         effects = self.side_effects
         events = await self._events.finish_projections(connection, effects.drawn[self._tenant_id] if effects else [])
         if events:
+            self._log.events += events
             if effects is not None:
                 enabled = self._context.options.inline_side_effects
                 effects = replace(effects, may_append=False) if enabled else None

@@ -4,7 +4,7 @@ import asyncio
 from collections.abc import AsyncIterator, Callable, Sequence
 from contextlib import AsyncExitStack
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, override
 from uuid import UUID, uuid4
 
 import psycopg
@@ -14,10 +14,12 @@ from pydantic import BaseModel
 from pymarten import (
     AutoCreate,
     ChangeListener,
+    ChangeSet,
     ConfigurationError,
     DaemonMode,
     DaemonOptions,
     DeadLetterEvent,
+    DocumentSession,
     DocumentStore,
     Event,
     EventRange,
@@ -340,11 +342,13 @@ async def test_a_listener(open_store: OpenStore) -> None:
     seen: list[tuple[str, list[int]]] = []
 
     class Listener(ChangeListener):
-        async def before_commit(self, session: SubscriptionSession) -> None:
+        @override
+        async def before_commit(self, session: DocumentSession, changes: ChangeSet) -> None:
             seen.append(("before", await notes(store)))
             session.store(Note(id=uuid4(), sequence=-1))
 
-        async def after_commit(self, session: SubscriptionSession) -> None:
+        @override
+        async def after_commit(self, session: DocumentSession, changes: ChangeSet) -> None:
             seen.append(("after", await notes(store)))
             assert len(await session.query(Note).to_list()) == len(seen[-1][1])
 

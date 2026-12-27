@@ -58,6 +58,13 @@ class Reader:
     storage: DocumentStorage
     connection: SessionConnection
     tenant_id: str
+    loaded: Callable[[BaseModel], None] = lambda _: None
+    """Told about every document."""
+
+    def read[T: BaseModel](self, table: DocumentTable[T], row: tuple[Any, ...]) -> T:
+        document = self.storage.read(table, row)
+        self.loaded(document)
+        return document
 
     async def table[T: BaseModel](self, model: type[T]) -> DocumentTable[T]:
         table = await self.storage.table(model)
@@ -71,7 +78,7 @@ class Reader:
             return []
         async with self.connection() as connection, connection.cursor(row_factory=tuple_row) as cursor:
             await cursor.execute(table.load, {"ids": ids, "tenant": self.tenant_id})
-            return [self.storage.read(table, row) for row in await cursor.fetchall()]
+            return [self.read(table, row) for row in await cursor.fetchall()]
 
     def compile(
         self, statement: sa.ClauseElement, contents: DocumentMapping[Any] | RecordSource
@@ -384,7 +391,7 @@ class Query[T](BaseQuery[T]):
                 sa.literal_column(f"{DOCUMENT}.data::text"),
                 *(sa.literal_column(f"{DOCUMENT}.{column}") for column in table.selected),
             ],
-            read=lambda row: self._reader.storage.read(table, row),
+            read=lambda row: self._reader.read(table, row),
             clauses=self._hiding(target, table.mapping),
         )
 

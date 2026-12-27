@@ -55,6 +55,7 @@ public static class Bridge
     {
         var recorder = new Recorder();
         var outbox = new Outbox();
+        var log = new List<object?[]>();
         await using var store = DocumentStore.For(opts =>
         {
             opts.Connection(request.Connection);
@@ -67,6 +68,7 @@ public static class Bridge
             opts.Events.AddEventType<OrderPlaced>();
             opts.Events.AddEventType<OrderShipped>();
             if (request.Command == "side_effects") Effects.Configure(opts, request, outbox);
+            else if (request.Command == "listen") Listening.Configure(opts, request, log);
             else if (request.Setup is not null) Migrations.Configure(opts, request);
             else if (request.Schema is not null)
             {
@@ -74,7 +76,7 @@ public static class Bridge
                 Documents.Configure(opts, request);
             }
 
-            if (request.Inline && request.Command is not ("archive" or "side_effects"))
+            if (request.Inline && request.Command is not ("archive" or "side_effects" or "listen"))
             {
                 opts.Policies.ForAllDocuments(m => m.TenancyStyle = opts.Events.TenancyStyle);
                 opts.Projections.Add(new CarrierProjection(), ProjectionLifecycle.Inline);
@@ -212,6 +214,9 @@ public static class Bridge
 
             case "archive":
                 return await ArchiveAsync(store, session, request);
+
+            case "listen":
+                return await Listening.RunAsync(store, session, request, log);
 
             case "side_effects":
                 return await Effects.RunAsync(store, session, request, outbox);

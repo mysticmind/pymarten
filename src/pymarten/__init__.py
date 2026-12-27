@@ -42,7 +42,6 @@ from pymarten.events.projections import (
 from pymarten.events.query import EventQuery, StreamQuery
 from pymarten.events.side_effects import EventSlice, MessageBatch, MessageMetadata, MessageOutbox
 from pymarten.events.subscriptions import (
-    ChangeListener,
     DeadLetterEvent,
     EventRange,
     StartFrom,
@@ -50,6 +49,7 @@ from pymarten.events.subscriptions import (
     SubscriptionController,
 )
 from pymarten.expressions import fields
+from pymarten.listeners import ChangeListener, ChangeSet, DeletedDocument, SessionListener
 from pymarten.options import (
     DEFAULT_TENANT,
     AutoCreate,
@@ -72,6 +72,7 @@ __all__ = [
     "AutoCreate",
     "Casing",
     "ChangeListener",
+    "ChangeSet",
     "CompositeProjection",
     "Concurrency",
     "ConcurrencyError",
@@ -79,6 +80,7 @@ __all__ = [
     "DaemonMode",
     "DaemonOptions",
     "DeadLetterEvent",
+    "DeletedDocument",
     "DocumentAlreadyExistsError",
     "DocumentMetadata",
     "DocumentNotFoundError",
@@ -124,6 +126,7 @@ __all__ = [
     "SchemaMigrationError",
     "SchemaMismatchError",
     "SerializationError",
+    "SessionListener",
     "SingleStreamProjection",
     "SnapshotLifecycle",
     "StartFrom",

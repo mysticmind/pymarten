@@ -250,6 +250,26 @@ repeats them.
 
 An application that only reads must name its event types first: `store.events.register(OrderPlaced, OrderShipped)`.
 
+## Listening to changes
+
+A `SessionListener` learns what sessions save, and can add to it first. A `ChangeListener` does the same for the daemon:
+
+```python
+class Audit(SessionListener):
+    async def before_save_changes(self, session):
+        session.store(AuditRecord(user=session.metadata.last_modified_by))
+
+    async def after_commit(self, session, changes):
+        for document in (*changes.inserted, *changes.updated):
+            await cache.put(document)
+
+
+store = DocumentStore(dsn, StoreOptions(listeners=(Audit(),), async_listeners=(...,)))
+```
+
+`changes` also has the deleted documents, the events, and the documents that inline projections wrote. Use
+`lightweight_session(listeners=[...])` to listen to one session.
+
 ## Changing the schema
 
 `auto_create` decides what happens when the database lacks something the store needs. Without .NET, choose one of:

@@ -1,6 +1,6 @@
 """Changes to documents that wait for `save_changes`."""
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from enum import Enum, auto
 from itertools import groupby
@@ -86,6 +86,14 @@ class DocumentChanges:
             if isinstance(change, WriteDocument):
                 self._assign_id(change.document)
         self._pending.extend(changes)
+
+    @property
+    def pending(self) -> Sequence[Change]:
+        return self._pending
+
+    def id_of(self, document: BaseModel) -> DocumentId | None:
+        document_id: DocumentId | None = self.mapping_for(type(document)).id_of(document)
+        return document_id
 
     def clear(self) -> None:
         self._pending.clear()

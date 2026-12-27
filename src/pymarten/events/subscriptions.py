@@ -15,6 +15,7 @@ from pymarten.events.base import versioned_name
 from pymarten.events.model import Event
 
 if TYPE_CHECKING:
+    from pymarten.listeners import ChangeListener
     from pymarten.session import SubscriptionSession
 
 
@@ -106,19 +107,6 @@ def dead_letter(projection: str, event: Event[Any], error: Exception) -> DeadLet
         exception_type=kind,
         exception_message=f"Failure to apply event #{event.sequence} Id({event.id}) ({data_type}): {kind}: {error}",
     )
-
-
-class ChangeListener:
-    """Learns when the work on a range of events is saved. Override what you need."""
-
-    async def before_commit(self, session: SubscriptionSession) -> None:
-        """Called once the events are processed. The session can still take changes."""
-
-    async def after_commit(self, session: SubscriptionSession) -> None:
-        """Called after the changes and the progress were saved. The session can only be read from.
-
-        This is not repeated if the process stops at the wrong moment.
-        """
 
 
 class SubscriptionController:

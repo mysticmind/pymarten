@@ -1,6 +1,6 @@
 """The entry point: one `DocumentStore` per database and configuration."""
 
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Iterable
 from contextlib import asynccontextmanager
 from datetime import timedelta
 from types import TracebackType
@@ -25,6 +25,7 @@ from pymarten.events.projections import ProjectionRegistry
 from pymarten.events.registry import EventRegistry
 from pymarten.events.subscriptions import DeadLetterEvent
 from pymarten.events.tombstones import TombstoneWriter
+from pymarten.listeners import SessionListener
 from pymarten.options import DEFAULT_TENANT, AutoCreate, StoreOptions, TenancyStyle
 from pymarten.schema.storage import MartenStorage, update_event_store
 from pymarten.schema.validation import EventSchema, inspect_schema
@@ -96,20 +97,35 @@ class DocumentStore:
             await self._pool.close()
 
     @asynccontextmanager
-    async def lightweight_session(self, *, tenant: str | None = None) -> AsyncGenerator[DocumentSession]:
-        """A session that reads and writes. Changes that are not saved are discarded."""
+    async def lightweight_session(
+        self, *, tenant: str | None = None, listeners: Iterable[SessionListener] = ()
+    ) -> AsyncGenerator[DocumentSession]:
+        """A session that reads and writes. Changes that are not saved are discarded.
+
+        Its own listeners come after those of the store.
+        """
         context, storage, tombstones = self._require_open()
-        session = DocumentSession(context, storage, tombstones, self._tenant(tenant))
+        session = DocumentSession(
+            context, storage, tombstones, self._tenant(tenant), listeners=[*self.options.listeners, *listeners]
+        )
         try:
             yield session
         finally:
             await session.close()
 
     @asynccontextmanager
-    async def query_session(self, *, tenant: str | None = None) -> AsyncGenerator[QuerySession]:
+    async def query_session(
+        self, *, tenant: str | None = None, listeners: Iterable[SessionListener] = ()
+    ) -> AsyncGenerator[QuerySession]:
         """A session that only reads."""
         context, storage, _ = self._require_open()
-        yield QuerySession(context, storage, SessionConnection(context.connect), self._tenant(tenant))
+        yield QuerySession(
+            context,
+            storage,
+            SessionConnection(context.connect),
+            self._tenant(tenant),
+            listeners=[*self.options.listeners, *listeners],
+        )
 
     def projection_daemon(self, options: DaemonOptions | None = None) -> ProjectionDaemon:
         """Runs the async projections and subscriptions that are registered by now."""

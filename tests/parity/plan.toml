@@ -8,6 +8,7 @@
 ported = [
     "AggregateToLinqOperatorCompliance",
     "CompositeProjectionCompliance",
+    "DocumentCommitListenerCompliance",
     "DocumentDeleteCompliance",
     "DocumentIdentityAssignmentCompliance",
     "DocumentQueryCompliance",
@@ -21,6 +22,7 @@ ported = [
     "MultiStreamProjectionCompliance",
     "NumericRevisionCompliance",
     "SoftDeleteCompliance",
+    "StreamArchivingCompliance",
     "StreamReadCompliance",
     "StreamStateQueryCompliance",
     "StringIdentitySingleStreamCompliance",

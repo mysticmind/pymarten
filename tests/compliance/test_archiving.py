@@ -1,6 +1,6 @@
 """Ports ``StreamArchivingCompliance`` and ``StreamTombstoningCompliance``.
 
-The parts that query events by tags, or listen to commits, are not written yet.
+The parts that query events by tags are not written yet. Those about listeners are in `test_listeners`.
 """
 
 from collections.abc import AsyncIterator, Callable
