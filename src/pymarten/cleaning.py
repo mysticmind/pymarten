@@ -7,7 +7,10 @@ from psycopg import AsyncConnection, sql
 from pydantic import BaseModel
 
 from pymarten.documents.mapping import DocumentRegistry
+from pymarten.errors import ConfigurationError
 from pymarten.options import StoreOptions
+from pymarten.schema.migration import lock_schema
+from pymarten.schema.tenants import TENANTS_TABLE, delete_tenant, tenant_registry
 
 _DOCUMENTS = r"mt\_doc\_%"
 _EVENTS = (
@@ -100,6 +103,19 @@ class DatabaseCleaner:
             sequence = sql.Identifier(self._options.schema, "mt_events_sequence")
             await connection.execute(sql.SQL("alter sequence if exists {} restart with 1").format(sequence))
 
+    async def delete_all_tenant_data(self, tenant: str) -> None:
+        """Delete all documents, events and streams of a tenant, whoever stored them, and its partition if it has one.
+
+        This only looks at the tables of Marten in the schema of this store, so not at those of flat table projections.
+        The daemon does not notice: documents that it builds from several tenants keep what they have.
+        """
+        await self._prepare()
+        tenant = self._options.tenant_id_style.correct(tenant)
+        async with await AsyncConnection.connect(self._conninfo) as connection:
+            await lock_schema(connection)
+            if not await delete_tenant(connection, self._options, tenant):
+                raise ConfigurationError(f"schema {self._options.schema!r} has no tables with tenants")
+
     async def completely_remove(self, *models: type[BaseModel]) -> None:
         """Drop the tables of these types. They are created again when needed, if the options allow."""
         await self._prepare()
@@ -120,6 +136,9 @@ class DatabaseCleaner:
                 await connection.execute(_DROP_ALL, {"schema": self._options.schema})
             ).fetchall():
                 await connection.execute(sql.SQL(statement))
+            for schema in tenant_registry(self._options):
+                table = sql.Identifier(schema, TENANTS_TABLE)
+                await connection.execute(sql.SQL("drop table if exists {}").format(table))
         await self._changed()
 
     def _table_of(self, model: type[BaseModel]) -> str:

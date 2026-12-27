@@ -214,6 +214,10 @@ multi-tenant documents. With `RollingPartitions`, call `store.storage.apply_roll
 those for the next months, and **drops the old ones with all their documents**. Splitting a table that has documents
 copies them, so do that while nothing else runs.
 
+With `StoreOptions(partition_tenants=ManagedTenantPartitions())`, each tenant has a partition of its own. Add tenants
+with `await store.storage.add_tenants(["acme", "globex"])` before they store anything, at any time.
+`store.clean.delete_all_tenant_data("acme")` deletes all documents and events of a tenant, with or without partitions.
+
 ## Events
 
 | To | Write |
@@ -599,7 +603,7 @@ latter, for when an application starts.
 
 ## Not there yet
 
-Identity map and dirty-tracking sessions, and partitions for tenants that are added while the store runs.
+Identity map and dirty-tracking sessions, and event stores with partitions for tenants.
 
 ## Development
 

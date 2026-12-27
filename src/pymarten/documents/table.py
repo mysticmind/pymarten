@@ -27,11 +27,12 @@ from pymarten.errors import ConfigurationError, SchemaMismatchError
 from pymarten.metadata import Metadata
 from pymarten.naming import MAX_IDENTIFIER, shorten
 from pymarten.options import AutoCreate, StoreOptions
-from pymarten.partitioning import PartitionOwner
+from pymarten.partitioning import ManagedTenantPartitions, PartitionOwner
 from pymarten.schema.creation import document_functions, numeric_ids, table_exists
 from pymarten.schema.migration import Reference, SchemaPart, bring_up_to_date
 from pymarten.schema.partitions import create_partitioned
 from pymarten.schema.snapshot import TEMPORARY
+from pymarten.schema.tenants import bounds_of, open_registry
 from pymarten.serialization import JsonSerializer
 
 _TIMESTAMP = "timestamp with time zone"
@@ -51,9 +52,16 @@ _BUILT_IN = {
 
 
 def document_parts(
-    registry: DocumentRegistry, mapping: DocumentMapping[Any], options: StoreOptions, serializer: JsonSerializer
+    registry: DocumentRegistry,
+    mapping: DocumentMapping[Any],
+    options: StoreOptions,
+    serializer: JsonSerializer,
+    tenants: Mapping[str, str],
 ) -> list[SchemaPart]:
-    """All that a document type needs in the database, including the tables that it has foreign keys to."""
+    """All that a document type needs in the database, including the tables that it has foreign keys to.
+
+    `tenants` are those with partitions of their own.
+    """
     tables = {mapping.table: mapping}
     waiting = [mapping]
     while waiting:
@@ -65,7 +73,7 @@ def document_parts(
     return [
         document_functions(options),
         *([numeric_ids()] if numbered else []),
-        *(document_table(registry, found, serializer) for found in tables.values()),
+        *(document_table(registry, found, serializer, tenants) for found in tables.values()),
     ]
 
 
@@ -106,7 +114,9 @@ def _reference(
     return Reference(name, tuple(columns), tuple(target), tuple(links), "".join(actions))
 
 
-def document_table(registry: DocumentRegistry, mapping: DocumentMapping[Any], serializer: JsonSerializer) -> SchemaPart:
+def document_table(
+    registry: DocumentRegistry, mapping: DocumentMapping[Any], serializer: JsonSerializer, tenants: Mapping[str, str]
+) -> SchemaPart:
     """The table and its indexes, equivalent to those of .NET Marten."""
     table = f"{TEMPORARY}.{mapping.table}"
     dotnet_type = {"mt_dotnet_type": "varchar null"}
@@ -142,7 +152,12 @@ def document_table(registry: DocumentRegistry, mapping: DocumentMapping[Any], se
     )
     create: tuple[str, ...] = (f"create table {table} ({body})",)
     if partitions := mapping.partitions:
-        bounds = partitions.bounds(partial(_literal, serializer))
+        literal = partial(_literal, serializer)
+        if isinstance(partitions, ManagedTenantPartitions):
+            groups = bounds_of(tenants).items()
+            bounds = {name: f"FOR VALUES IN ({', '.join(map(literal, group))})" for name, group in groups}
+        else:
+            bounds = partitions.bounds(literal)
         if too_long := [name for name in bounds if len(f"{mapping.table}_{name}") > MAX_IDENTIFIER]:
             raise ConfigurationError(f"{mapping.table}_{too_long[0]} is too long for the name of a partition")
         by = f"{partitions.strategy} ({mapping.partition_column})"
@@ -195,7 +210,8 @@ async def open_table[T: Any](
     if options.auto_create is not AutoCreate.CREATE_ONLY or not await table_exists(
         connection, options.schema, mapping.table
     ):
-        parts = document_parts(registry, mapping, options, serializer)
+        tenants = await open_registry(connection, options, options.auto_create)
+        parts = document_parts(registry, mapping, options, serializer, tenants)
         await bring_up_to_date(connection, options.schema, parts, options.auto_create)
 
     query = """

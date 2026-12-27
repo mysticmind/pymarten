@@ -21,6 +21,8 @@ class PartitionOwner(Enum):
     """The store. A migration makes them as they are configured."""
     CLOCK = "clock"
     """The store, but the ones of earlier times stay until they are dropped explicitly."""
+    TENANTS = "tenants"
+    """The store, for the tenants that are registered."""
     OTHERS = "others"
     """Something else, such as pg_partman. The store only creates the table."""
 
@@ -203,7 +205,24 @@ class RollingPartitions:
         return {**ranges, "default": "DEFAULT"}
 
 
-type Partitions = ListPartitions | RangePartitions | HashPartitions | RollingPartitions
+@dataclass(frozen=True, slots=True)
+class ManagedTenantPartitions:
+    """A partition for each tenant, for `StoreOptions.partition_tenants`. Tenants can be added at any time::
+
+        await store.storage.add_tenants(["acme", "globex"])
+
+    What other tenants store is refused with `UnknownTenantError`. The table `mt_tenant_partitions` lists the tenants,
+    and .NET can use it as well.
+    """
+
+    strategy: ClassVar = "LIST"
+    field: ClassVar = Metadata.TENANT_ID
+    owner: ClassVar = PartitionOwner.TENANTS
+    schema: str | None = None
+    """The schema with that table. By default, it is that of the store."""
+
+
+type Partitions = ListPartitions | RangePartitions | HashPartitions | RollingPartitions | ManagedTenantPartitions
 
 
 def _check_names(names: Collection[str]) -> None:

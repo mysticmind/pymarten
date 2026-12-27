@@ -1,15 +1,16 @@
 """Keeps the database in step with the configuration of the store."""
 
-from collections.abc import AsyncGenerator, Awaitable, Callable, Iterable
+from collections.abc import AsyncGenerator, Awaitable, Callable, Iterable, Mapping
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
+from uuid import UUID
 
 from psycopg import AsyncConnection, sql
 
 from pymarten.documents.mapping import DocumentMapping, DocumentRegistry
 from pymarten.documents.table import document_parts
-from pymarten.errors import SchemaMigrationError, SchemaMismatchError
+from pymarten.errors import ConfigurationError, SchemaMigrationError, SchemaMismatchError
 from pymarten.events.context import find_tag_types
 from pymarten.events.flat_tables import TableProjection
 from pymarten.events.natural_keys import LookupKey
@@ -19,12 +20,22 @@ from pymarten.events.slice_index import slice_index_name
 from pymarten.events.subscriptions import DeadLetterEvent, Subscription
 from pymarten.events.tags import TagTypes
 from pymarten.options import AutoCreate, StoreOptions
-from pymarten.partitioning import RollingPartitions
+from pymarten.partitioning import ManagedTenantPartitions, RollingPartitions
 from pymarten.schema.creation import event_store
 from pymarten.schema.flat_tables import flat_table
 from pymarten.schema.migration import Migration, SchemaPart, apply, bring_up_to_date, lock_schema, plan
 from pymarten.schema.natural_keys import key_table
 from pymarten.schema.slice_index import slice_index_table
+from pymarten.schema.tenants import (
+    check_suffixes,
+    drop_partitions,
+    open_registry,
+    register_tenants,
+    registered_tenants,
+    tables_of_tenants,
+    tenant_registry,
+    with_suffixes,
+)
 from pymarten.schema.validation import check_can_update
 from pymarten.serialization import JsonSerializer
 
@@ -115,15 +126,9 @@ class MartenStorage:
 
         Like any migration, this updates the tables of these document types if their configuration has changed.
         """
-        parts: list[SchemaPart] = []
-        serializer = JsonSerializer(self._options.json)
-        for mapping, _ in self._rolling():
-            for part in document_parts(self._documents, mapping, self._options, serializer):
-                if part not in parts:
-                    parts.append(part)
-        if parts:
+        if mappings := [mapping for mapping, _ in self._rolling()]:
             async with self._connect() as connection:
-                await bring_up_to_date(connection, self._options.schema, parts, AutoCreate.CREATE_OR_UPDATE)
+                await self._update(connection, mappings)
 
     async def drop_aged_partitions(self) -> list[str]:
         """Only drop the partitions that are too old for `RollingPartitions`, with their documents.
@@ -142,6 +147,53 @@ class MartenStorage:
                         await connection.execute(sql.SQL("drop table {}").format(table))
                         dropped.append(name)
         return dropped
+
+    async def add_tenants(self, tenants: Iterable[str | UUID] | Mapping[str, str] | Mapping[UUID, str]) -> None:
+        """Give tenants partitions of their own, for `ManagedTenantPartitions`. Those that have one keep it.
+
+        Partitions are named after the tenants. If these are not made of letters, digits and _, or if some should share
+        a partition, give a mapping instead: ``{"tenant-1": "tenant_1"}``. The names for UUIDs lack the hyphens.
+
+        This also brings the tables of the multi-tenant documents up to date, whatever `auto_create` says.
+        """
+        wanted = with_suffixes(self._options, tenants)
+        managed = self._managed()
+        check_suffixes(wanted.values(), [mapping.table for mapping in managed])
+        async with self._connect() as connection:
+            await lock_schema(connection)
+            await open_registry(connection, self._options, AutoCreate.CREATE_OR_UPDATE)
+            await register_tenants(connection, self._options, wanted, [mapping.table for mapping in managed])
+            await self._update(connection, managed)
+
+    async def remove_tenants(self, suffixes: Iterable[str]) -> None:
+        """Drop partitions of `ManagedTenantPartitions`, **with all documents in them**, and forget their tenants.
+
+        These are the names of partitions, which are not always those of tenants. To delete the rest that a tenant has
+        too, such as its events, use `store.clean.delete_all_tenant_data()`.
+        """
+        self._managed()
+        async with self._connect() as connection:
+            await lock_schema(connection)
+            tables = await tables_of_tenants(connection, self._options.schema)
+            await open_registry(connection, self._options, AutoCreate.NONE)
+            await drop_partitions(connection, self._options, list(suffixes), tables)
+
+    def _managed(self) -> list[DocumentMapping[Any]]:
+        if not isinstance(self._options.partition_tenants, ManagedTenantPartitions):
+            raise ConfigurationError("this needs StoreOptions(partition_tenants=ManagedTenantPartitions())")
+        mappings = [self._documents.mapping_for(model) for model in self._documents.models]
+        return [mapping for mapping in mappings if isinstance(mapping.partitions, ManagedTenantPartitions)]
+
+    async def _update(self, connection: AsyncConnection[Any], mappings: Iterable[DocumentMapping[Any]]) -> None:
+        """Bring the tables of some documents up to date."""
+        tenants = await registered_tenants(connection, self._options)
+        parts: list[SchemaPart] = []
+        serializer = JsonSerializer(self._options.json)
+        for mapping in mappings:
+            for part in document_parts(self._documents, mapping, self._options, serializer, tenants):
+                if part not in parts:
+                    parts.append(part)
+        await bring_up_to_date(connection, self._options.schema, parts, AutoCreate.CREATE_OR_UPDATE)
 
     def _rolling(self) -> list[tuple[DocumentMapping[Any], RollingPartitions]]:
         mappings = [self._documents.mapping_for(model) for model in self._documents.models]
@@ -182,7 +234,8 @@ class MartenStorage:
         if self._has_events and not from_nothing:
             await check_can_update(connection, self._options, self._tags)
         migration = Migration()
-        for schema, parts in self._parts().items():
+        tenants = {} if from_nothing else await registered_tenants(connection, self._options)
+        for schema, parts in self._parts(tenants).items():
             migration += await plan(connection, schema, parts, auto_create, from_nothing=from_nothing)
         return migration
 
@@ -194,7 +247,7 @@ class MartenStorage:
     def _has_events(self) -> bool:
         return self._events.has_own_types or bool(self._projections.inline or self._projections.asynchronous)
 
-    def _parts(self) -> dict[str, list[SchemaPart]]:
+    def _parts(self, tenants: Mapping[str, str]) -> dict[str, list[SchemaPart]]:
         """What each schema should have."""
         options, serializer = self._options, JsonSerializer(self._options.json)
         parts = _event_parts(options, self._tags, self._projections.natural_keys) if self._has_events else []
@@ -208,9 +261,13 @@ class MartenStorage:
                 mapping = self._documents.mapping_for(model)
                 # Several documents need the same functions.
                 parts += [
-                    part for part in document_parts(self._documents, mapping, options, serializer) if part not in parts
+                    part
+                    for part in document_parts(self._documents, mapping, options, serializer, tenants)
+                    if part not in parts
                 ]
         schemas = {options.schema: parts}
+        for schema, part in tenant_registry(options).items():
+            schemas.setdefault(schema, []).append(part)
         for runnable in (*self._projections.inline, *self._projections.asynchronous):
             if isinstance(runnable, Subscription):
                 continue

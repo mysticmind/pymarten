@@ -17,6 +17,7 @@ from pymarten import (
     HashPartitions,
     Index,
     ListPartitions,
+    ManagedTenantPartitions,
     Metadata,
     Period,
     RangePartitions,
@@ -74,21 +75,23 @@ class Shared:
     def __init__(self, schemas: Schemas, setup: str) -> None:
         self._schemas = schemas
         self._setup = setup.split()
-        self.tenant = "acme" if "tenant" in setup else None
+        self.tenant = "acme" if "tenant" in setup or "managed" in setup else None
 
-    def dotnet(self, step: str, id: UUID | None = None, number: int = 0, schema: str | None = None) -> Any:  # noqa: A002, ANN401
+    def dotnet(self, step: str, document: UUID | None = None, number: int = 0, **request: Any) -> Any:  # noqa: ANN401
         settings: Any = {"start": step, "setup": self._setup, "number": number, "tenant": self.tenant}
-        if id:
-            settings["stream"] = id
+        if document:
+            settings["stream"] = document
         schemas = self._schemas
-        schema = schema or schemas.ours
-        return schemas._bridge("partitions", schemas.conninfo, StoreOptions(), schema=schema, **settings)
+        settings |= {"schema": schemas.ours, **request}
+        return schemas._bridge("partitions", schemas.conninfo, StoreOptions(), **settings)
 
     def store(self, schema: str | None = None) -> DocumentStore:
         setup = self._setup
-        policy = next((PARTITIONS[name] for name in setup if name.startswith("tenant_")), None)
+        schema = schema or self._schemas.ours
+        managed = ManagedTenantPartitions(f"{schema}_t") if "managed" in setup else None
+        policy = managed or next((PARTITIONS[name] for name in setup if name.startswith("tenant_")), None)
         options = StoreOptions(
-            schema=schema or self._schemas.ours,
+            schema=schema,
             auto_create=AutoCreate.CREATE_OR_UPDATE,
             tenancy=TenancyStyle.CONJOINED if self.tenant else TenancyStyle.SINGLE,
             partition_tenants=policy,
@@ -163,7 +166,7 @@ async def test_the_same_changes(schemas: Schemas, before: str, after: str) -> No
     for schema in (schemas.ours, schemas.theirs):
         old.dotnet("create", schema=schema)
         for number in (5, 25, 45, 95):
-            old.dotnet("store", uuid4(), number, schema)
+            old.dotnet("store", uuid4(), number, schema=schema)
     new.dotnet("create", schema=schemas.theirs)
     await new.store().storage.apply_all_configured_changes_to_database()
     new.dotnet("assert")
@@ -229,3 +232,44 @@ async def test_deleted_documents(schemas: Schemas, setup: str) -> None:
             session.undo_delete_where(Consignment, p.id == other)
             await session.save_changes()
         assert shared.dotnet("find", other) == {"loaded": "net 2", "found": ["net 2"]}
+
+
+@pytest.mark.baseline(
+    "CoreTests.Bug_4706_partitioned_table_idempotent_migration.reapply_over_existing_tenant_data_is_idempotent"
+)
+@pytest.mark.parametrize("setup", ["managed", "managed sender"])
+async def test_tenants_that_are_managed(schemas: Schemas, setup: str) -> None:
+    shared = Shared(schemas, setup)
+    shared.dotnet("create", schema=schemas.theirs)
+    await shared.store().storage.apply_all_configured_changes_to_database()
+    for added in ("acme=acme", "globex=Warm,initech=Warm", "hooli=hooli"):
+        shared.dotnet("add", schema=schemas.theirs, taken=added)
+        await shared.store().storage.add_tenants(dict(pair.split("=") for pair in added.split(",")))
+
+    ours, theirs = (
+        schemas.describe(name) | {"tenants": schemas.describe(f"{name}_t"), "rows": registered(schemas, name)}
+        for name in (schemas.ours, schemas.theirs)
+    )
+    assert ours == theirs
+    shared.dotnet("assert")
+    await shared.store(schemas.theirs).storage.assert_database_matches_configuration()
+
+    async with shared.store() as store, store.lightweight_session(tenant="initech") as session:
+        session.store(Consignment(label="python"))
+        await session.save_changes()
+        shared.dotnet("store", uuid4(), 1)
+        shared.dotnet("remove", taken="hooli")
+        shared.dotnet("erase", taken="globex")
+        assert await session.query(Consignment).select(p.label).to_list() == ["python"]
+        assert shared.dotnet("find")["found"] == ["net 1"]
+        await store.storage.assert_database_matches_configuration()
+    other = shared.store(schemas.theirs)
+    await other.storage.remove_tenants(["hooli"])
+    await other.clean.delete_all_tenant_data("globex")
+    shared.dotnet("assert", schema=schemas.theirs)
+    assert registered(schemas, schemas.theirs) == registered(schemas, schemas.ours)
+
+
+def registered(schemas: Schemas, schema: str) -> list[Any]:
+    with psycopg.connect(schemas.conninfo) as connection:
+        return connection.execute(f'select * from "{schema}_t".mt_tenant_partitions order by 1'.encode()).fetchall()  # noqa: S608

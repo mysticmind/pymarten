@@ -23,6 +23,11 @@ _TABLE = re.compile(
 _COLUMN = re.compile(r"^ {4}(\w+) ", re.MULTILINE)
 
 
+def listed_values(bound: str) -> list[str]:
+    """The values in a partition of a list, as PostgreSQL describes it."""
+    return [value.replace("''", "'") for value in re.findall(r"'((?:[^']|'')*)'", bound)]
+
+
 def create_partitioned(schema: str, table: str, body: str, key: str, partitions: Mapping[str, str]) -> tuple[str, ...]:
     """The statements that create a table with partitions, which are given by the ends of their names."""
     parent = f'{schema}."{table}"'

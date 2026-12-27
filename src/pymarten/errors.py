@@ -20,11 +20,14 @@ class ConfigurationError(MartenError):
     """The store options are invalid, or used in a way they do not allow."""
 
 
-class UnknownTenantError(MartenError):
-    """No database is known for a tenant."""
+NO_PARTITION = "There is no partition for tenant {!r}. Add it with store.storage.add_tenants()."
 
-    def __init__(self, tenant: str) -> None:
-        super().__init__(f"There is no database for tenant {tenant!r}.")
+
+class UnknownTenantError(MartenError):
+    """No database is known for a tenant, or no partition."""
+
+    def __init__(self, tenant: str, missing: str = "There is no database for tenant {!r}.") -> None:
+        super().__init__(missing.format(tenant))
         self.tenant = tenant
 
 

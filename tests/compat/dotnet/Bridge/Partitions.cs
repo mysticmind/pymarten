@@ -35,6 +35,12 @@ public static class Partitions
         if (Has("tenants")) opts.Policies.AllDocumentsAreMultiTenanted();
         if (Has("tenant_list")) opts.Policies.AllDocumentsAreMultiTenantedWithPartitioning(x => x.ByList().AddPartition("acme", "acme"));
         if (Has("tenant_hash")) opts.Policies.AllDocumentsAreMultiTenantedWithPartitioning(x => x.ByHash("one", "two"));
+        if (Has("managed"))
+        {
+            opts.Policies.AllDocumentsAreMultiTenanted();
+            opts.Policies.PartitionMultiTenantedDocumentsUsingMartenManagement($"{request.Schema}_t");
+        }
+
         if (Has("optimistic")) consignment.UseOptimisticConcurrency(true);
         if (Has("revisions")) consignment.UseNumericRevisions(true);
         if (Has("unique")) consignment.UniqueIndex(UniqueIndexType.Computed, x => x.Label);
@@ -56,6 +62,17 @@ public static class Partitions
             case "assert":
                 await store.Storage.Database.AssertDatabaseMatchesConfigurationAsync();
                 break;
+            case "add":
+                // Such as "acme=warm,globex=warm"
+                await store.Advanced.AddMartenManagedTenantsAsync(CancellationToken.None,
+                    request.Taken!.Split(',').ToDictionary(x => x.Split('=')[0], x => x.Split('=')[1]));
+                break;
+            case "remove":
+                await store.Advanced.RemoveMartenManagedTenantsAsync(request.Taken!.Split(','), CancellationToken.None);
+                break;
+            case "erase":
+                await store.Advanced.DeleteAllTenantDataAsync(request.Taken!, CancellationToken.None);
+                break;
             case "store":
                 session.Store(new Consignment
                 {
@@ -74,7 +91,7 @@ public static class Partitions
         }
 
         await session.SaveChangesAsync();
-        if (request.Start is "create" or "assert") return new JsonObject();
+        if (request.Start is "create" or "assert" or "add" or "remove" or "erase") return new JsonObject();
         return JsonSerializer.SerializeToNode(new
         {
             loaded = id == Guid.Empty ? null : (await session.LoadAsync<Consignment>(id))?.Label,

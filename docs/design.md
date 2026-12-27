@@ -1,7 +1,7 @@
 # PyMarten design
 
 **Status:** in development. The document store and the event store are usable; the README shows how. Phase 2 lacks some
-suites, append notifications and partitions for tenants that Marten manages. Phase 3 lacks identity
+suites, append notifications and per-tenant event partitions. Phase 3 lacks identity
 sessions. `tests/parity/plan.toml` lists the suites that are ported in full.
 **Reference:** the released Marten 10.7.0 package, which the tests run. The source in `../marten` is commit `f066b68f7`,
 49 commits later, so it can describe fixes that 10.7.0 lacks. File paths below are relative to that repo.
@@ -265,6 +265,10 @@ one. Queries of either side do find both. Two sessions that store the same new d
 values, can still both succeed. Partitions of `RollingPartitions` are only dropped by an explicit call, while .NET also
 does so when it applies its schema at startup. .NET 10.7 does not recognize the limits of partitions by a `DateOnly`,
 even its own, so it rebuilds such a table each time; let PyMarten own that schema, or use a time.
+
+The tenants of `ManagedTenantPartitions` are in the `mt_tenant_partitions` of .NET, so either side can add and remove
+them. Both keep the partition of a tenant that shares it with others. PyMarten also creates the tables of documents when
+it adds tenants, attaches a partition again when more tenants share it, and has an error for unknown tenants.
 
 A database has one schema owner. Marten's migration can drop columns it does not expect, as its version 10 migration
 guide describes, so two owners that disagree would damage each other's tables.

@@ -16,7 +16,7 @@ from pymarten.errors import ConfigurationError, SchemaMismatchError
 from pymarten.metadata import OPTIONAL_METADATA, Metadata
 from pymarten.naming import MAX_IDENTIFIER, type_alias
 from pymarten.options import DEFAULT_TENANT, StoreOptions, TenancyStyle
-from pymarten.partitioning import BY_DELETION, Partitions, RollingPartitions
+from pymarten.partitioning import BY_DELETION, ManagedTenantPartitions, Partitions, RollingPartitions
 
 
 class _BigInt:
@@ -369,7 +369,7 @@ class FromStore(Enum):
 
 
 def _check_partitions(model: type[BaseModel], partitions: Partitions, requirements: Mapping[Metadata, bool]) -> None:
-    by = partitions.field
+    by: str | Metadata = partitions.field
     if isinstance(by, Metadata):
         if by not in (Metadata.TENANT_ID, Metadata.DELETED):
             raise ConfigurationError(f"{by.name} cannot decide about partitions")
@@ -591,6 +591,8 @@ class DocumentRegistry:
     ) -> Partitions | None:
         if isinstance(given, FromStore):
             return self._options.partition_tenants if tenancy is TenancyStyle.CONJOINED else None
+        if isinstance(given, ManagedTenantPartitions) and given != self._options.partition_tenants:
+            raise ConfigurationError("ManagedTenantPartitions are for StoreOptions.partition_tenants")
         return BY_DELETION if given is Metadata.DELETED else given
 
     def _hierarchy[T: BaseModel](

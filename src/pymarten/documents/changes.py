@@ -1,7 +1,8 @@
 """Changes to documents that wait for `save_changes`."""
 
 from collections import defaultdict
-from collections.abc import Iterable, Sequence
+from collections.abc import Generator, Iterable, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import date
 from enum import Enum, auto
@@ -13,7 +14,7 @@ from uuid import UUID, uuid7
 
 import sqlalchemy as sa
 from psycopg import AsyncConnection, AsyncCursor, sql
-from psycopg.errors import UniqueViolation
+from psycopg.errors import CheckViolation, UniqueViolation
 from psycopg.rows import tuple_row
 from pydantic import BaseModel
 
@@ -30,12 +31,15 @@ from pymarten.documents.storage import (
 )
 from pymarten.documents.table import DocumentTable
 from pymarten.errors import (
+    NO_PARTITION,
     ConfigurationError,
     DocumentAlreadyExistsError,
     DocumentNotFoundError,
     DocumentVersionError,
+    UnknownTenantError,
 )
 from pymarten.metadata import SessionMetadata
+from pymarten.partitioning import ManagedTenantPartitions
 
 
 class Write(Enum):
@@ -258,10 +262,8 @@ class DocumentChanges:
             for change in changes:
                 await self._write(cursor, table, [change])
             return
-        try:
+        with refusals(mapping, changes[0].tenant):
             versions = await self._execute(cursor, query, table, changes, move)
-        except UniqueViolation as error:
-            raise DocumentAlreadyExistsError(mapping.model, None, error.diag.constraint_name) from error
         for change, version in versions:
             document_id = mapping.id_of(change.document)
             if version is not None:
@@ -389,6 +391,19 @@ class DocumentChanges:
                     "tenant": change.tenant,
                 },
             )
+
+
+@contextmanager
+def refusals(mapping: DocumentMapping[Any], tenant: str) -> Generator[None]:
+    """Tell what it means when the database refuses a document."""
+    try:
+        yield
+    except UniqueViolation as error:
+        raise DocumentAlreadyExistsError(mapping.model, None, error.diag.constraint_name) from error
+    except CheckViolation as error:
+        if isinstance(mapping.partitions, ManagedTenantPartitions):
+            raise UnknownTenantError(tenant, NO_PARTITION) from error
+        raise
 
 
 def _model(change: DocumentChange) -> type[BaseModel]:

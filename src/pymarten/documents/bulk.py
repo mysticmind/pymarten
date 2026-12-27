@@ -6,10 +6,9 @@ from itertools import groupby
 from typing import Any
 
 from psycopg import AsyncConnection, AsyncCursor, sql
-from psycopg.errors import UniqueViolation
 from pydantic import BaseModel
 
-from pymarten.documents.changes import DocumentChanges, Write, WriteDocument
+from pymarten.documents.changes import DocumentChanges, Write, WriteDocument, refusals
 from pymarten.documents.mapping import Concurrency
 from pymarten.documents.table import DocumentTable
 from pymarten.errors import DocumentAlreadyExistsError
@@ -58,11 +57,8 @@ class BulkInsert:
     async def _store(self, table: DocumentTable[Any], changes: list[WriteDocument]) -> int:
         async with self._connection.cursor() as cursor:
             if self._mode is BulkInsertMode.INSERTS_ONLY and table.mapping.moving_column is None:
-                try:
+                with refusals(table.mapping, changes[0].tenant):
                     await self._copy(cursor, sql.SQL(table.name), table, changes)
-                except UniqueViolation as error:
-                    constraint = error.diag.constraint_name
-                    raise DocumentAlreadyExistsError(table.mapping.model, None, constraint) from error
                 return len(changes)
             staging = await self._staging_for(cursor, table)
             if self._mode not in (BulkInsertMode.IGNORE_DUPLICATES, BulkInsertMode.INSERTS_ONLY):
@@ -86,14 +82,11 @@ class BulkInsert:
                 BulkInsertMode.OVERWRITE_EXISTING: table.move_all,
                 BulkInsertMode.OVERWRITE_IF_VERSION_MATCHES: table.move_matching,
             }.get(self._mode)
-            try:
+            with refusals(table.mapping, changes[0].tenant):
                 for preparation in (table.forget_all_old, move) if move else ():
                     if preparation:
                         await cursor.execute(preparation.format(staging=staging))
                 await cursor.execute(merge.format(staging=staging))
-            except UniqueViolation as error:  # Of an index other than that of the ids
-                constraint = error.diag.constraint_name
-                raise DocumentAlreadyExistsError(table.mapping.model, None, constraint) from error
             stored = cursor.rowcount
             await cursor.execute(sql.SQL("truncate {}").format(staging))
             return stored

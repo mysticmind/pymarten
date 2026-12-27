@@ -4,7 +4,7 @@ PostgreSQL does the comparison: what the store needs is created among the tempor
 in the same way as what is there, and undone.
 """
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any
 
@@ -14,7 +14,7 @@ from psycopg import AsyncConnection, sql
 from pymarten.errors import SchemaMigrationError, SchemaMismatchError
 from pymarten.options import AutoCreate
 from pymarten.partitioning import PartitionOwner
-from pymarten.schema.partitions import BY_ARCHIVED
+from pymarten.schema.partitions import BY_ARCHIVED, listed_values
 from pymarten.schema.snapshot import (
     Column,
     Constraint,
@@ -354,7 +354,11 @@ def _tolerate_in(wanted: Table, actual: Table, ignored: frozenset[str]) -> Table
 
     partitions = wanted.partitions
     if actual.partition_key is not None and wanted.partition_owner is not PartitionOwner.STORE:
-        added = wanted.partitions if wanted.partition_owner is PartitionOwner.CLOCK else {}
+        added: Mapping[str, str] = {}
+        if wanted.partition_owner is PartitionOwner.CLOCK:
+            added = wanted.partitions
+        elif wanted.partition_owner is PartitionOwner.TENANTS:
+            added = dict(_missing_tenants(wanted.partitions, actual.partitions))
         partitions = {**actual.partitions, **added}
     return replace(
         wanted,
@@ -367,6 +371,15 @@ def _tolerate_in(wanted: Table, actual: Table, ignored: frozenset[str]) -> Table
         },
         indexes={**wanted.indexes, **{name: index for name, index in actual.indexes.items() if name in ignored}},
     )
+
+
+def _missing_tenants(wanted: Mapping[str, str], actual: Mapping[str, str]) -> Iterator[tuple[str, str]]:
+    """The partitions that lack tenants. They can have more: a tenant that is gone may have shared its partition."""
+    for name, bound in wanted.items():
+        found = listed_values(actual.get(name, ""))
+        if missing := [tenant for tenant in listed_values(bound) if tenant not in found]:
+            values = ", ".join(f"'{tenant.replace("'", "''")}'" for tenant in (*found, *missing))
+            yield name, f"FOR VALUES IN ({values})"
 
 
 def _obstacles(actual: Table, wanted: Table, casts: frozenset[tuple[str, str]]) -> list[str]:
@@ -417,6 +430,18 @@ class _Changes:
             }
             for name in self._altered
         }
+        self._split_again = {
+            f"REFERENCES {self._table(new.tables[name])}("
+            for name in self._altered
+            if old.tables[name].partitions.items() - new.tables[name].partitions.items()
+            or ("DEFAULT" in old.tables[name].partitions.values() and self._made(name))
+        }
+        """The start of references to tables that lose partitions, which PostgreSQL does not allow meanwhile."""
+
+    def _made(self, name: str) -> dict[str, str]:
+        """The partitions that a table does not have yet, or that get other rows."""
+        old = self._old.tables[name].partitions
+        return {part: bound for part, bound in self._new.tables[name].partitions.items() if old.get(part) != bound}
 
     def statements(self) -> list[str]:
         same = {*self._altered, *self._rebuilt}
@@ -456,6 +481,7 @@ class _Changes:
         return (
             self._old.tables[name].constraints.get(key) == self._new.tables[name].constraints.get(key)
             and not constraint.columns & self._afresh[name]
+            and not (constraint.kind == "f" and any(target in constraint.definition for target in self._split_again))
         )
 
     def _drop_foreign_keys(self) -> list[str]:
@@ -538,20 +564,32 @@ class _Changes:
 
     def _repartition(self, name: str) -> list[str]:
         """Give a table other partitions. Only the rows of those that change, and of the default one, move."""
-        old, new = self._old.tables[name], self._new.tables[name]
+        old, new, made = self._old.tables[name], self._new.tables[name], self._made(name)
         gone = {part: bound for part, bound in old.partitions.items() if new.partitions.get(part) != bound}
-        made = {part: bound for part, bound in new.partitions.items() if old.partitions.get(part) != bound}
-        if made:
+        table, columns = self._table(new), ", ".join(c.name for c in new.columns.values() if not c.generated)
+        wider = {}
+        if "DEFAULT" not in old.partitions.values():
+            # Without rows for others somewhere else, partitions of lists can stay if they only get more values.
+            wider = {
+                part: bound
+                for part, bound in made.items()
+                if " IN " in bound and {*listed_values(bound)} > {*listed_values(gone.get(part, ""))} > set()
+            }
+        elif made:
             # It can have rows that belong into the new ones.
             default = {part: bound for part, bound in new.partitions.items() if bound == "DEFAULT"}
             gone |= {part: bound for part, bound in default.items() if part in old.partitions}
             made |= default
-        table, columns = self._table(new), ", ".join(c.name for c in new.columns.values() if not c.generated)
-        before = {part: f"{_BEFORE}_{i}" for i, part in enumerate(gone)}
+        before = {part: f"{_BEFORE}_{i}" for i, part in enumerate(part for part in gone if part not in wider)}
         return [
             *(f"alter table {table} detach partition {self._schema}.{part}" for part in gone),
+            *(f"alter table {table} attach partition {self._schema}.{part} {bound}" for part, bound in wider.items()),
             *(f"alter table {self._schema}.{part} rename to {moved}" for part, moved in before.items()),
-            *(f"create table {self._schema}.{part} partition of {table} {bound}" for part, bound in made.items()),
+            *(
+                f"create table {self._schema}.{part} partition of {table} {bound}"
+                for part, bound in made.items()
+                if part not in wider
+            ),
             *(
                 f"insert into {table} ({columns}) select {columns} from {self._schema}.{moved}"
                 for moved in before.values()

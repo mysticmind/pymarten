@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING
 from pymarten.errors import ConfigurationError
 from pymarten.events.write_cache import AggregateWriteCache, RecentlyUsedAggregates
 from pymarten.metadata import Metadata
-from pymarten.partitioning import HashPartitions, ListPartitions, RangePartitions
+from pymarten.partitioning import HashPartitions, ListPartitions, ManagedTenantPartitions, RangePartitions
 from pymarten.telemetry import TelemetryOptions
 
 if TYPE_CHECKING:
@@ -170,8 +170,11 @@ class StoreOptions:
     Only partitions make that possible, so by default, this is on with them.
     """
 
-    partition_tenants: ListPartitions | RangePartitions | HashPartitions | None = None
-    """Split the tables of all multi-tenant documents by `Metadata.TENANT_ID`, except for those registered otherwise."""
+    partition_tenants: ListPartitions | RangePartitions | HashPartitions | ManagedTenantPartitions | None = None
+    """Split the tables of all multi-tenant documents by `Metadata.TENANT_ID`, except for those registered otherwise.
+
+    With `ManagedTenantPartitions`, add tenants before they store anything.
+    """
 
     tag_storage: TagStorage = TagStorage.TABLES
     auto_discover_tag_types: bool = True

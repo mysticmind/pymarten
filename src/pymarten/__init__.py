@@ -119,7 +119,14 @@ from pymarten.options import (
     TenancyStyle,
     TenantIdStyle,
 )
-from pymarten.partitioning import HashPartitions, ListPartitions, Period, RangePartitions, RollingPartitions
+from pymarten.partitioning import (
+    HashPartitions,
+    ListPartitions,
+    ManagedTenantPartitions,
+    Period,
+    RangePartitions,
+    RollingPartitions,
+)
 from pymarten.schema.migration import Migration
 from pymarten.schema.storage import MartenStorage
 from pymarten.session import DocumentSession, QuerySession, SubscriptionSession, TransactionParticipant
@@ -202,6 +209,7 @@ __all__ = [
     "JsonOptions",
     "LateEventDetection",
     "ListPartitions",
+    "ManagedTenantPartitions",
     "MappedNaturalKey",
     "MartenError",
     "MartenStorage",
