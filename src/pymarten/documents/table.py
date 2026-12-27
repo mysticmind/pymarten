@@ -6,11 +6,14 @@ from typing import Any
 
 from psycopg import AsyncConnection, sql
 
-from pymarten.documents.expressions import DOCUMENT, column_type, field_sql
+from pymarten.documents.expressions import DOCUMENT, column_type, field_sql, value_sql
 from pymarten.documents.mapping import Concurrency, DocumentMapping
 from pymarten.errors import SchemaMismatchError
+from pymarten.naming import shorten
 from pymarten.options import AutoCreate, StoreOptions
-from pymarten.schema.creation import create_document_table, table_exists
+from pymarten.schema.creation import document_functions, numeric_ids, table_exists
+from pymarten.schema.migration import SchemaPart, bring_up_to_date
+from pymarten.schema.snapshot import TEMPORARY
 from pymarten.serialization import JsonSerializer
 
 _TIMESTAMP = "timestamp with time zone"
@@ -25,9 +28,21 @@ _SOFT_DELETE = {"mt_deleted": "boolean null default false", "mt_deleted_at": f"{
 _BUILT_IN = {"tenant_id", "id", "data", "mt_last_modified", "mt_version", "mt_dotnet_type", *_METADATA, *_SOFT_DELETE}
 
 
-def table_definition(mapping: DocumentMapping[Any], serializer: JsonSerializer, schema: str) -> list[str]:
-    """The statements that create the table and its indexes, equivalent to those of .NET Marten."""
-    table = f"{schema}.{mapping.table}"
+def document_parts(
+    mapping: DocumentMapping[Any], options: StoreOptions, serializer: JsonSerializer
+) -> list[SchemaPart]:
+    """All that a document type needs in the database."""
+    numbered = mapping.id_type in ("integer", "bigint")
+    return [
+        document_functions(options),
+        *([numeric_ids()] if numbered else []),
+        document_table(mapping, serializer),
+    ]
+
+
+def document_table(mapping: DocumentMapping[Any], serializer: JsonSerializer) -> SchemaPart:
+    """The table and its indexes, equivalent to those of .NET Marten."""
+    table = f"{TEMPORARY}.{mapping.table}"
     key = ("tenant_id", "id") if mapping.conjoined else ("id",)
     dotnet_type = {"mt_dotnet_type": "varchar null"}
     if mapping.concurrency is Concurrency.REVISIONS:
@@ -49,33 +64,42 @@ def table_definition(mapping: DocumentMapping[Any], serializer: JsonSerializer, 
         **(_SOFT_DELETE if mapping.soft_deleted else {}),
     }
     body = ", ".join(f"{name} {definition}" for name, definition in columns.items())
-    primary_key = f"constraint pkey_{mapping.table}_{'_'.join(key)} primary key ({', '.join(key)})"
+    key_name = shorten(f"pkey_{mapping.table}_{'_'.join(key)}")
+    primary_key = f"constraint {key_name} primary key ({', '.join(key)})"
 
     indexes = [
-        f"create index {mapping.table}_idx_{column} on {table} ({column})" for column in mapping.duplicated_columns
+        f"create index {shorten(f'{mapping.table}_idx_{column}')} on {table} ({column})"
+        for column in mapping.duplicated_columns
     ]
     for index in mapping.indexes:
         kind = "uidx" if index.unique else "idx"
         name = index.name or f"{mapping.table}_{kind}_{''.join(field.replace('.', '_') for field in index.fields)}"
-        expressions = ", ".join(field_sql(mapping, field, serializer, schema) for field in index.fields)
+        expressions = ", ".join(field_sql(mapping, field, serializer, TEMPORARY) for field in index.fields)
         indexes.append(f"create {'unique ' if index.unique else ''}index {name} on {table} ({expressions})")
     if mapping.gin_index:
         indexes.append(f"create index {mapping.table}_idx_data on {table} using gin (data jsonb_path_ops)")
     if mapping.soft_deleted:
         indexes.append(f"create index {mapping.table}_idx_mt_deleted on {table} (mt_deleted)")
-    return [f"create table {table} ({body}, {primary_key})", *indexes]
+    return SchemaPart(
+        (f"create table {table} ({body}, {primary_key})", *indexes),
+        table=mapping.table,
+        refills={
+            column: value_sql(mapping, path, serializer, TEMPORARY)
+            for column, path in mapping.duplicated_columns.items()
+        },
+        ignored_indexes=mapping.ignored_indexes,
+    )
 
 
 async def open_table[T: Any](
     connection: AsyncConnection[Any], mapping: DocumentMapping[T], options: StoreOptions, serializer: JsonSerializer
 ) -> DocumentTable[T]:
-    """Find the table, or create it if the options allow, and check that it fits the mapping."""
-    if options.auto_create is AutoCreate.CREATE_ONLY and not await table_exists(
+    """Find the table, create or update it if the options allow, and check that it fits the mapping."""
+    if options.auto_create is not AutoCreate.CREATE_ONLY or not await table_exists(
         connection, options.schema, mapping.table
     ):
-        statements = table_definition(mapping, serializer, options.schema)
-        hilo = mapping.id_type in ("integer", "bigint")
-        await create_document_table(connection, options, mapping.table, statements, hilo=hilo)
+        parts = document_parts(mapping, options, serializer)
+        await bring_up_to_date(connection, options.schema, parts, options.auto_create)
 
     query = """
         select attname, format_type(atttypid, null) from pg_attribute
@@ -87,7 +111,7 @@ async def open_table[T: Any](
     if not columns:
         raise SchemaMismatchError(
             f"schema {options.schema!r} has no table {mapping.table}; create it, or let PyMarten do so with"
-            " StoreOptions(auto_create=AutoCreate.CREATE_ONLY)"
+            " StoreOptions(auto_create=AutoCreate.CREATE_OR_UPDATE)"
         )
     if problems := list(_problems(mapping, columns)):
         raise SchemaMismatchError(f"{mapping.table} does not fit {mapping.model.__name__}: {'; '.join(problems)}")

@@ -15,6 +15,11 @@ class EventRegistry:
         self._by_type: dict[type[BaseModel], str] = {}
         self.register(Archived)
 
+    @property
+    def has_own_types(self) -> bool:
+        """Whether there are other events than those that every store has."""
+        return self._by_type.keys() > {Archived}
+
     def register(self, *types: type[BaseModel]) -> None:
         """Register event types under the names Marten would give them."""
         for event_type in types:

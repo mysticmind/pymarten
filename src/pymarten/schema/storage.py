@@ -1,0 +1,142 @@
+"""Keeps the database in step with the configuration of the store."""
+
+from collections.abc import AsyncGenerator, Awaitable, Callable
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any
+
+from psycopg import AsyncConnection
+
+from pymarten.documents.mapping import DocumentRegistry
+from pymarten.documents.table import document_parts
+from pymarten.errors import SchemaMigrationError, SchemaMismatchError
+from pymarten.events.flat_tables import FlatTableProjection
+from pymarten.events.projections import ProjectionRegistry, members_of
+from pymarten.events.registry import EventRegistry
+from pymarten.events.subscriptions import DeadLetterEvent, Subscription
+from pymarten.options import AutoCreate, StoreOptions
+from pymarten.schema.creation import event_store
+from pymarten.schema.flat_tables import flat_table
+from pymarten.schema.migration import Migration, SchemaPart, apply, bring_up_to_date, lock_schema, plan
+from pymarten.schema.validation import check_can_update
+from pymarten.serialization import JsonSerializer
+
+
+async def update_event_store(connection: AsyncConnection[Any], options: StoreOptions) -> None:
+    """Create or update the event store as far as the options allow, in the current transaction."""
+    if options.auto_create in (AutoCreate.CREATE_OR_UPDATE, AutoCreate.ALL):
+        await check_can_update(connection, options)
+    await bring_up_to_date(connection, options.schema, [event_store(options)], options.auto_create)
+
+
+class MartenStorage:
+    """Compares the database with what the store needs, and updates it.
+
+    This covers the document types that are registered or have a projection, the tables of projections, and the event
+    store if there are event types, projections or subscriptions. So register everything first.
+    """
+
+    def __init__(
+        self,
+        conninfo: str,
+        options: StoreOptions,
+        documents: DocumentRegistry,
+        events: EventRegistry,
+        projections: ProjectionRegistry,
+        changed: Callable[[], Awaitable[None]],
+    ) -> None:
+        self._conninfo = conninfo
+        self._options = options
+        self._documents = documents
+        self._events = events
+        self._projections = projections
+        self._changed = changed
+
+    async def create_migration(self) -> Migration:
+        """Find out how the database differs, without changing it. The result is false if it does not."""
+        async with self._connect() as connection:
+            return await self._plan(connection, AutoCreate.CREATE_OR_UPDATE)
+
+    async def apply_all_configured_changes_to_database(self, auto_create: AutoCreate | None = None) -> Migration:
+        """Create and update everything at once, or fail and change nothing. Returns what was done.
+
+        `auto_create` replaces that of the store options. `AutoCreate.NONE` counts as `CREATE_OR_UPDATE` here, so that
+        an application can leave its schema alone, and be deployed with a script that calls this.
+        """
+        allowed = auto_create or self._options.auto_create
+        if allowed is AutoCreate.NONE:
+            allowed = AutoCreate.CREATE_OR_UPDATE
+        async with self._connect() as connection:
+            await lock_schema(connection)
+            replace = AutoCreate.ALL if allowed is AutoCreate.ALL else AutoCreate.CREATE_OR_UPDATE
+            migration = await self._plan(connection, replace)
+            if allowed is AutoCreate.CREATE_ONLY and not migration.creates_only:
+                raise SchemaMigrationError(
+                    f"AutoCreate.CREATE_ONLY does not allow these changes:\n{migration.update_sql}"
+                )
+            await apply(connection, migration)
+        if migration:
+            await self._changed()
+        return migration
+
+    async def assert_database_matches_configuration(self) -> None:
+        """Fail with `SchemaMismatchError`, which lists the changes that are missing, if the database differs."""
+        if migration := await self.create_migration():
+            obstacles = "".join(f"{obstacle}\n" for obstacle in migration.obstacles)
+            raise SchemaMismatchError(f"the database needs these changes:\n{obstacles}{migration.update_sql}")
+
+    async def write_migration_file(self, path: str | Path) -> None:
+        """Write the changes the database needs as an SQL script, and next to it one that undoes them.
+
+        For ``1.orders.sql``, that is ``1.orders.drop.sql``. It cannot bring back data that was dropped.
+        """
+        migration = await self.create_migration()
+        if migration.obstacles:
+            raise SchemaMigrationError(f"no script can update the schema: {'; '.join(migration.obstacles)}")
+        path = Path(path)
+        path.write_text(migration.update_sql, encoding="utf-8")
+        path.with_name(f"{path.stem}.drop{path.suffix}").write_text(migration.rollback_sql, encoding="utf-8")
+
+    async def to_database_script(self) -> str:
+        """The SQL that creates everything in an empty database."""
+        async with self._connect() as connection:
+            return (await self._plan(connection, AutoCreate.CREATE_OR_UPDATE, from_nothing=True)).update_sql
+
+    @asynccontextmanager
+    async def _connect(self) -> AsyncGenerator[AsyncConnection[Any]]:
+        # Not from the pool, which is only there while the store is open.
+        async with await AsyncConnection.connect(self._conninfo) as connection:
+            yield connection
+
+    async def _plan(
+        self, connection: AsyncConnection[Any], auto_create: AutoCreate, *, from_nothing: bool = False
+    ) -> Migration:
+        if self._has_events and not from_nothing:
+            await check_can_update(connection, self._options)
+        migration = Migration()
+        for schema, parts in self._parts().items():
+            migration += await plan(connection, schema, parts, auto_create, from_nothing=from_nothing)
+        return migration
+
+    @property
+    def _has_events(self) -> bool:
+        return self._events.has_own_types or bool(self._projections.inline or self._projections.asynchronous)
+
+    def _parts(self) -> dict[str, list[SchemaPart]]:
+        """What each schema should have."""
+        options, serializer = self._options, JsonSerializer(self._options.json)
+        parts: list[SchemaPart] = [event_store(options)] if self._has_events else []
+        for model in self._documents.models:
+            # Its table is a part of the event store.
+            if model is not DeadLetterEvent:
+                mapping = self._documents.mapping_for(model)
+                # Several documents need the same functions.
+                parts += [part for part in document_parts(mapping, options, serializer) if part not in parts]
+        schemas = {options.schema: parts}
+        for runnable in (*self._projections.inline, *self._projections.asynchronous):
+            if isinstance(runnable, Subscription):
+                continue
+            for member in members_of(runnable):
+                if isinstance(member, FlatTableProjection):
+                    schemas.setdefault(member.table.schema or options.schema, []).append(flat_table(member.table))
+        return schemas

@@ -153,9 +153,14 @@ def field_sql(mapping: DocumentMapping[Any], field: str, serializer: JsonSeriali
     """The expression Marten puts in an index on a field."""
     if field in mapping.duplicated:
         return field.replace(".", "_")
+    return f"({value_sql(mapping, field, serializer, schema)})"
+
+
+def value_sql(mapping: DocumentMapping[Any], field: str, serializer: JsonSerializer, schema: str) -> str:
+    """The value of a field, taken from the JSON."""
     path, python_type, big = _resolve(mapping.model, field)
     text = _json_text(None, path, serializer)
-    return f"({_scalar(python_type, big=big, enums=serializer.enums).convert(text, schema)})"
+    return _scalar(python_type, big=big, enums=serializer.enums).convert(text, schema)
 
 
 def column_type(mapping: DocumentMapping[Any], field: str, serializer: JsonSerializer) -> str:

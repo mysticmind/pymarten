@@ -80,6 +80,11 @@ class DocumentStorage:
                     self._tables[model] = await open_table(connection, mapping, self.options, self.serializer)
         return self._tables[model]
 
+    def forget_tables(self) -> None:
+        """Look at every table again when it is next used."""
+        self._tables.clear()
+        self._flat_tables.clear()
+
     async def flat_table(self, table: sa.Table) -> None:
         """Create or check the table of a projection, when it is first needed."""
         async with self._lock:

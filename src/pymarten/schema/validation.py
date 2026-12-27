@@ -23,6 +23,22 @@ class EventSchema:
     append_parameters: frozenset[str]
 
 
+async def check_can_update(connection: AsyncConnection[Any], options: StoreOptions) -> None:
+    """Refuse to update an event store if that would destroy what PyMarten does not know, or give streams other ids."""
+    query = """
+        select p.proargnames, format_type(p.proargtypes[0], null) from pg_proc p
+        join pg_namespace n on n.oid = p.pronamespace where n.nspname = %s and p.proname = %s
+    """
+    functions = await (await connection.execute(query, (options.schema, APPEND_FUNCTION))).fetchall()
+    problems = []
+    if extra := {name for names, _ in functions for name in names} - _SUPPORTED:
+        problems.append(f"{APPEND_FUNCTION} needs unsupported features: {', '.join(sorted(extra))}")
+    if functions and options.stream_identity.value not in (types := {kind for _, kind in functions}):
+        problems.append(f"stream ids are {StreamIdentity(types.pop()).name}, not {options.stream_identity.name}")
+    if problems:
+        raise SchemaMismatchError(f"schema {options.schema!r} cannot be updated: {'; '.join(problems)}")
+
+
 async def inspect_schema(connection: AsyncConnection[Any], options: StoreOptions) -> EventSchema | None:
     """Read the event store schema, or explain why it cannot be used. The result is `None` if there is none at all."""
     async with connection.cursor(row_factory=tuple_row) as cursor:

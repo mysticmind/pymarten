@@ -26,7 +26,7 @@ from pymarten.events.registry import EventRegistry
 from pymarten.events.subscriptions import DeadLetterEvent
 from pymarten.events.tombstones import TombstoneWriter
 from pymarten.options import DEFAULT_TENANT, AutoCreate, StoreOptions, TenancyStyle
-from pymarten.schema.creation import create_event_store
+from pymarten.schema.storage import MartenStorage, update_event_store
 from pymarten.schema.validation import EventSchema, inspect_schema
 from pymarten.serialization import JsonSerializer
 from pymarten.session import DocumentSession, QuerySession
@@ -41,7 +41,8 @@ class DocumentStore:
                 await session.save_changes()
 
     Opening the store checks the event store in the database, if there is one, and fails if it does not fit the options.
-    The table of a document type is checked when it is first used.
+    With `auto_create` options that allow updates, that waits until the event store is first used, as the tables of
+    documents always do.
     """
 
     def __init__(self, conninfo: str, options: StoreOptions | None = None) -> None:
@@ -52,6 +53,10 @@ class DocumentStore:
             DeadLetterEvent, tenancy=TenancyStyle.SINGLE, dotnet_type="JasperFx.Events.Daemon.DeadLetterEvent"
         )
         self.projections = ProjectionRegistry(self.options, self.documents, self.events)
+        self.storage = MartenStorage(
+            conninfo, self.options, self.documents, self.events, self.projections, self._forget_schema
+        )
+        """Compares the database with what the store needs, and updates it. The store need not be open."""
         self._conninfo = conninfo
         self._pool = AsyncConnectionPool(conninfo, open=False)
         self._context: EventStoreContext | None = None
@@ -62,7 +67,8 @@ class DocumentStore:
         await self._pool.open(wait=True)
         try:
             async with self._pool.connection() as connection:
-                found = await inspect_schema(connection, self.options)
+                updates = self.options.auto_create in (AutoCreate.CREATE_OR_UPDATE, AutoCreate.ALL)
+                found = None if updates else await inspect_schema(connection, self.options)
         except BaseException:
             await self._pool.close()
             raise
@@ -123,14 +129,21 @@ class DocumentStore:
 
     async def _open_event_store(self) -> EventSchema:
         async with await AsyncConnection.connect(self._conninfo) as connection:
-            if self.options.auto_create is AutoCreate.CREATE_ONLY:
-                await create_event_store(connection, self.options)
+            await update_event_store(connection, self.options)
             if schema := await inspect_schema(connection, self.options):
                 return schema
         raise SchemaMismatchError(
             f"schema {self.options.schema!r} has no Marten 10 event store; create it, or let PyMarten do so with"
-            " StoreOptions(auto_create=AutoCreate.CREATE_ONLY)"
+            " StoreOptions(auto_create=AutoCreate.CREATE_OR_UPDATE)"
         )
+
+    async def _forget_schema(self) -> None:
+        """Look again at a database that has changed."""
+        if self._context is None or self._storage is None:
+            return
+        async with self._pool.connection() as connection:
+            self._context.found = await inspect_schema(connection, self.options)
+        self._storage.forget_tables()
 
     def _require_open(self) -> tuple[EventStoreContext, DocumentStorage, TombstoneWriter]:
         if self._context is None or self._storage is None or self._tombstones is None:

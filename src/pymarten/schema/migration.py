@@ -1,0 +1,436 @@
+"""Finds out how a schema differs from what the store needs, and changes it.
+
+PostgreSQL does the comparison: what the store needs is created among the temporary objects of the connection, described
+in the same way as what is there, and undone.
+"""
+
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field, replace
+from typing import Any
+
+import psycopg
+from psycopg import AsyncConnection, sql
+
+from pymarten.errors import SchemaMigrationError, SchemaMismatchError
+from pymarten.options import AutoCreate
+from pymarten.schema.snapshot import (
+    Column,
+    Constraint,
+    Snapshot,
+    Table,
+    rename_schema,
+    take_snapshot,
+)
+
+_APPLY_CHANGES_LOCK = 4004
+"""The advisory lock .NET Marten takes while it changes a schema."""
+
+_VERSION = "mt_version"
+_UNSUPPORTED_COLUMNS = {"mt_doc_type": "document hierarchies", "mt_binary": "binary documents"}
+
+
+@dataclass(frozen=True, slots=True)
+class SchemaPart:
+    """Objects that belong together, as statements that create them in the schema `pg_temp`."""
+
+    statements: tuple[str, ...]
+    table: str | None = None
+    """The table, if that is what the statements create."""
+    refills: Mapping[str, str] = field(default_factory=dict)
+    """For columns that hold a copy of other data: the SQL expression for it."""
+    ignored_indexes: frozenset[str] = frozenset()
+
+
+@dataclass(frozen=True, slots=True)
+class Migration:
+    """How a database differs from what the store needs."""
+
+    updates: tuple[str, ...] = ()
+    """The statements that change the database."""
+    rollbacks: tuple[str, ...] = ()
+    """Those that change it back. They cannot restore data that was dropped."""
+    creates_only: bool = True
+    """Whether nothing that exists has to change."""
+    obstacles: tuple[str, ...] = ()
+    """Changes that existing tables do not allow. `AutoCreate.ALL` replaces those tables."""
+
+    def __bool__(self) -> bool:
+        """Whether there is any difference."""
+        return bool(self.updates)
+
+    @property
+    def update_sql(self) -> str:
+        return _script(self.updates)
+
+    @property
+    def rollback_sql(self) -> str:
+        return _script(self.rollbacks)
+
+    def __add__(self, other: Migration) -> Migration:
+        return Migration(
+            updates=self.updates + other.updates,
+            rollbacks=other.rollbacks + self.rollbacks,
+            creates_only=self.creates_only and other.creates_only,
+            obstacles=self.obstacles + other.obstacles,
+        )
+
+
+def _script(statements: Sequence[str]) -> str:
+    return "".join(f"{statement.strip().removesuffix(';')};\n" for statement in statements)
+
+
+async def plan(
+    connection: AsyncConnection[Any],
+    schema: str,
+    parts: Sequence[SchemaPart],
+    auto_create: AutoCreate,
+    *,
+    from_nothing: bool = False,
+) -> Migration:
+    """Compare a schema with what it should have.
+
+    With `AutoCreate.CREATE_ONLY`, only what is missing counts. `from_nothing` compares with an empty database instead.
+    """
+    try:
+        async with connection.transaction(force_rollback=True):
+            await _execute(connection, [statement for part in parts for statement in part.statements])
+            await connection.execute("set local search_path to pg_catalog")
+            [[quoted, oid, temporary]] = await (
+                await connection.execute(
+                    "select quote_ident(%(name)s), (select oid from pg_namespace where nspname = %(name)s),"
+                    " pg_my_temp_schema()",
+                    {"name": schema},
+                )
+            ).fetchall()
+            wanted = await take_snapshot(connection, temporary, move_to=quoted)
+            missing = from_nothing or oid is None
+            actual = Snapshot() if missing else await take_snapshot(connection, oid, move_to=quoted, like=wanted)
+            pairs = "select format_type(castsource, null), format_type(casttarget, null) from pg_cast"
+            casts = frozenset(await (await connection.execute(pairs)).fetchall())
+    except psycopg.errors.InsufficientPrivilege as error:
+        raise SchemaMigrationError(
+            f"comparing the schema needs the right to create temporary tables: {error}"
+        ) from error
+
+    _check_supported(schema, wanted, actual)
+    wanted = _tolerate(
+        _with_sources(wanted, parts, quoted), actual, parts, creates_only=auto_create is AutoCreate.CREATE_ONLY
+    )
+    obstacles = {
+        name: reasons
+        for name, table in wanted.tables.items()
+        if name in actual.tables and (reasons := list(_obstacles(actual.tables[name], table, casts)))
+    }
+    # Never the tables of the event store itself: events cannot be made again.
+    may_replace = {name for name, table in wanted.tables.items() if table.source and auto_create is AutoCreate.ALL}
+    replaced = obstacles.keys() & may_replace
+    updates = _Changes(quoted, actual, wanted, replaced).statements()
+    if missing and updates:
+        updates.insert(0, f"create schema if not exists {quoted}")
+    return Migration(
+        updates=tuple(updates),
+        rollbacks=tuple(_Changes(quoted, wanted, actual, replaced).statements()),
+        creates_only=all(actual.tables[name] == wanted.tables[name] for name in actual.tables)
+        and all(wanted.functions.get(signature) == function for signature, function in actual.functions.items()),
+        obstacles=tuple(
+            f"{schema}.{name}: {reason}"
+            for name, reasons in obstacles.items()
+            if name not in replaced
+            for reason in reasons
+        ),
+    )
+
+
+async def apply(connection: AsyncConnection[Any], migration: Migration) -> None:
+    """Change the database, in the current transaction."""
+    if migration.obstacles:
+        raise SchemaMigrationError(f"the schema cannot be updated: {'; '.join(migration.obstacles)}")
+    try:
+        async with connection.transaction():
+            await _execute(connection, migration.updates)
+    except psycopg.OperationalError:
+        raise
+    except psycopg.DatabaseError as error:
+        raise SchemaMigrationError(f"the schema could not be updated, and is unchanged: {error}") from error
+
+
+async def bring_up_to_date(
+    connection: AsyncConnection[Any], schema: str, parts: Sequence[SchemaPart], auto_create: AutoCreate
+) -> None:
+    """Do what `auto_create` allows to give a schema all it needs, in the current transaction."""
+    if auto_create is not AutoCreate.NONE:
+        await lock_schema(connection)
+        await apply(connection, await plan(connection, schema, parts, auto_create))
+
+
+async def lock_schema(connection: AsyncConnection[Any]) -> None:
+    """Keep other processes, also .NET ones, from changing the schema until the transaction ends."""
+    await connection.execute("select pg_advisory_xact_lock(%s)", (_APPLY_CHANGES_LOCK,))
+
+
+async def _execute(connection: AsyncConnection[Any], statements: Sequence[str]) -> None:
+    if statements:
+        # Not user input: made from checked names, and from what PostgreSQL says about the schema.
+        await connection.execute(sql.SQL(_script(statements)))
+
+
+def _check_supported(schema: str, wanted: Snapshot, actual: Snapshot) -> None:
+    """Refuse to change what .NET made for features that PyMarten does not have. It would destroy them."""
+    problems = []
+    for name, table in actual.tables.items():
+        if table.partitioned and not wanted.tables[name].partitioned:
+            problems.append(f"{name} is partitioned")
+        extra = table.columns.keys() - wanted.tables[name].columns.keys()
+        problems += [f"{name} uses {feature}" for column, feature in _UNSUPPORTED_COLUMNS.items() if column in extra]
+    if problems:
+        raise SchemaMismatchError(f"schema {schema!r} has features that are not supported yet: {'; '.join(problems)}")
+
+
+def _with_sources(wanted: Snapshot, parts: Sequence[SchemaPart], schema: str) -> Snapshot:
+    """Add what PostgreSQL does not know about the tables."""
+    tables = dict(wanted.tables)
+    for part in parts:
+        if part.table is None:
+            continue
+        table = tables[part.table]
+        refills = {name: rename_schema(expression, schema) for name, expression in part.refills.items()}
+        tables[part.table] = replace(
+            table,
+            columns={name: replace(column, refill=refills.get(name)) for name, column in table.columns.items()},
+            source=tuple(rename_schema(statement, schema) for statement in part.statements),
+        )
+    return replace(wanted, tables=tables)
+
+
+def _tolerate(wanted: Snapshot, actual: Snapshot, parts: Sequence[SchemaPart], *, creates_only: bool) -> Snapshot:
+    """Accept the differences that do not matter, by wanting what is there."""
+    ignored = frozenset[str]().union(*(part.ignored_indexes for part in parts))
+    tables = {
+        name: table
+        if name not in actual.tables
+        else actual.tables[name]
+        if creates_only
+        else _tolerate_in(table, actual.tables[name], ignored)
+        for name, table in wanted.tables.items()
+    }
+    functions = {
+        signature: actual.functions[signature]
+        if signature in actual.functions and (creates_only or function.same_as(actual.functions[signature]))
+        else function
+        for signature, function in wanted.functions.items()
+    }
+    if creates_only:
+        # An older version of a function is one that exists.
+        names = {function.name for function in actual.functions.values()}
+        functions = {key: function for key, function in functions.items() if function.name not in names}
+        functions |= actual.functions
+    return replace(wanted, tables=tables, functions=functions)
+
+
+def _tolerate_in(wanted: Table, actual: Table, ignored: frozenset[str]) -> Table:
+    def tolerate(name: str, column: Column) -> Column:
+        found = actual.columns.get(name)
+        if found is None:
+            return column
+        if found.generated != column.generated:
+            # Whoever made the database compute this column had a reason.
+            return column if column.generated else found
+        # As in .NET, defaults and whether a column can be null are not compared, nor are wider versions made narrower.
+        wider = name == _VERSION and (found.type, column.type) == ("bigint", "integer")
+        return found if wider or found.type == column.type else column
+
+    return replace(
+        wanted,
+        name=actual.name,
+        columns={name: tolerate(name, column) for name, column in wanted.columns.items()},
+        constraints={
+            **{name: constraint for name, constraint in actual.constraints.items() if constraint.kind in "cx"},
+            **wanted.constraints,
+        },
+        indexes={**wanted.indexes, **{name: index for name, index in actual.indexes.items() if name in ignored}},
+    )
+
+
+def _obstacles(actual: Table, wanted: Table, casts: frozenset[tuple[str, str]]) -> list[str]:
+    """Why a table cannot be altered."""
+    reasons = []
+    for name, column in wanted.columns.items():
+        found = actual.columns.get(name)
+        if found is None:
+            has_value = column.default or column.generated or column.identity or column.refill
+            if column.required and not has_value:
+                reasons.append(f"existing rows have no value for the new column {name}")
+        elif (
+            not _starts_afresh(name, found, column)
+            and found.base_type != column.base_type
+            and not (found.is_text or column.is_text or (found.base_type, column.base_type) in casts)
+        ):
+            reasons.append(f"{name} cannot change from {found.type} to {column.type}")
+    return reasons
+
+
+def _starts_afresh(name: str, old: Column, new: Column) -> bool:
+    """Whether a changed column is added again, because the old values are of no use."""
+    if old.generated != new.generated:
+        return True
+    if old.type == new.type:
+        return False
+    is_version = name == _VERSION and "uuid" in (old.type, new.type)
+    return is_version or bool(old.refill or new.refill)
+
+
+class _Changes:
+    """The statements that turn one snapshot into another."""
+
+    def __init__(self, schema: str, old: Snapshot, new: Snapshot, replaced: set[str]) -> None:
+        self._schema = schema
+        self._old = old
+        self._new = new
+        self._replaced = replaced
+        self._altered = [name for name in old.tables if name in new.tables and name not in replaced]
+        self._afresh = {
+            name: {
+                column
+                for column, found in old.tables[name].columns.items()
+                if (wanted := new.tables[name].columns.get(column)) and _starts_afresh(column, found, wanted)
+            }
+            for name in self._altered
+        }
+
+    def statements(self) -> list[str]:
+        gone = [name for name in self._old.tables if name not in self._altered]
+        made = [name for name in self._new.tables if name not in self._altered]
+        # In an order that never leaves anything without what it depends on.
+        return [
+            *self._drop_foreign_keys(),
+            *self._write_functions(),
+            *(
+                f"create sequence {self._schema}.{name}"
+                for key, name in self._new.sequences.items()
+                if key not in self._old.sequences
+            ),
+            *(f"drop table {self._table(self._old.tables[name])}" for name in reversed(gone)),
+            *(statement for name in made for statement in self._create(self._new.tables[name])),
+            *(statement for name in self._altered for statement in self._alter(name)),
+            *(
+                f"drop function {signature}"
+                for signature in self._old.functions
+                if signature not in self._new.functions
+            ),
+            *(
+                f"drop sequence {self._schema}.{name}"
+                for key, name in self._old.sequences.items()
+                if key not in self._new.sequences
+            ),
+            *self._add_foreign_keys(made),
+        ]
+
+    def _table(self, table: Table) -> str:
+        return f"{self._schema}.{table.name}"
+
+    def _keeps(self, name: str, key: str, constraint: Constraint) -> bool:
+        """Whether a constraint of an altered table can stay as it is."""
+        return (
+            self._old.tables[name].constraints.get(key) == self._new.tables[name].constraints.get(key)
+            and not constraint.columns & self._afresh[name]
+        )
+
+    def _drop_foreign_keys(self) -> list[str]:
+        return [
+            f"alter table {self._table(table)} drop constraint {constraint.name}"
+            for name, table in self._old.tables.items()
+            for key, constraint in table.constraints.items()
+            if constraint.kind == "f" and not (name in self._altered and self._keeps(name, key, constraint))
+        ]
+
+    def _add_foreign_keys(self, made: list[str]) -> list[str]:
+        return [
+            f"alter table {self._table(table)} add constraint {constraint.name} {constraint.definition}"
+            for name, table in self._new.tables.items()
+            if not (name in made and table.source)
+            for key, constraint in table.constraints.items()
+            if constraint.kind == "f" and not (name in self._altered and self._keeps(name, key, constraint))
+        ]
+
+    def _write_functions(self) -> list[str]:
+        statements = []
+        for signature, function in self._new.functions.items():
+            old = self._old.functions.get(signature)
+            if old == function:
+                continue
+            if old and old.interface != function.interface:
+                statements.append(f"drop function {signature}")
+            statements.append(function.definition)
+        return statements
+
+    def _create(self, table: Table) -> list[str]:
+        if table.source:
+            return list(table.source)
+        constraints = [
+            f"constraint {constraint.name} {constraint.definition}"
+            for constraint in table.constraints.values()
+            if constraint.kind != "f"
+        ]
+        body = ", ".join([*(column.definition for column in table.columns.values()), *constraints])
+        return [f"create table {self._table(table)} ({body})", *(index.definition for index in table.indexes.values())]
+
+    def _alter(self, name: str) -> list[str]:
+        old, new, afresh = self._old.tables[name], self._new.tables[name], self._afresh[name]
+        alter = f"alter table {self._table(new)}"
+        kept = {
+            key for key, index in old.indexes.items() if new.indexes.get(key) == index and not index.columns & afresh
+        }
+        statements = [
+            f"drop index {self._schema}.{index.name}" for key, index in old.indexes.items() if key not in kept
+        ]
+
+        old_key, new_key = old.primary_key, new.primary_key
+        renamed = (
+            old_key
+            and new_key
+            and old_key.name != new_key.name
+            and old_key.definition == new_key.definition
+            and not old_key.columns & afresh
+        )
+        own = [
+            {key: constraint for key, constraint in table.constraints.items() if constraint.kind != "f"}
+            for table in (old, new)
+        ]
+        for key, constraint in own[0].items():
+            if not self._keeps(name, key, constraint) and not (renamed and constraint is old_key):
+                statements.append(f"{alter} drop constraint {constraint.name}")
+
+        for key, column in new.columns.items():
+            found = old.columns.get(key)
+            if found and key in afresh:
+                statements.append(f"{alter} drop column {column.name}")
+            if found is None or key in afresh:
+                statements.append(f"{alter} add column {column.definition}")
+                if column.refill:
+                    statements.append(f"update {self._table(new)} set {column.name} = {column.refill}")
+            elif found.type != column.type:
+                statements += self._change_type(alter, found, column)
+
+        if renamed and old_key and new_key:
+            statements.append(f"{alter} rename constraint {old_key.name} to {new_key.name}")
+        for key, constraint in own[1].items():
+            if not self._keeps(name, key, constraint) and not (renamed and constraint is new_key):
+                statements.append(f"{alter} add constraint {constraint.name} {constraint.definition}")
+        statements += [index.definition for key, index in new.indexes.items() if key not in kept]
+        statements += [
+            f"{alter} drop column {column.name}" for key, column in old.columns.items() if key not in new.columns
+        ]
+        return statements
+
+    @staticmethod
+    def _change_type(alter: str, old: Column, new: Column) -> list[str]:
+        column = f"{alter} alter column {new.name}"
+        # Without its length: an explicit cast to a shorter type would cut values off instead of failing.
+        cast = f" using {new.name}::{new.base_type}" if new.base_type != old.base_type else ""
+        statements = [f"{column} type {new.type}{cast}"]
+        if old.default:
+            # It may not have a value of the new type.
+            statements.insert(0, f"{column} drop default")
+        if new.default:
+            statements.append(f"{column} set default {new.default}")
+        return statements

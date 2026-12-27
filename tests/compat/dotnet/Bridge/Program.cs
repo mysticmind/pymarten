@@ -49,7 +49,8 @@ public static class Bridge
             opts.Events.TenancyStyle = request.Tenant is null ? TenancyStyle.Single : TenancyStyle.Conjoined;
             opts.Events.AddEventType<OrderPlaced>();
             opts.Events.AddEventType<OrderShipped>();
-            if (request.Schema is not null)
+            if (request.Setup is not null) Migrations.Configure(opts, request);
+            else if (request.Schema is not null)
             {
                 opts.DatabaseSchemaName = request.Schema;
                 Documents.Configure(opts, request);
@@ -128,6 +129,14 @@ public static class Bridge
 
         switch (request.Command)
         {
+            case "migrate":
+                await store.Storage.ApplyAllConfiguredChangesToDatabaseAsync(Enum.Parse<AutoCreate>(request.Start!));
+                break;
+
+            case "fill":
+                await Migrations.FillAsync(store, request);
+                break;
+
             case "assert_schema":
                 await store.Storage.Database.AssertDatabaseMatchesConfigurationAsync();
                 break;
@@ -388,7 +397,7 @@ public static class Bridge
 
 public record Request(
     string Command, string Connection, bool StringIds, string? Tenant, string? Stream, string? Taken,
-    EventData[]? Events, int Workers, int SavesPerWorker, int StartLock, int TimeoutSeconds, int RunSeconds, string? Schema, int Number,
+    EventData[]? Events, int Workers, int SavesPerWorker, int StartLock, int TimeoutSeconds, int RunSeconds, string? Schema, string[]? Setup, int Number,
     bool Inline, string? Start, bool Broken);
 
 public record EventData(string Type, JsonElement Data);

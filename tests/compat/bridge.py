@@ -18,7 +18,14 @@ from pymarten import StoreOptions, StreamIdentity
 from pymarten.errors import StreamId
 
 PROJECT = Path(__file__).parent / "dotnet" / "Bridge"
+ASSEMBLY = PROJECT / "bin/Debug/net10.0/Bridge.dll"
 BUILD_TIMEOUT = 300
+
+
+def is_built(assembly: Path) -> bool:
+    """Whether the bridge is newer than everything it is built from."""
+    sources = [*PROJECT.glob("*.cs"), *PROJECT.glob("*.csproj"), PROJECT.parent / "nuget.config"]
+    return assembly.exists() and assembly.stat().st_mtime > max(source.stat().st_mtime for source in sources)
 
 
 class DotnetError(Exception):
@@ -45,7 +52,7 @@ class DotnetMarten:
         stream: StreamId | None = None,
         taken: StreamId | None = None,
         events: Sequence[tuple[str, dict[str, Any]]] = (),
-        **settings: int | str | bool,
+        **settings: int | str | bool | list[str],
     ) -> dict[str, Any]:
         database = conninfo_to_dict(conninfo)
         request = {
@@ -80,22 +87,25 @@ def dotnet_marten() -> Iterator[DotnetMarten]:
     folder = os.open(PROJECT, os.O_RDONLY)
     try:
         fcntl.flock(folder, fcntl.LOCK_EX)  # Parallel test workers share the build.
-        build = subprocess.run(
-            [dotnet, "build", str(PROJECT), "--nologo", "-v", "quiet"],
-            capture_output=True,
-            text=True,
-            timeout=BUILD_TIMEOUT,
-            check=False,
-        )
+        if not is_built(ASSEMBLY):
+            build = subprocess.run(
+                [dotnet, "build", str(PROJECT), "--nologo", "-v", "quiet"],
+                capture_output=True,
+                text=True,
+                timeout=BUILD_TIMEOUT,
+                check=False,
+            )
+            assert build.returncode == 0, build.stdout
     finally:
         os.close(folder)
-    assert build.returncode == 0, build.stdout
     process = subprocess.Popen(
-        [dotnet, str(PROJECT / "bin/Debug/net10.0/Bridge.dll")],
+        [dotnet, str(ASSEMBLY)],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         text=True,
         encoding="utf-8",
+        # It does not live long enough to earn back the time that profiling takes.
+        env={**os.environ, "DOTNET_TieredPGO": "0"},
     )
     with process:
         try:

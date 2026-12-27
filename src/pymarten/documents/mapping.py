@@ -10,9 +10,8 @@ from uuid import UUID
 from pydantic import BaseModel
 
 from pymarten.errors import ConfigurationError
+from pymarten.naming import MAX_IDENTIFIER
 from pymarten.options import StoreOptions, TenancyStyle
-
-_MAX_IDENTIFIER = 63
 
 
 class _BigInt:
@@ -91,6 +90,7 @@ class DocumentMapping[T: BaseModel]:
     id_field: str
     version_field: str | None
     dotnet_type: str | None
+    ignored_indexes: frozenset[str] = frozenset()
     projected: bool = False
     """Whether a projection writes these documents, with the version of the stream as their revision."""
 
@@ -146,6 +146,11 @@ class DocumentRegistry:
     def has_tenants(self) -> bool:
         return any(mapping.conjoined for mapping in self._mappings.values())
 
+    @property
+    def models(self) -> list[type[BaseModel]]:
+        """Every type that is known to be stored."""
+        return [*self._mappings, *(self._projected - self._mappings.keys())]
+
     def project(self, model: type[BaseModel]) -> None:
         """Note that a projection writes these documents. As in .NET, their revision is the version of the stream."""
         if model in self._mappings or model in self._projected:
@@ -169,6 +174,7 @@ class DocumentRegistry:
         id_field: str = "id",
         version_field: str = "version",
         dotnet_type: str | None = None,
+        ignored_indexes: Iterable[str] = (),
     ) -> None:
         """Choose how a document type is stored. The settings must match those of any .NET store on the same database.
 
@@ -180,6 +186,7 @@ class DocumentRegistry:
         - `metadata` records correlation ids, user names, headers and the creation time.
         - `duplicated` fields are copied to columns of their own.
         - `dotnet_type` is the full name of the .NET class, if .NET needs to see it.
+        - `ignored_indexes` are the names of indexes that others have added, and that must stay when tables are updated.
         """
         if model in self._mappings:
             raise ConfigurationError(f"{model.__name__} is already registered or in use")
@@ -213,9 +220,10 @@ class DocumentRegistry:
             id_field=id_field,
             version_field=version_field if has_version else None,
             dotnet_type=dotnet_type,
+            ignored_indexes=frozenset(ignored_indexes),
             projected=model in self._projected,
         )
-        if len(mapping.table) > _MAX_IDENTIFIER:
+        if len(mapping.table) > MAX_IDENTIFIER:
             raise ConfigurationError(f"{mapping.table} is too long for a table name; give {model.__name__} an alias")
         for other in self._mappings.values():
             if other.alias == mapping.alias:

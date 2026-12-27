@@ -228,8 +228,22 @@ This includes multi-stream projections that consume the same event types, not on
 
 - **Shared with .NET:** .NET creates and migrates the schema. PyMarten only validates it at startup, checking tables,
   column types and function signatures, and stops with a clear list of differences.
-- **Standalone (phase 4):** PyMarten creates and migrates the schema itself, and the result must match Marten 10.7's
-  exactly for the same settings.
+- **Standalone:** PyMarten creates and migrates the schema itself, and the result matches Marten 10.7's exactly for the
+  same settings.
+
+To find out what must change, PyMarten creates what the store needs among the temporary objects of its connection, reads
+both that and the real schema from the PostgreSQL catalogue, and undoes the temporary part. PostgreSQL thus settles
+whether two definitions are the same. The statements that turn one description into the other also work in reverse, which
+gives the script to undo a migration. The rules are those of Weasel 10.5, Marten's schema library:
+
+- Only tables that the store knows are touched. Their columns, indexes and foreign keys that it does not know are dropped.
+- Defaults and nullability of existing columns are not compared, nor are check constraints that others added.
+- A new copy of a duplicated field is filled from the JSON.
+- `AutoCreate.NONE` counts as `CREATE_OR_UPDATE` when changes are asked for explicitly.
+
+A migration is one transaction per call, under the advisory lock of .NET (4004). It refuses to touch what .NET made for
+features that PyMarten does not have: partitions, hierarchies, binary documents, and other parameters of the append
+function. `AutoCreate.ALL` never replaces the tables of the event store.
 
 A database has one schema owner. Marten's migration can drop columns it does not expect, as its version 10 migration
 guide describes, so two owners that disagree would damage each other's tables.
@@ -372,7 +386,7 @@ src/pymarten/
   serialization.py    JSON as .NET writes it
   documents/          mapping, tables, changes, queries
   events/             registry, append, fetch, aggregation
-  schema/             validation and creation, later migration
+  schema/             creation, migration and validation
   errors.py
 tools/
   parity_catalog.py   generates the parity catalogues
@@ -444,7 +458,8 @@ hard cases: large and precise decimals, dates with offsets, durations, nulls, en
 
 So far (`tests/compat`), 1 to 4 run for each stream identity and for single and conjoined tenancy, with default JSON
 settings on the latest Postgres. So do documents, in both directions, and .NET Marten's own schema check accepts the
-tables, indexes and functions that PyMarten creates. Tombstone rows are compared, and the .NET daemon moves past failed Python saves. The
+tables, indexes and functions that PyMarten creates or changes. Both sides also migrate copies of one schema between many
+configurations, with the same result, including the stored rows. Tombstone rows are compared, and the .NET daemon moves past failed Python saves. The
 rest is still to do.
 
 Stored rows and JSON are also compared directly, not only through each side's lenient reader. The schema PyMarten
@@ -501,6 +516,9 @@ Document writes also need care. Marten 10 no longer creates `mt_upsert_*` functi
 | Raw SQL on tenanted types | Sees every tenant | Sees the session's tenant | Safety |
 | Type name, if none is registered | Always written | Left as it was | Python does not know the .NET name |
 | A new stream with the id of a deleted one | Folds its events into the document that the old stream left | Starts a new document | Deleted data must not come back |
+| Turning numeric revisions off | Fails with an SQL error | Gives the documents new versions | Nothing of value is lost |
+| `CREATE_ONLY`, when an existing table differs | Fails | Leaves it alone when it is first used, if it fits; fails when asked to apply all changes | An extra index is no reason to stop |
+| `ALL`, when a column cannot be converted | Fails with an SQL error | Replaces the document table, as documented | Marten's documentation promises this |
 | Conditions on list items | Often `@>` or JSON path | A subquery; only `contains` uses a GIN index | One form that supports every condition |
 
 A flag that is missing counts as not set, as in .NET, and `!=` leaves out missing values, as .NET 10.7.0 does.

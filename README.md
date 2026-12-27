@@ -9,7 +9,8 @@ Needs Python 3.14 and PostgreSQL. Install it with `pip install <path to this fol
 
 ## Quick start
 
-Save this as `shop.py`, set `DATABASE_URL`, and run it. It creates its own tables.
+Save this as `shop.py`, set `DATABASE_URL`, and run it. It creates its own tables, and updates them when you change
+the configuration.
 
 ```python
 import asyncio
@@ -57,7 +58,7 @@ class Order(BaseModel):
 
 
 async def main() -> None:
-    options = StoreOptions(schema="shop", auto_create=AutoCreate.CREATE_ONLY)
+    options = StoreOptions(schema="shop", auto_create=AutoCreate.CREATE_OR_UPDATE)
     async with DocumentStore(os.environ["DATABASE_URL"], options) as store:
         customer = Customer(name="Asha", city="Chennai", joined=datetime.now(UTC), tags=["vip"])
         order_id = uuid7()
@@ -219,6 +220,31 @@ repeats them.
 
 An application that only reads must name its event types first: `store.events.register(OrderPlaced, OrderShipped)`.
 
+## Changing the schema
+
+`auto_create` decides what happens when the database lacks something the store needs. Without .NET, choose one of:
+
+| `AutoCreate` | Missing tables | Existing tables |
+|---|---|---|
+| `NONE` (default) | An error | Checked, never changed |
+| `CREATE_ONLY` | Created | Checked, never changed |
+| `CREATE_OR_UPDATE` | Created | Updated, including new copies of `duplicated` fields |
+| `ALL` | Created | Also dropped and made again if they cannot be updated, **without their documents** |
+
+**`CREATE_OR_UPDATE` drops columns and indexes that the configuration no longer has,** as in .NET. If you remove
+`soft_deleted`, deleted documents come back. If you change `tenancy` back to `SINGLE`, the documents of all tenants are
+mixed for good. Indexes that you made yourself need `ignored_indexes`, or for the events, `ignored_event_indexes`.
+
+In production, leave `auto_create` at `NONE` and update the database when you deploy. Register everything first:
+
+```python
+await store.storage.apply_all_configured_changes_to_database()  # all or nothing
+await store.storage.write_migration_file("2.orders.sql")  # or for review, with 2.orders.drop.sql to undo it
+await store.storage.assert_database_matches_configuration()  # fails and lists the differences
+```
+
+None of these need the store to be open. They do need the right to create temporary tables, which users have by default.
+
 ## Sharing a database with .NET Marten
 
 - Leave `auto_create` at its default, so that .NET alone manages the schema.
@@ -233,7 +259,7 @@ An application that only reads must name its event types first: `store.events.re
 
 Parking documents of multi-stream projections (these wait and try again instead), side effects of projections, async
 projections of archived events, identity map and dirty-tracking sessions, document hierarchies, joins and grouping in
-queries (use SQL), full-text search, patching, partitioned tables, and changing tables that already exist.
+queries (use SQL), full-text search, patching, and partitioned tables.
 
 ## Development
 

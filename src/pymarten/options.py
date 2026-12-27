@@ -26,12 +26,22 @@ class TenancyStyle(Enum):
 
 
 class AutoCreate(Enum):
-    """What PyMarten may do about missing tables."""
+    """What PyMarten may do when the database lacks something the store needs.
+
+    It does so when something is first used. To do it all at once, see `DocumentStore.storage`.
+    """
 
     NONE = auto()
     """Nothing: .NET Marten, or a migration, owns the schema."""
     CREATE_ONLY = auto()
-    """Create tables that do not exist, the first time they are needed. Existing ones are never changed."""
+    """Create tables that do not exist. Existing ones are never changed."""
+    CREATE_OR_UPDATE = auto()
+    """Also change existing tables.
+
+    No table is dropped, but the columns and indexes that the store no longer needs are, with what they hold.
+    """
+    ALL = auto()
+    """Also replace document tables that cannot be changed as needed. **Their documents are lost.**"""
 
 
 class Casing(Enum):
@@ -64,7 +74,12 @@ class StoreOptions:
     json: JsonOptions = field(default_factory=JsonOptions)
     auto_create: AutoCreate = AutoCreate.NONE
     event_metadata: bool = False
-    """Record correlation ids, user names and headers of events. An existing event store decides this for itself."""
+    """Record correlation ids, user names and headers of events.
+
+    An existing event store decides this for itself, unless `auto_create` allows changing it.
+    """
+    ignored_event_indexes: frozenset[str] = frozenset()
+    """Indexes that others have added to `mt_events` or `mt_streams`, and that must stay when the schema is updated."""
 
     def __post_init__(self) -> None:
         # Marten creates its schemas unquoted, so only plain lower-case names can exist.

@@ -19,6 +19,10 @@ class SchemaMismatchError(MartenError):
     """The database does not have the schema these store options need."""
 
 
+class SchemaMigrationError(MartenError):
+    """The database could not be changed to the schema these store options need, and is as it was."""
+
+
 class SerializationError(MartenError):
     """A value could not be written to, or read from, its stored JSON."""
 

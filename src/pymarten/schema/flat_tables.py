@@ -9,7 +9,9 @@ from sqlalchemy.schema import CreateIndex, CreateTable
 
 from pymarten.errors import SchemaMismatchError
 from pymarten.options import AutoCreate, StoreOptions
-from pymarten.schema.creation import create_table, table_exists
+from pymarten.schema.creation import table_exists
+from pymarten.schema.migration import SchemaPart, bring_up_to_date
+from pymarten.schema.snapshot import TEMPORARY
 
 _COLUMNS = """
 select a.attname, coalesce(a.attnum = any(i.indkey), false)
@@ -19,8 +21,8 @@ where n.nspname = %s and c.relname = %s and c.relkind in ('r', 'p') and a.attnum
 """
 
 
-def _definition(table: sa.Table, schema: str) -> list[str]:
-    table = table.to_metadata(sa.MetaData(), schema=schema)
+def flat_table(table: sa.Table) -> SchemaPart:
+    table = table.to_metadata(sa.MetaData(), schema=TEMPORARY)
     if table.primary_key.name is None:
         # The name that .NET would give it, and uses.
         table.primary_key.name = f"pkey_{table.name}_{'_'.join(column.name for column in table.primary_key)}"
@@ -28,19 +30,19 @@ def _definition(table: sa.Table, schema: str) -> list[str]:
     dialect = postgresql.dialect(paramstyle="named")  # type: ignore[no-untyped-call]
     indexes = sorted(table.indexes, key=lambda index: str(index.name))
     statements: list[sa.DDLElement] = [CreateTable(table), *map(CreateIndex, indexes)]
-    return [str(statement.compile(dialect=dialect)) for statement in statements]
+    return SchemaPart(tuple(str(statement.compile(dialect=dialect)) for statement in statements), table=table.name)
 
 
 async def open_flat_table(connection: AsyncConnection[Any], table: sa.Table, options: StoreOptions) -> None:
-    """Find the table, or create it if the options allow, and check that it has the columns it should."""
+    """Find the table, create or update it if the options allow, and check that it has the columns it should."""
     schema = table.schema or options.schema
-    if options.auto_create is AutoCreate.CREATE_ONLY and not await table_exists(connection, schema, table.name):
-        await create_table(connection, schema, table.name, _definition(table, schema))
+    if options.auto_create is not AutoCreate.CREATE_ONLY or not await table_exists(connection, schema, table.name):
+        await bring_up_to_date(connection, schema, [flat_table(table)], options.auto_create)
     found = dict(await (await connection.execute(sql.SQL(_COLUMNS), (schema, table.name))).fetchall())
     if not found:
         raise SchemaMismatchError(
             f"schema {schema!r} has no table {table.name}; create it, or let PyMarten do so with"
-            " StoreOptions(auto_create=AutoCreate.CREATE_ONLY)"
+            " StoreOptions(auto_create=AutoCreate.CREATE_OR_UPDATE)"
         )
     # Which events can add rows depends on what all the columns are.
     expected = {column.name: column.primary_key for column in table.columns}

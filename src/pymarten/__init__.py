@@ -16,6 +16,7 @@ from pymarten.errors import (
     NoDocumentError,
     ParkedLimitReachedError,
     ProjectionsBehindError,
+    SchemaMigrationError,
     SchemaMismatchError,
     SerializationError,
     StreamAlreadyExistsError,
@@ -57,6 +58,8 @@ from pymarten.options import (
     StreamIdentity,
     TenancyStyle,
 )
+from pymarten.schema.migration import Migration
+from pymarten.schema.storage import MartenStorage
 from pymarten.session import DocumentSession, QuerySession, SubscriptionSession
 from pymarten.store import DocumentStore
 
@@ -92,6 +95,8 @@ __all__ = [
     "Int64",
     "JsonOptions",
     "MartenError",
+    "MartenStorage",
+    "Migration",
     "MultiStreamProjection",
     "MultipleDocumentsError",
     "NewEvent",
@@ -109,6 +114,7 @@ __all__ = [
     "Query",
     "QuerySession",
     "RowChanges",
+    "SchemaMigrationError",
     "SchemaMismatchError",
     "SerializationError",
     "SingleStreamProjection",
