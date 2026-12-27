@@ -51,6 +51,13 @@ class Event[T: BaseModel]:
     """Whether the daemon was told to pass over this event."""
 
 
+def label(event: Event[Any]) -> str:
+    """Names an event in the notes of errors."""
+    if isinstance(event.data, SyntheticEvent):
+        return type(event.data).__name__
+    return f"event {event.sequence} ({event.type_name}), version {event.version} of stream {event.stream_id}"
+
+
 @dataclass(frozen=True, slots=True, kw_only=True)
 class StreamState:
     """A summary of a stream, without its events."""

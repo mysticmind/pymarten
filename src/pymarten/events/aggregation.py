@@ -33,7 +33,7 @@ from typing import Any, Union, get_args, get_origin, get_type_hints
 from pydantic import BaseModel, ValidationError
 
 from pymarten.errors import ConfigurationError
-from pymarten.events.model import Event
+from pymarten.events.model import Event, label
 
 _APPLIES = "__pymarten_applies__"
 
@@ -206,6 +206,13 @@ class Aggregator[T: BaseModel]:
         return None
 
     def _step(self, aggregate: T | None, event: Event[Any], identity: object) -> T | None:
+        try:
+            return self._take(aggregate, event, identity)
+        except Exception as error:
+            error.add_note(f"while applying {label(event)} to {self._type.__name__} {identity}")
+            raise
+
+    def _take(self, aggregate: T | None, event: Event[Any], identity: object) -> T | None:
         if aggregate is None:
             if creator := _find(self._create, event):
                 return self._stamp(creator.call(creator.argument(event)), "id", identity)

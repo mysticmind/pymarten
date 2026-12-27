@@ -10,8 +10,8 @@ from psycopg.rows import DictRow
 from pydantic import BaseModel
 
 from pymarten.connection import Connect
-from pymarten.errors import ConfigurationError
-from pymarten.events.model import Event, StreamState
+from pymarten.errors import ConfigurationError, MartenError
+from pymarten.events.model import Event, StreamState, label
 from pymarten.events.projections import ProjectionRegistry
 from pymarten.events.registry import EventRegistry
 from pymarten.options import StoreOptions, TenancyStyle
@@ -62,7 +62,12 @@ class EventStoreContext:
 
     def read_event(self, row: DictRow) -> Event[Any]:
         """An event from its row, which must also have the data as text in a column called ``json``."""
-        return self.describe_event(row, self._read_data(row))
+        try:
+            data = self._read_data(row)
+        except MartenError as error:
+            error.add_note(f"while reading {label(self.describe_event(row, None))}")
+            raise
+        return self.describe_event(row, data)
 
     def _read_data(self, row: DictRow) -> BaseModel:
         if row["bdata"] is not None:

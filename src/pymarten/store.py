@@ -1,13 +1,13 @@
 """The entry point: one `DocumentStore` per database and configuration."""
 
-from collections.abc import AsyncGenerator, Iterable
+from collections.abc import AsyncGenerator, Collection, Iterable
 from contextlib import asynccontextmanager
 from datetime import timedelta
 from types import TracebackType
 from typing import Self
 from weakref import WeakSet
 
-from psycopg import AsyncConnection
+from psycopg import AsyncConnection, sql
 from psycopg_pool import AsyncConnectionPool
 
 from pymarten.connection import SessionConnection
@@ -148,6 +148,23 @@ class DocumentStore:
         running = (daemon for daemon in self._daemons if daemon.runs(found))
         daemon = next(running, None) or self.projection_daemon()
         await daemon.rebuild_identity(projection, stream_id, tenant=self._tenant(tenant))
+
+    async def mark_events_as_skipped(self, sequences: Collection[int], *, tenant: str | None = None) -> None:
+        """Leave events out from now on, without deleting them, because they should never have been appended.
+
+        Aggregates, projections, subscriptions and `fetch_stream` then ignore them. Documents that have been built
+        from them stay as they are until you repair them, for example with `rebuild_single_stream`. With a tenant,
+        only events of that tenant are marked.
+        """
+        context, _, _ = self._require_open()
+        await context.prepare()
+        query = sql.SQL("update {} set is_skipped = true where seq_id = any(%(sequences)s)").format(
+            context.table("mt_events")
+        )
+        if tenant is not None:
+            query += sql.SQL(" and tenant_id = %(tenant)s")
+        async with self._pool.connection() as connection:
+            await connection.execute(query, {"sequences": list(sequences), "tenant": tenant and self._tenant(tenant)})
 
     async def projection_progress(self) -> list[ProjectionProgress]:
         """How far async projections have come, including those of .NET, and the high water mark."""

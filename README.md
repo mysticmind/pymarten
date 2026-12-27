@@ -130,6 +130,7 @@ store.documents.register(
 | Search archived events too | add `include_archived()` or `only_archived()` |
 | Find streams | `query_stream_states().where(s.version > 100)`, where `s = fields(StreamState)` |
 | Set a stream aside | `archive_stream(id)`, `unarchive_stream(id)`, or append `Archived(reason="...")` as its last event |
+| Leave out events that were a mistake | `store.mark_events_as_skipped([4711])`, then repair what was built from them with `store.rebuild_single_stream(Order, id)` |
 | Delete a stream for good | `tombstone_stream(id)`; documents built from it stay, unless you delete them too |
 | Read | `fetch_stream(id)`, `aggregate_stream(Order, id, version=3)`, `fetch_stream_state(id)` |
 

@@ -9,6 +9,7 @@ ported = [
     "AggregateToLinqOperatorCompliance",
     "AggregateToManyCompliance",
     "CompositeProjectionCompliance",
+    "DaemonErrorHandlingCompliance",
     "DocumentCommitListenerCompliance",
     "DocumentDeleteCompliance",
     "DocumentIdentityAssignmentCompliance",
@@ -17,7 +18,11 @@ ported = [
     "DocumentSessionEventsCompliance",
     "EventAppendCompliance",
     "EventDataQueryCompliance",
+    "EventFailureCategoryCompliance",
     "EventProjectionEnrichmentCompliance",
+    "EventSkippingCompliance",
+    "EventTypeMappingCompliance",
+    "FetchLatestCompliance",
     "FlatTableProjectionCompliance",
     "GuidOptimisticConcurrencyCompliance",
     "LiveAggregationCompliance",
@@ -29,6 +34,7 @@ ported = [
     "StreamReadCompliance",
     "StreamStateQueryCompliance",
     "StringIdentitySingleStreamCompliance",
+    "StringKeyedFetchLatestCompliance",
     "SubscriptionCompliance",
 ]
 
@@ -114,7 +120,6 @@ ported = [
     "AsyncFetchLatestCompliance",
     "CompositeProjectionCompliance",
     "DaemonErrorHandlingCompliance",
-    "DeadLetterCompliance",
     "ExtendedProgressionCompliance",
     "HighWaterAdvanceCompliance",
     "IdentityRebuildCompliance",
@@ -179,6 +184,7 @@ ported = [
 [excluded]
 BackfillCompliance = "Marten 10.7 excuses this suite too: it does not run projection backfills yet (marten#5632)"
 CompositeKeepUnchangedMembersCompliance = "Marten 10.7 excuses this suite too (marten#5247)"
+DeadLetterCompliance = "Skipping what fails is how Marten 9 did it; Marten 10 parks the document"
 
 # Single tests of features PyMarten leaves out (docs/design.md, section 2.3). Applies to every suite with that test.
 [excluded_tests]
@@ -193,6 +199,10 @@ append_exclusive_to_a_stream_that_does_not_exist_fails_as_a_non_existent_stream 
 append_exclusive_to_a_stream_another_session_holds_fails_as_stream_locked = "AppendExclusive is left out; fetch_for_exclusive_writing replaces it"
 append_exclusive_against_an_existing_stream = "AppendExclusive is left out; fetch_for_exclusive_writing replaces it"
 append_exclusive_against_an_existing_string_keyed_stream = "AppendExclusive is left out; fetch_for_exclusive_writing replaces it"
+
+events_appended_without_registration_read_back_in_a_store_that_never_saw_them = "Python has no type names to look up; every event type is registered"
+string_keyed_events_appended_without_registration_read_back_in_a_store_that_never_saw_them = "Python has no type names to look up; every event type is registered"
+an_unreadable_event_under_the_skip_policy_is_dead_lettered_and_the_shard_carries_on = "Skipping is how Marten 9 did it; Marten 10 parks the document"
 
 # Marten's own test projects. Port what the compliance suites do not already cover, feature by feature.
 [baseline.ported_by_feature]

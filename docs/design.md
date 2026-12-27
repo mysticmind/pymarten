@@ -560,6 +560,8 @@ row has not changed, and both use the same advisory locks to divide the work. Th
   the database for each batch, so either side can park, replay and discard.
 - **A .NET daemon in Solo mode takes no locks, and remembers what is parked.** Replay or discard there while it runs, or
   it will not notice, and hold back later events. In HotCold mode PyMarten sees its lock, and asks it to do the work.
+- With `park_failures=False`, every projection waits. `daemon.failures` has the errors, with a note about the event.
+  Skipping what fails, as Marten 9 did, is left out.
 - Other projections are tried again, with growing delays. In .NET, some multi-stream projections can park too. PyMarten
   does not run those while they have parked documents, because it would skip their events.
 - A composite projection is one shard. Its parts record the same progress, as in .NET. PyMarten refuses to run one whose
