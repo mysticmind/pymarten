@@ -2,16 +2,18 @@
 
 from collections.abc import AsyncGenerator, Awaitable, Callable, Collection, Iterable, Mapping
 from contextlib import asynccontextmanager
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import timedelta
 from types import TracebackType
 from typing import Any, Self
 from weakref import WeakSet
 
 from psycopg import AsyncConnection, sql
+from psycopg.rows import dict_row
 from psycopg_pool import AsyncConnectionPool
 from pydantic import BaseModel
 
+from pymarten.cleaning import DatabaseCleaner
 from pymarten.connection import SessionConnection
 from pymarten.documents.expressions import Predicate
 from pymarten.documents.mapping import DocumentRegistry
@@ -25,6 +27,7 @@ from pymarten.events.daemon import (
     read_progress,
     wait_for_projections,
 )
+from pymarten.events.high_water import HighWaterDetector
 from pymarten.events.projections import ProjectionRegistry
 from pymarten.events.registry import EventRegistry
 from pymarten.events.rewriting import Rewrite, RewriteCursor, RewriteProgress
@@ -36,6 +39,16 @@ from pymarten.schema.storage import MartenStorage, update_event_store
 from pymarten.schema.validation import EventSchema, inspect_schema
 from pymarten.serialization import JsonSerializer
 from pymarten.session import DocumentSession, QuerySession
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class EventStoreStatistics:
+    """The size of an event store."""
+
+    event_count: int
+    stream_count: int
+    event_sequence_number: int
+    """The last one that was drawn. Failed saves and deleted events make this higher than the number of events."""
 
 
 class DocumentStore:
@@ -63,6 +76,8 @@ class DocumentStore:
             conninfo, self.options, self.documents, self.events, self.projections, self._forget_schema
         )
         """Compares the database with what the store needs, and updates it. The store need not be open."""
+        self.clean = DatabaseCleaner(conninfo, self.options, self.documents, self._settle, self._forget_schema)
+        """Deletes documents and events for good. The store need not be open."""
         self._conninfo = conninfo
         self._pool = AsyncConnectionPool(conninfo, open=False)
         self._context: EventStoreContext | None = None
@@ -234,6 +249,53 @@ class DocumentStore:
         async with await AsyncConnection.connect(self._conninfo, autocommit=True) as connection:
             return await rewrite.run(context, connection, resume_from or RewriteCursor(0))
 
+    async def populate_initial_data(self) -> None:
+        """Call the functions in `StoreOptions.initial_data`, for example when the application starts."""
+        for populate in self.options.initial_data:
+            await populate(self)
+
+    async def reset_all_data(self) -> None:
+        """Delete all documents and events for good, and store the initial data again."""
+        self._require_open()
+        await self.clean.delete_all_documents()
+        await self.clean.delete_all_event_data()
+        await self.populate_initial_data()
+
+    async def reset_hilo_sequence_floor(self, model: type[BaseModel], floor: int) -> None:
+        """Only assign numeric ids above `floor` to new documents, for example after a migration from elsewhere.
+
+        Other processes that are running first use up the ids that they have reserved. Ids are never assigned twice, so
+        a `floor` below the current ones changes nothing.
+        """
+        _, storage, _ = self._require_open()
+        table = await storage.table(model)
+        if table.mapping.id_type not in ("integer", "bigint"):
+            raise ConfigurationError(f"{model.__name__} has no numeric ids")
+        await storage.raise_next_id(table.mapping, floor)
+
+    async def fetch_event_store_statistics(self) -> EventStoreStatistics:
+        """Count the events and streams of all tenants, with those that are archived. This can be slow."""
+        context, _, _ = self._require_open()
+        await context.prepare()
+        query = sql.SQL(
+            "select (select count(*) from {}) as event_count, (select count(*) from {}) as stream_count,"
+            " last_value as event_sequence_number from {}"
+        ).format(*map(context.table, ("mt_events", "mt_streams", "mt_events_sequence")))
+        async with self._pool.connection() as connection, connection.cursor(row_factory=dict_row) as cursor:
+            [row] = await (await cursor.execute(query)).fetchall()
+            return EventStoreStatistics(**row)
+
+    async def advance_high_water_mark_to_latest(self) -> int:
+        """Let daemons take all events up to the last one as complete, and return its sequence number.
+
+        This saves the first daemon of a large event store the search for missing events. An event that is being saved
+        meanwhile can be lost to projections, so do this while nothing is appended.
+        """
+        context, _, _ = self._require_open()
+        await context.prepare()
+        async with await AsyncConnection.connect(self._conninfo, autocommit=True) as connection:
+            return await HighWaterDetector(context, timedelta(0), []).jump(connection)
+
     async def projection_progress(self) -> list[ProjectionProgress]:
         """How far async projections have come, including those of .NET, and the high water mark."""
         return await read_progress(self._require_open()[0])
@@ -254,6 +316,13 @@ class DocumentStore:
             f"schema {self.options.schema!r} has no Marten 10 event store; create it, or let PyMarten do so with"
             " StoreOptions(auto_create=AutoCreate.CREATE_OR_UPDATE)"
         )
+
+    async def _settle(self) -> None:
+        """Make sure that nothing goes on in the background that relies on what is stored."""
+        if any(daemon.is_started for daemon in self._daemons):
+            raise ConfigurationError("stop the daemon of this store first")
+        if self._tombstones is not None:
+            await self._tombstones.drain()
 
     async def _forget_schema(self) -> None:
         """Look again at a database that has changed."""

@@ -179,6 +179,14 @@ class HighWaterDetector:
             return await self._try_to_skip(connection, self._gap, reading["fence"])
         return int(mark)
 
+    async def jump(self, connection: AsyncConnection[Any]) -> int:
+        """Move the mark to the last number that was drawn, whatever may still be missing before it."""
+        [reading] = await self._fetch(connection, _READING)
+        self._gap = None
+        if reading["allocated"] <= reading["mark"]:
+            return int(reading["mark"])
+        return await self._scalar(connection, _ADVANCE, mark=reading["allocated"])
+
     async def _try_to_skip(self, connection: AsyncConnection[Any], gap: _Gap, stored_fence: datetime | None) -> int:
         fences = [moment for moment, allocated in self._readings if allocated <= gap.mark]
         fence = max([*fences, *([stored_fence] if stored_fence else [])], default=None)

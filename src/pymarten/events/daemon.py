@@ -250,6 +250,10 @@ class ProjectionDaemon:
         return {shard.name.removesuffix(":All"): shard.error for shard in self._shards if shard.error is not None}
 
     @property
+    def is_started(self) -> bool:
+        return self._task is not None
+
+    @property
     def running(self) -> list[str]:
         """The names of the projections and subscriptions that this process runs in the background."""
         return [shard.name.removesuffix(":All") for shard in self._shards if shard.owned]

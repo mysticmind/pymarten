@@ -389,6 +389,15 @@ async def test_the_key_of_an_archived_stream_is_free(store: DocumentStore) -> No
     assert await id_of(store, ONE) == second
 
 
+@ports("NaturalKey", "cleaning_the_event_data_clears_the_natural_key_lookup")
+async def test_deleting_all_events_frees_all_keys(store: DocumentStore) -> None:
+    await place(store, ONE)
+    await store.clean.delete_all_event_data()
+    assert await latest(store, Order, ONE) is None
+    second = await place(store, ONE)
+    assert await id_of(store, ONE) == second
+
+
 @ports(
     "NaturalKey",
     "string_identity_fetch_for_writing_by_natural_key",

@@ -86,7 +86,7 @@ from pymarten.options import (
 from pymarten.schema.migration import Migration
 from pymarten.schema.storage import MartenStorage
 from pymarten.session import DocumentSession, QuerySession, SubscriptionSession, TransactionParticipant
-from pymarten.store import DocumentStore
+from pymarten.store import DocumentStore, EventStoreStatistics
 
 __all__ = [
     "DEFAULT_TENANT",
@@ -126,6 +126,7 @@ __all__ = [
     "EventQuery",
     "EventRange",
     "EventSlice",
+    "EventStoreStatistics",
     "EventStream",
     "FlatTableProjection",
     "ForeignKey",

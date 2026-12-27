@@ -546,6 +546,8 @@ see it.
 | Type name, if none is registered | Always written | Left as it was | Python does not know the .NET name |
 | A new stream with the id of a deleted one | Folds its events into the document that the old stream left | Starts a new document | Deleted data must not come back |
 | Turning numeric revisions off | Fails with an SQL error | Gives the documents new versions | Nothing of value is lost |
+| Deleting all documents | Also deletes all events, and the counters for numeric ids | Deletes documents | The name says so, and an id must not be assigned twice |
+| Initial data | Stored when the host starts | Stored by `populate_initial_data()` or `reset_all_data()` | There is no host |
 | `CREATE_ONLY`, when an existing table differs | Fails | Leaves it alone when it is first used, if it fits; fails when asked to apply all changes | An extra index is no reason to stop |
 | `ALL`, when a column cannot be converted | Fails with an SQL error | Replaces the document table, as documented | Marten's documentation promises this |
 | Tombstones in event queries | Returned as events | Left out | They only mark sequence numbers that a failed save used up |

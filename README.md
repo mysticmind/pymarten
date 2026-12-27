@@ -395,6 +395,21 @@ await store.storage.assert_database_matches_configuration()  # fails and lists t
 
 None of these need the store to be open. They do need the right to create temporary tables, which users have by default.
 
+## Emptying the database
+
+This is for tests and development. It deletes data for good, of all tenants. Stop the daemon first.
+
+```python
+await store.clean.delete_all_documents()
+await store.clean.delete_documents(Customer)  # or delete_documents_except(Customer)
+await store.clean.delete_all_event_data()
+await store.clean.completely_remove_all()  # drops the tables and functions, too
+```
+
+`await store.reset_all_data()` deletes all documents and events, and then calls the functions in
+`StoreOptions(initial_data=(add_customers,))`, each with the store. `await store.populate_initial_data()` only does the
+latter, for when an application starts.
+
 ## Sharing a database with .NET Marten
 
 - Leave `auto_create` at its default, so that .NET alone manages the schema.

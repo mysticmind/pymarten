@@ -119,6 +119,18 @@ class DocumentStorage:
         sequence = self._sequences.setdefault(entity, _Sequence())
         return await sequence.next(self._conninfo, self.options.schema, entity)
 
+    async def raise_next_id(self, mapping: DocumentMapping[Any], floor: int) -> None:
+        """Only assign numeric ids above `floor` from now on. Other processes first use up what they have reserved."""
+        # This makes sure that there is a row to change.
+        await self.next_id(mapping)
+        entity = mapping.root.__name__
+        query = psycopg.sql.SQL("update {} set hi_value = greatest(hi_value, %s) where entity_name = %s")
+        async with await AsyncConnection.connect(self._conninfo) as connection:
+            table = psycopg.sql.Identifier(self.options.schema, "mt_hilo")
+            # As in .NET, the next block is the one after this.
+            await connection.execute(query.format(table), (-(-floor // _BLOCK), entity))
+        del self._sequences[entity]
+
     def read[T: BaseModel](self, table: DocumentTable[T], row: Sequence[Any]) -> T:
         """A document from its JSON and the columns in `table.selected`."""
         text, *values = row

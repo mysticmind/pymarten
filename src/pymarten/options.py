@@ -8,8 +8,11 @@ from typing import TYPE_CHECKING
 from pymarten.errors import ConfigurationError
 
 if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
+
     from pymarten.events.side_effects import MessageOutbox
     from pymarten.listeners import ChangeListener, SessionListener
+    from pymarten.store import DocumentStore
 
 DEFAULT_TENANT = "*DEFAULT*"
 """The tenant Marten uses when there is no other."""
@@ -98,6 +101,9 @@ class StoreOptions:
     """
     ignored_event_indexes: frozenset[str] = frozenset()
     """Indexes that others have added to `mt_events` or `mt_streams`, and that must stay when the schema is updated."""
+
+    initial_data: tuple[Callable[[DocumentStore], Awaitable[None]], ...] = ()
+    """What `DocumentStore.populate_initial_data` calls. These functions must not mind data that is already there."""
 
     def __post_init__(self) -> None:
         # Marten creates its schemas unquoted, so only plain lower-case names can exist.
