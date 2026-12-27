@@ -135,6 +135,18 @@ match = text_search(article, '"snow fox" -desert')
 await session.query(Article).where(match).order_by(match.rank.desc()).to_list()
 ```
 
+To search by meaning, store vectors that a model made from the text. This needs the extension
+[pgvector](https://github.com/pgvector/pgvector) on the server. `hybrid_search` combines it with a text search:
+
+```python
+store.documents.register(Article, indexes=[FullTextIndex("body"), VectorIndex("embedding", dimensions=1536)])
+
+vector = await embed("animals in winter")
+for match in await session.query(Article).vector_search(article.embedding, vector, limit=5):
+    print(match.document, match.distance)
+await session.query(Article).hybrid_search(text_search(article, "winter"), article.embedding, vector)
+```
+
 A foreign key makes the database check that another document exists. `save_changes` then puts everything in an order that
 this allows:
 
@@ -360,7 +372,7 @@ None of these need the store to be open. They do need the right to create tempor
 ## Not there yet
 
 Parking documents of multi-stream projections (these wait and try again instead), async projections of archived events,
-identity map and dirty-tracking sessions, vector search, and partitioned tables.
+identity map and dirty-tracking sessions, and partitioned tables.
 
 ## Development
 

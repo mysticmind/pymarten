@@ -38,7 +38,7 @@ def event_store(options: StoreOptions) -> SchemaPart:
 
 
 def document_functions(options: StoreOptions) -> SchemaPart:
-    return SchemaPart((_event_script(options).partition("CREATE TABLE")[0],))
+    return SchemaPart((_event_script(options).partition("CREATE TABLE")[0],), extensions=options.extensions)
 
 
 def numeric_ids() -> SchemaPart:

@@ -66,11 +66,11 @@ def _configuration(options: StoreOptions) -> str:
     return f"{identity}_{tenancy}"
 
 
-def _postgres() -> PostgresContainer:
+def _postgres(image: str = "postgres:18-alpine") -> PostgresContainer:
     # The data is thrown away, so it need not survive a crash. Deadlocks are found sooner than after the usual second.
     settings = "-c fsync=off -c synchronous_commit=off -c full_page_writes=off -c deadlock_timeout=50ms"
     settings += " -c max_prepared_transactions=8"
-    postgres = PostgresContainer("postgres:18-alpine", driver=None).with_command(f"postgres {settings}")
+    postgres = PostgresContainer(image, driver=None).with_command(f"postgres {settings}")
     postgres.with_tmpfs_mount("/var/lib/postgresql", "size=4g")
     return postgres
 
@@ -78,4 +78,11 @@ def _postgres() -> PostgresContainer:
 @pytest.fixture(scope="session")
 def marten_databases() -> Iterator[MartenDatabases]:
     with _postgres() as postgres:
+        yield MartenDatabases(postgres.get_connection_url().rpartition("/")[0])
+
+
+@pytest.fixture(scope="session")
+def vector_databases() -> Iterator[MartenDatabases]:
+    """On a server that has the extension pgvector."""
+    with _postgres("pgvector/pgvector:0.8.7-pg18") as postgres:
         yield MartenDatabases(postgres.get_connection_url().rpartition("/")[0])

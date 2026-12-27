@@ -91,6 +91,11 @@ class StoreOptions:
     """Learn what all sessions do."""
     async_listeners: tuple[ChangeListener, ...] = ()
     """Learn what the daemons of this store save."""
+    extensions: frozenset[str] = frozenset()
+    """Extensions of PostgreSQL that documents need, and that are created with their tables.
+
+    That includes `vector` even without this if there is a `VectorIndex`.
+    """
     ignored_event_indexes: frozenset[str] = frozenset()
     """Indexes that others have added to `mt_events` or `mt_streams`, and that must stay when the schema is updated."""
 

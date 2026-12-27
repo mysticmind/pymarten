@@ -2,7 +2,8 @@
 
 import re
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass
+from dataclasses import field as dataclass_field
 from enum import Enum
 
 from pymarten.errors import ConfigurationError
@@ -136,7 +137,7 @@ class FullTextIndex:
     """
 
     fields: tuple[str, ...]
-    weights: Mapping[str, TextWeight] = field(hash=False)
+    weights: Mapping[str, TextWeight] = dataclass_field(hash=False)
     config: str
     name: str | None
 
@@ -168,7 +169,36 @@ class NgramIndex:
         _check_name(self.name)
 
 
-type DocumentIndex = Index | GinIndex | FullTextIndex | NgramIndex
+class VectorDistance(Enum):
+    """How far apart two vectors are. Use the kind that the model which makes them was trained for."""
+
+    COSINE = "<=>"
+    L2 = "<->"
+    INNER_PRODUCT = "<#>"
+    """The negative inner product, so that smaller is closer here too."""
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class VectorIndex:
+    """An HNSW index for `vector_search`, on a field with a list of numbers. All must have the same `dimensions`.
+
+    `m` and `ef_construction` are the settings of pgvector: higher values find more and cost more.
+    """
+
+    field: str = dataclass_field(kw_only=False)
+    dimensions: int
+    distance: VectorDistance = VectorDistance.COSINE
+    m: int | None = None
+    ef_construction: int | None = None
+    name: str | None = None
+
+    def __post_init__(self) -> None:
+        _check_name(self.name)
+        if self.dimensions < 1:
+            raise ConfigurationError("a vector index needs the number of dimensions")
+
+
+type DocumentIndex = Index | GinIndex | FullTextIndex | NgramIndex | VectorIndex
 
 
 def check_configuration(name: str) -> None:

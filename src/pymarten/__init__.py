@@ -1,10 +1,21 @@
 """Marten for Python: a document database and event store on PostgreSQL."""
 
-from pymarten.documents.indexes import FullTextIndex, GinIndex, Index, IndexCasing, IndexMethod, NgramIndex, TextWeight
+from pymarten.documents.indexes import (
+    FullTextIndex,
+    GinIndex,
+    Index,
+    IndexCasing,
+    IndexMethod,
+    NgramIndex,
+    TextWeight,
+    VectorDistance,
+    VectorIndex,
+)
 from pymarten.documents.mapping import CascadeAction, Concurrency, ForeignKey, Int64
 from pymarten.documents.patching import Patch
 from pymarten.documents.query import DocumentMetadata, Page, Query
 from pymarten.documents.search import TextSearch, text_search
+from pymarten.documents.vectors import HybridMatch, VectorMatch
 from pymarten.errors import (
     ArchivedStreamError,
     ConcurrencyError,
@@ -106,6 +117,7 @@ __all__ = [
     "ForeignKey",
     "FullTextIndex",
     "GinIndex",
+    "HybridMatch",
     "Index",
     "IndexCasing",
     "IndexMethod",
@@ -161,6 +173,9 @@ __all__ = [
     "TransactionParticipant",
     "UnknownEventTypeError",
     "Updated",
+    "VectorDistance",
+    "VectorIndex",
+    "VectorMatch",
     "applies",
     "each",
     "fields",

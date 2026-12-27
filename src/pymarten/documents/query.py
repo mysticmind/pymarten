@@ -1,6 +1,6 @@
 """Queries for documents."""
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
@@ -29,9 +29,12 @@ from pymarten.documents.expressions import (
     root_of,
     whole,
 )
+from pymarten.documents.indexes import VectorDistance
 from pymarten.documents.mapping import DocumentMapping
+from pymarten.documents.search import TextMatch
 from pymarten.documents.storage import DocumentId, DocumentStorage
 from pymarten.documents.table import DocumentTable
+from pymarten.documents.vectors import HybridMatch, VectorMatch, distance_to, fuse, scan_settings
 from pymarten.errors import ConfigurationError, MultipleDocumentsError, NoDocumentError
 from pymarten.metadata import Metadata
 from pymarten.options import DEFAULT_TENANT, StoreOptions
@@ -101,9 +104,13 @@ class Reader:
                 values[name] = process(values[name])
         return sql.SQL(compiled.string), values  # every value is a parameter
 
-    async def fetch(self, statement: sa.ClauseElement, contents: Contents) -> list[tuple[Any, ...]]:
+    async def fetch(
+        self, statement: sa.ClauseElement, contents: Contents, settings: sa.ClauseElement | None = None
+    ) -> list[tuple[Any, ...]]:
         query, values = self.compile(statement, contents)
         async with self.connection() as connection, connection.cursor(row_factory=tuple_row) as cursor:
+            if settings is not None:
+                await cursor.execute(*self.compile(settings, contents))
             await cursor.execute(query, values)
             return await cursor.fetchall()
 
@@ -224,6 +231,8 @@ class BaseQuery[T]:
         self._having: tuple[Predicate, ...] = ()
         self._backwards = False
         self._tenants: tuple[str, ...] | None = (reader.tenant_id,)
+        self._settings: sa.ClauseElement | None = None
+        """What to do in the same transaction before the query."""
 
     def _with(self, **changes: object) -> Self:
         query = object.__new__(type(self))
@@ -315,7 +324,8 @@ class BaseQuery[T]:
         """Every result."""
         source = await self._open()
         statement = self._ordered()._statement(source, self._columns(source))
-        return [self._read(source, row) for row in await self._reader.fetch(statement, source.contents)]
+        rows = await self._reader.fetch(statement, source.contents, self._settings)
+        return [self._read(source, row) for row in rows]
 
     async def to_page(self, number: int, size: int) -> Page[T]:
         """One page of the results, starting at 1, and the number of results in total."""
@@ -594,7 +604,7 @@ class Query[T](BaseQuery[T]):
 
     def _joining(self, other: type[BaseModel] | Fields | Selection, on: tuple[Predicate, ...], *, outer: bool) -> Self:
         self._require_unpaged("join")
-        items = other.source if isinstance(other, Field | Fields | Items | Entries) else None
+        items = other._source if isinstance(other, Field | Fields | Items | Entries) else None
         if items is not None:
             alias = alias_of(cast("Field | Fields | Items | Entries", other))
             if alias in {join.alias for join in self._joins}:
@@ -708,6 +718,66 @@ class Query[T](BaseQuery[T]):
         numbered: sa.ColumnElement[Any] = sa.literal_column("row_number() over ()").label(position)
         rows = self._statement(source, [everything]).subquery(DOCUMENT)
         return sa.select(everything, numbered).select_from(rows).subquery(DOCUMENT), position
+
+    async def vector_search(
+        self,
+        embedding: Items,
+        vector: Iterable[float],
+        *,
+        limit: int = 10,
+        distance: VectorDistance | None = None,
+    ) -> list[VectorMatch[T]]:
+        """The documents whose vectors are the closest to this one, the closest first::
+
+            await session.query(Product).where(p.price < 100).vector_search(p.embedding, await embed("red shoes"))
+
+        `distance` is that of the `VectorIndex` on the field by default, or `COSINE` if there is none. Documents without
+        a vector are not found. This needs the extension `vector`, which comes with the index or
+        ``StoreOptions(extensions={"vector"})``.
+        """
+        self._require_plain("vector_search")
+        if limit < 1:
+            raise ValueError("the limit starts at 1")
+        root = Fields(DOCUMENT, self._model, (), self._model)
+        stored = whole(embedding)
+        expression, has_index = distance_to(self._mapping, stored, vector, distance)
+        query = self.where(stored.is_not(None)).order_by(expression).limit(limit).select(root, expression)
+        if has_index:
+            query = query._with(_settings=scan_settings(limit))
+        return [VectorMatch(document, distance) for document, distance in await query.to_list()]
+
+    async def hybrid_search(
+        self,
+        match: TextMatch,
+        embedding: Items,
+        vector: Iterable[float],
+        *,
+        limit: int = 10,
+        distance: VectorDistance | None = None,
+        k: int = 60,
+        candidates: int | None = None,
+    ) -> list[HybridMatch[T]]:
+        """Search for text and for a vector, and combine what both find, the best first::
+
+            await session.query(Product).hybrid_search(text_search(p, text), p.embedding, await embed(text))
+
+        Each document gets ``1 / (k + rank)`` from each of the two searches that finds it among its first `candidates`.
+        """
+        self._require_plain("hybrid_search")
+        candidates = max(4 * limit, 50) if candidates is None else candidates
+        if not 1 <= limit <= candidates or k < 1:
+            raise ValueError("hybrid_search needs a limit of at least 1, as many candidates, and a k of at least 1")
+        if self._mapping.conjoined and (self._tenants is None or len(self._tenants) > 1):
+            raise ConfigurationError("hybrid_search looks at one tenant only, because two can have the same ids")
+        vectors = await self.vector_search(embedding, vector, limit=candidates, distance=distance)
+        texts = await self.where(match).order_by(match.rank.desc()).limit(candidates).to_list()
+        rankings = [texts, [found.document for found in vectors]]
+        return fuse(rankings, lambda document: self._mapping.id_of(cast("BaseModel", document)), k)[:limit]
+
+    def _require_plain(self, method: str) -> None:
+        self._require_unpaged(method)
+        if self._selection or self._joins or self._groups or self._order or self._distinct_on:
+            raise ConfigurationError(f"{method}() finds whole documents in an order of its own; it only takes where()")
 
     async def _joined(self, join: _Join, target: sa.FromClause | _Row, mapping: DocumentMapping[Any]) -> _JoinedTable:
         table: DocumentTable[Any] = await self._reader.table(join.model)

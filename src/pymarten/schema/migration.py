@@ -56,6 +56,13 @@ class SchemaPart:
     """For columns that hold a copy of other data: the SQL expression for it."""
     ignored_indexes: frozenset[str] = frozenset()
     references: tuple[Reference, ...] = ()
+    extensions: frozenset[str] = frozenset()
+    """Those that the statements need. They name their objects with `extension_object`."""
+
+
+def extension_object(extension: str, name: str) -> str:
+    """Stands for something of an extension, which can be in any schema."""
+    return f"extension_{extension}.{name}"
 
 
 @dataclass(frozen=True, slots=True)
@@ -110,6 +117,7 @@ async def plan(
     """
     try:
         async with connection.transaction(force_rollback=True):
+            parts, extensions = await _with_extensions(connection, parts, from_nothing=from_nothing)
             await _execute(connection, [statement for part in parts for statement in part.statements])
             await connection.execute("set local search_path to pg_catalog")
             [[quoted, oid, temporary]] = await (
@@ -148,6 +156,7 @@ async def plan(
     updates = _Changes(quoted, actual, wanted, replaced).statements()
     if missing and updates:
         updates.insert(0, f"create schema if not exists {quoted}")
+    updates[:0] = extensions
     return Migration(
         updates=tuple(updates),
         rollbacks=tuple(_Changes(quoted, wanted, actual, replaced).statements()),
@@ -160,6 +169,36 @@ async def plan(
             for reason in reasons
         ),
     )
+
+
+async def _with_extensions(
+    connection: AsyncConnection[Any], parts: Sequence[SchemaPart], *, from_nothing: bool
+) -> tuple[Sequence[SchemaPart], list[str]]:
+    """Create the extensions that are missing. Returns the parts with the schemas of all, and what created them."""
+    created = []
+    for extension in sorted(frozenset[str]().union(*(part.extensions for part in parts))):
+        query = "select quote_ident(nspname) from pg_extension join pg_namespace n on n.oid = extnamespace"
+        find = f"{query} where extname = %s"
+        found = await (await connection.execute(find, (extension,))).fetchone()
+        create = sql.SQL("create extension if not exists {}").format(sql.Identifier(extension)).as_string(connection)
+        if found is None or from_nothing:
+            created.append(create)
+        if found is None:
+            try:
+                await connection.execute(sql.SQL(create))
+            except psycopg.errors.InsufficientPrivilege as error:
+                raise SchemaMigrationError(f"creating the extension {extension} needs more rights: {error}") from error
+            except psycopg.Error as error:
+                raise SchemaMigrationError(f"the extension {extension} cannot be created: {error}") from error
+            found = await (await connection.execute(find, (extension,))).fetchone()
+        assert found is not None  # noqa: S101
+        [schema] = found
+        prefix = extension_object(extension, "")
+        parts = [
+            replace(part, statements=tuple(statement.replace(prefix, f"{schema}.") for statement in part.statements))
+            for part in parts
+        ]
+    return parts, created
 
 
 async def apply(connection: AsyncConnection[Any], migration: Migration) -> None:

@@ -8,6 +8,7 @@ from psycopg import AsyncConnection, sql
 
 from pymarten.documents.expressions import DOCUMENT, column_type, value_sql
 from pymarten.documents.index_sql import index_statements
+from pymarten.documents.indexes import VectorIndex
 from pymarten.documents.mapping import (
     ROOT_TYPE,
     CascadeAction,
@@ -126,6 +127,7 @@ def document_table(registry: DocumentRegistry, mapping: DocumentMapping[Any], se
         },
         ignored_indexes=mapping.ignored_indexes,
         references=references,
+        extensions=frozenset({"vector"} if any(isinstance(i, VectorIndex) for i in mapping.indexes) else ()),
     )
 
 

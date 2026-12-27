@@ -8,5 +8,6 @@
   <ItemGroup>
     <!-- Exact version: the reference PyMarten is compared with. -->
     <PackageReference Include="Marten" Version="[10.7.0]" />
+    <PackageReference Include="Marten.PgVector" Version="[10.7.0]" />
   </ItemGroup>
 </Project>

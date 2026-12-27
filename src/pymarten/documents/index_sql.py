@@ -2,15 +2,31 @@
 
 from typing import Any
 
-from pymarten.documents.expressions import column_or_text, field_sql, is_text, json_sql, value_sql
-from pymarten.documents.indexes import DocumentIndex, FullTextIndex, GinIndex, Index, IndexMethod, NgramIndex
+from pymarten.documents.expressions import column_or_text, field_sql, is_text, json_sql, json_text, value_sql
+from pymarten.documents.indexes import (
+    DocumentIndex,
+    FullTextIndex,
+    GinIndex,
+    Index,
+    IndexMethod,
+    NgramIndex,
+    VectorDistance,
+    VectorIndex,
+)
 from pymarten.documents.mapping import DocumentMapping
 from pymarten.documents.search import vector_sql
 from pymarten.errors import ConfigurationError
 from pymarten.metadata import Metadata
 from pymarten.naming import shorten
+from pymarten.schema.migration import extension_object
 from pymarten.schema.snapshot import TEMPORARY
 from pymarten.serialization import JsonSerializer
+
+_OPERATORS = {
+    VectorDistance.COSINE: "vector_cosine_ops",
+    VectorDistance.L2: "vector_l2_ops",
+    VectorDistance.INNER_PRODUCT: "vector_ip_ops",
+}
 
 
 def index_statements(mapping: DocumentMapping[Any], serializer: JsonSerializer) -> list[str]:
@@ -61,6 +77,9 @@ def _default_name(mapping: DocumentMapping[Any], index: DocumentIndex, serialize
             column = mapping.own_column(index.field)
             names = column or "".join(json_sql(mapping, index.field, serializer).split("'")[1::2])
             return f"{mapping.table}_idx_ngram_{names.lower()}"
+        case VectorIndex():
+            field = index.field.rpartition(".")[2].replace("_", "")
+            return f"idx_{mapping.table}_{field}_{index.distance.name.replace('_', '').lower()}"
 
 
 def _definition(mapping: DocumentMapping[Any], index: DocumentIndex, serializer: JsonSerializer) -> str:
@@ -77,6 +96,20 @@ def _definition(mapping: DocumentMapping[Any], index: DocumentIndex, serializer:
             _require_text(mapping, index.field)
             text = column_or_text(mapping, index.field, serializer)
             return f"using gin ({TEMPORARY}.mt_grams_vector({text}, FALSE))"
+        case VectorIndex():
+            text = json_text(mapping, index.field, serializer)
+            settings = [
+                f"{name} = {value:d}"
+                for name, value in (("m", index.m), ("ef_construction", index.ef_construction))
+                if value is not None
+            ]
+            vector, operators = (extension_object("vector", name) for name in ("vector", _OPERATORS[index.distance]))
+            return " ".join(
+                [
+                    f"using hnsw ((CAST({text} as {vector}({index.dimensions:d}))) {operators})",
+                    *([f"with ({', '.join(settings)})"] if settings else []),
+                ]
+            )
 
 
 def _columns(mapping: DocumentMapping[Any], index: Index, serializer: JsonSerializer) -> str:

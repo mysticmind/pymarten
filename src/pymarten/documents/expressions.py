@@ -192,14 +192,19 @@ def json_sql(mapping: DocumentMapping[Any], field: str, serializer: JsonSerializ
     return "".join(["data", *(f" -> {_quote(step.stored(serializer))}" for step in path)])
 
 
+def json_text(mapping: DocumentMapping[Any], field: str, serializer: JsonSerializer, alias: str | None = None) -> str:
+    """The text of a field, or of its JSON."""
+    path, _, _ = _resolve(mapping.owner_of(field), field)
+    return _json_text(alias, path, serializer)
+
+
 def column_or_text(
     mapping: DocumentMapping[Any], field: str, serializer: JsonSerializer, alias: str | None = None
 ) -> str:
     """The text of a field, from its own column if it has one."""
     if column := mapping.own_column(field):
         return f"{alias}.{column}" if alias else column
-    path, _, _ = _resolve(mapping.owner_of(field), field)
-    return _json_text(alias, path, serializer)
+    return json_text(mapping, field, serializer, alias)
 
 
 def is_text(mapping: DocumentMapping[Any], field: str) -> bool:
@@ -369,7 +374,7 @@ class Field(Expression):
     """A single value in a document. It supports SQLAlchemy's operators, such as ``==``, ``>``, ``is_`` and ``desc``."""
 
     inherit_cache = False
-    source: Items | None = None
+    _source: Items | None = None
     """The list, if this is what each() returned."""
 
     def __init__(
@@ -563,7 +568,7 @@ class _Holds(Expression):
 class Items:
     """A list in a document."""
 
-    source: Items | None = None
+    _source: Items | None = None
 
     def __init__(self, alias: str, path: _Path, item: Any) -> None:  # noqa: ANN401
         self._alias = alias
@@ -619,14 +624,14 @@ class Items:
             names = [model.__name__] if model else [self._alias.removeprefix(EACH)]
             alias = re.sub(r"\W+", "_", "_".join([*names, *(str(step.key) for step in self._path)])).lower()
         item = _member(f"{EACH}{alias}", None, (), self._item)
-        item.source = self
+        item._source = self
         return item
 
 
 class Entries:
     """A dictionary in a document."""
 
-    source: Items | None = None
+    _source: Items | None = None
 
     def __init__(self, alias: str, path: _Path, annotation: Any) -> None:  # noqa: ANN401
         self._alias = alias
@@ -647,14 +652,14 @@ class Entries:
 class Fields:
     """The fields of a model, as attributes. Compare it to `None` to test whether there is an object at all."""
 
-    __slots__ = ("_alias", "_model", "_path", "_root", "source")
+    __slots__ = ("_alias", "_model", "_path", "_root", "_source")
 
     def __init__(self, alias: str, root: type[BaseModel] | None, path: _Path, model: type[BaseModel]) -> None:
         self._alias = alias
         self._root = root
         self._path = path
         self._model = model
-        self.source: Items | None = None
+        self._source: Items | None = None
 
     def __getattr__(self, name: str) -> Any:  # noqa: ANN401
         if name not in self._model.model_fields:
