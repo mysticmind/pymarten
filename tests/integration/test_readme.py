@@ -7,7 +7,8 @@ from pathlib import Path
 
 from tests.database import MartenDatabases
 
-README = Path(__file__).parents[2] / "README.md"
+PROJECT = Path(__file__).parents[2]
+README = PROJECT / "README.md"
 
 
 def test_the_quick_start_runs(marten_databases: MartenDatabases, tmp_path: Path) -> None:
@@ -16,7 +17,8 @@ def test_the_quick_start_runs(marten_databases: MartenDatabases, tmp_path: Path)
     result = subprocess.run(
         [sys.executable, "shop.py"],
         cwd=tmp_path,
-        env={"DATABASE_URL": marten_databases.empty()},
+        # With the code next to this test, which need not be the installed one.
+        env={"DATABASE_URL": marten_databases.empty(), "PYTHONPATH": str(PROJECT / "src")},
         capture_output=True,
         text=True,
         timeout=60,

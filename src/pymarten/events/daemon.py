@@ -2,14 +2,14 @@
 
 import asyncio
 import logging
-from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence, Set
+from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from enum import Enum, auto
 from itertools import batched, chain
 from types import TracebackType
-from typing import Any, NamedTuple, Self
+from typing import Any, NamedTuple, Self, cast
 
 from psycopg import AsyncConnection, sql
 from psycopg.rows import DictRow, dict_row, scalar_row
@@ -18,7 +18,7 @@ from pydantic import BaseModel, RootModel
 
 from pymarten.connection import SessionConnection
 from pymarten.documents.mapping import plain
-from pymarten.documents.storage import DocumentStorage
+from pymarten.documents.storage import DocumentId, DocumentStorage
 from pymarten.errors import (
     ConfigurationError,
     ParkedLimitReachedError,
@@ -28,12 +28,21 @@ from pymarten.errors import (
 )
 from pymarten.events.base import shard_name
 from pymarten.events.context import EventStoreContext
+from pymarten.events.document_events import find_events, slice_index_of
 from pymarten.events.flat_tables import TableProjection
 from pymarten.events.high_water import HighWaterDetector
 from pymarten.events.key_lookup import KeyLookup, open_lookups
 from pymarten.events.model import Event
 from pymarten.events.natural_keys import LookupKey
-from pymarten.events.parking import Failure, ParkedAction, ParkedIdentity, ParkedOutcome, ParkedResult, ParkingLot
+from pymarten.events.parking import (
+    Failure,
+    Isolation,
+    ParkedAction,
+    ParkedIdentity,
+    ParkedOutcome,
+    ParkedResult,
+    ParkingLot,
+)
 from pymarten.events.progress import (
     ShardState,
     beat,
@@ -54,15 +63,15 @@ from pymarten.events.projections import (
 )
 from pymarten.events.runner import is_own_fault, open_tables
 from pymarten.events.side_effects import SideEffects
+from pymarten.events.slice_index import SliceIndex
 from pymarten.events.starting import StartFrom, StartKind
-from pymarten.events.subscriptions import EventRange, Subscription, SubscriptionController
+from pymarten.events.subscriptions import EventRange, Subscription, SubscriptionController, forget_dead_letters
 from pymarten.events.tag_storage import TagStore
-from pymarten.events.tags import TagQuery
 from pymarten.events.tombstones import TombstoneWriter
 from pymarten.listeners import ChangeListener, ChangeLog
 from pymarten.naming import type_alias
 from pymarten.options import DEFAULT_TENANT
-from pymarten.session import ProjectionSession, SubscriptionSession
+from pymarten.session import DocumentSession, ProjectionSession, SubscriptionSession
 
 logger = logging.getLogger(__name__)
 
@@ -109,7 +118,7 @@ class DaemonOptions:
     drain_timeout: timedelta = timedelta(seconds=5)
     """How long stopping waits for work that is under way. After that, it is undone."""
     park_failures: bool = True
-    """Whether a single-stream projection sets a document aside if it fails, and goes on with the others.
+    """Whether a projection sets a document aside if it fails for that one, and goes on with the others.
 
     Other projections, and the parts of composite ones, always wait and try again.
     """
@@ -172,8 +181,31 @@ class _Shard:
     state: ShardState = ShardState.STOPPED
     has_requests: bool = False
     """Whether another process asked to replay or discard what is parked."""
+    next_prune: float = 0
+    """When to forget old rows of the slice index, in the time of the event loop."""
+    must_prune: bool = False
     error: Exception | None = None
     wake: asyncio.Event = field(default_factory=asyncio.Event)
+
+
+@dataclass(frozen=True, slots=True)
+class ScanProgress:
+    """How far `ProjectionDaemon.rebuild_identity_by_scan` is."""
+
+    position: int
+    """The last sequence number that was read."""
+    up_to: int
+    """How far it reads for now. Afterwards it reads what has been appended meanwhile."""
+    events_found: int
+
+
+@dataclass(slots=True)
+class _Scan:
+    """The events of one document that were found by reading all."""
+
+    report: Callable[[ScanProgress], None] | None
+    position: int = 0
+    events: list[Event[Any]] = field(default_factory=list)
 
 
 @dataclass(frozen=True, slots=True)
@@ -193,7 +225,7 @@ class ProjectionDaemon:
         async with store.projection_daemon():
             await serve()
 
-    Events are applied in order, each exactly once. If a single-stream projection fails, its document is parked: it
+    Events are applied in order, each exactly once. If a projection fails for one document, that is parked: it
     stays as it is until `replay_parked_identity` or `discard_parked_identity`, and the other documents go on. Anything
     else that fails is tried again, after a delay that grows to a minute, and does not hold up the other projections.
     """
@@ -346,11 +378,14 @@ class ProjectionDaemon:
                     target = max(position, await self._high_water.detect(watcher))
             for member in members_of(runnable):
                 await self._tear_down(connection, member, runnable.version)
+            isolation = Isolation(index=self._slice_index(runnable))
+            if isolation.index is not None:
+                await isolation.index.clear(connection)
             floor = await read_floor(self._context, connection, runnable.name)
             position = await self._configured_floor(connection, runnable.start_from, target) if floor is None else floor
             while position < target:
                 page = await self._load(connection, runnable, position, target)
-                await self._project(held, connection, runnable, page)
+                await self._project(held, connection, runnable, page, isolation)
                 position = page.sequence_ceiling
             if not inline:
                 await self._record(connection, runnable, position)
@@ -417,35 +452,44 @@ class ProjectionDaemon:
         for name in names:
             await connection.execute(sql.SQL("delete from {}").format(name))
         await self._parking.clear(connection, _Part(projection.name, version))
+        await forget_dead_letters(self._context, connection, projection.name)
 
     async def rebuild_identity(
-        self, projection: str | type, identity: StreamId | int | date | RootModel[Any], *, tenant: str = DEFAULT_TENANT
+        self,
+        projection: str | type,
+        identity: StreamId | int | date | RootModel[Any],
+        *,
+        tenant: str = DEFAULT_TENANT,
+        in_same_transaction: Callable[[DocumentSession], Awaitable[None]] | None = None,
     ) -> None:
-        """Build the document of one stream again, and leave all others alone.
+        """Build one document again, and leave all others alone.
 
-        This repairs a wrong document much faster than `rebuild`. Name the single-stream projection, or give its class
-        or the type of its documents. It can also be a projection that groups events only by tags of one type; then
-        give the tag, or its value. If the events result in no document, it is deleted. There are no side effects, and
-        listeners are not told. An async projection goes on after it, but must not run in another process. A daemon of
-        .NET in Solo mode cannot be noticed, so stop that first.
+        This repairs a wrong document much faster than `rebuild`. Name the projection, or give its class or the type of
+        its documents. If it builds them from many streams, it must be able to find the events of one; see
+        `IdentityAccess`. A slice index must have been kept from the start. For documents of tags, the tag also works as
+        the id. In all other cases, there is `rebuild_identity_by_scan`.
+
+        If the events result in no document, it is deleted. There are no side effects, and listeners are not told. An
+        async projection goes on after it, but must not run in another process. A daemon of .NET in Solo mode cannot be
+        noticed, so stop that first.
 
         A parked document is released, as by `replay_parked_identity`, but without the side effects that it missed.
+
+        `in_same_transaction` can change other documents, for example to note the repair. Either everything is saved or
+        nothing. It is given a session for the tenant, and must not call `save_changes`.
         """
         runnable = self._context.projections.find(projection)
-        grouping = runnable.grouping if isinstance(runnable, AggregateSource) else None
-        by_tag = grouping.only_tag if grouping else None
-        if by_tag is not None and isinstance(identity, RootModel) and type(identity) is not by_tag:
-            raise ConfigurationError(f"{identity!r} is not a {by_tag.__name__}")
-        if not isinstance(runnable, AggregateSource) or (grouping is not None and by_tag is None):
+        if not isinstance(runnable, AggregateSource) or not runnable.can_park:
             raise ConfigurationError(
-                f"{runnable.name} does not build documents of one stream or tag each, so use rebuild()"
+                f"the events of one document of {runnable.name} cannot be found without reading those of all others, so"
+                " use rebuild_identity_by_scan() or rebuild()"
             )
-        stream_id = plain(identity)
-        self._check_id(runnable, stream_id)
+        document_id = self._plain_id(runnable, identity)
         await self._prepare(runnable)
-        if grouping is not None and by_tag is not None:
-            await self._rebuild_tag(runnable, grouping, by_tag(stream_id), tenant)
+        if runnable.grouping is not None:
+            await self._rebuild_group(runnable, runnable.grouping, document_id, tenant, in_same_transaction)
             return
+        stream_id = cast("StreamId", document_id)
         async with self._connections() as connect, self._transaction(connect) as (held, connection):
             if runnable in self._context.projections.inline:
                 up_to = await self._lock_stream(connection, stream_id, tenant)
@@ -460,27 +504,117 @@ class ProjectionDaemon:
             events, unreadable = await self._load_stream(connection, runnable, stream_id, tenant, up_to or _EVERYTHING)
             if unreadable:
                 raise unreadable[0].error
-            await self._session(held, tenant, None).rebuild(connection, runnable, stream_id, events)
+            session = self._session(held, tenant, None)
+            await session.rebuild(connection, runnable, stream_id, events)
+            if in_same_transaction is not None:
+                await session.run(connection, in_same_transaction)
         self._context.options.aggregate_write_cache.clear()
 
-    async def _rebuild_tag(
-        self, source: AggregateSource[Any], grouping: MultiStreamProjection[Any], tag: RootModel[Any], tenant: str
+    async def rebuild_identity_by_scan(
+        self,
+        projection: str | type,
+        identity: DocumentId,
+        *,
+        tenant: str = DEFAULT_TENANT,
+        report: Callable[[ScanProgress], None] | None = None,
     ) -> None:
-        async with self._connections() as connect, self._transaction(connect) as (held, connection):
+        """Like `rebuild_identity`, for any projection that builds documents from many streams.
+
+        This finds the events of the document by reading all that the projection handles, which can take long. Most of
+        that happens before the projection has to wait, unless it is inline. `report` is called after each batch of
+        events.
+        """
+        source = self._context.projections.find(projection)
+        if not isinstance(source, AggregateSource) or source.grouping is None:
+            raise ConfigurationError(f"{source.name} does not build documents from many streams")
+        document_id = self._plain_id(source, identity)
+        await self._prepare(source)
+        await self._rebuild_group(source, source.grouping, document_id, tenant, None, _Scan(report))
+
+    async def _scan(
+        self,
+        connection: AsyncConnection[Any],
+        session: ProjectionSession,
+        source: AggregateSource[Any],
+        grouping: MultiStreamProjection[Any],
+        document_id: DocumentId,
+        tenant: str,
+        scan: _Scan,
+        up_to: int,
+    ) -> None:
+        """Read on up to an event, and keep the events that belong to a document."""
+        while scan.position < up_to:
+            page = await self._load(connection, source, scan.position, up_to)
+            events = [event for event in page.events if event.tenant_id == tenant]
+            stored = [self._context.as_stored(event) for event in events]
+            group = dict(await grouping.group(session, stored)).get(document_id, [])
+            chosen = {event.sequence for event in group}
+            scan.events += [event for event in events if event.sequence in chosen]
+            scan.position = page.sequence_ceiling
+            if scan.report is not None:
+                scan.report(ScanProgress(scan.position, up_to, len(scan.events)))
+
+    async def _rebuild_group(
+        self,
+        source: AggregateSource[Any],
+        grouping: MultiStreamProjection[Any],
+        document_id: DocumentId,
+        tenant: str,
+        in_same_transaction: Callable[[DocumentSession], Awaitable[None]] | None,
+        scan: _Scan | None = None,
+    ) -> None:
+        async with self._connections() as connect:
+            # Saves that are still running can add earlier events for an inline projection, so that has to wait first.
+            if scan is not None and source not in self._context.projections.inline:
+                async with self._transaction(connect) as (held, connection):
+                    session = self._session(held, tenant, None)
+                    so_far = await self._position(connection, shard_name(source))
+                    await self._scan(connection, session, source, grouping, document_id, tenant, scan, so_far)
+            await self._rebuild_group_now(connect, source, grouping, document_id, tenant, in_same_transaction, scan)
+
+    async def _rebuild_group_now(
+        self,
+        connect: _Connect,
+        source: AggregateSource[Any],
+        grouping: MultiStreamProjection[Any],
+        document_id: DocumentId,
+        tenant: str,
+        in_same_transaction: Callable[[DocumentSession], Awaitable[None]] | None,
+        scan: _Scan | None,
+    ) -> None:
+        async with self._transaction(connect) as (held, connection):
             session = self._session(held, tenant, None)
             if source in self._context.projections.inline:
-                await session.lock_documents(connection, source, [plain(tag)])
+                await session.lock_documents(connection, source, [document_id])
                 up_to = _EVERYTHING
             else:
                 shard = next(shard for shard in self._shards if shard.projection is source)
                 if not await self._may_run(connection, shard):
                     raise ProjectionRunningElsewhereError(source.name)
                 up_to = await self._claim(connection, shard.name)
-            tags, types = TagStore(self._context, tenant), self._context.registry.aliases_of(tuple(source.event_types))
-            async with connection.cursor(row_factory=dict_row) as cursor:
-                rows = await tags.fetch(cursor, TagQuery(tag), types, up_to=up_to)
-                events = await tags.read_tags(cursor, await self._read(rows, None))
-            await session.rebuild_group(connection, source, grouping, plain(tag), events)
+                if await self._parking.find(connection, source, tenant, document_id):
+                    await self._parking.unpark(connection, source, tenant, document_id)
+            if scan is not None:
+                if up_to == _EVERYTHING:
+                    up_to = await last_event(self._context, connection)
+                await self._scan(connection, session, source, grouping, document_id, tenant, scan, up_to)
+                events = scan.events
+            else:
+                index = self._slice_index(source)
+                start = await index.starts_after(connection) if index is not None else None
+                if start != 0 and not grouping.can_be_reversed:
+                    raise ConfigurationError(
+                        f"the slice index of {source.name} "
+                        + ("is not written yet" if start is None else f"only has events after {start}")
+                        + "; use rebuild_identity_by_scan() or rebuild(), and use_slice_index(retention=None) to keep"
+                        " all of them"
+                    )
+                events = await find_events(
+                    self._context, connection, source, grouping, index, document_id, tenant, up_to=up_to
+                )
+            await session.rebuild_group(connection, source, grouping, document_id, events)
+            if in_same_transaction is not None:
+                await session.run(connection, in_same_transaction)
 
     async def _lock_stream(self, connection: AsyncConnection[Any], stream_id: StreamId, tenant: str) -> int:
         """Wait for saves that append to a stream, and hold up others."""
@@ -503,7 +637,9 @@ class ProjectionDaemon:
             if since is not None:
                 after = await self._before(connection, since, position)
             floor = await read_floor(self._context, connection, runnable.name) or 0
-            await self._record(connection, runnable, min(position, max(after, floor)))
+            after = min(position, max(after, floor))
+            await self._record(connection, runnable, after)
+            await forget_dead_letters(self._context, connection, runnable.name, after)
         for shard in self._shards:
             if shard.projection is runnable:
                 shard.rewound = True
@@ -521,11 +657,12 @@ class ProjectionDaemon:
             return await self._parking.fetch(connection, found, tenant)
 
     async def replay_parked_identity(
-        self, projection: str | type, identity: StreamId, *, tenant: str = DEFAULT_TENANT
+        self, projection: str | type, identity: DocumentId, *, tenant: str = DEFAULT_TENANT
     ) -> ParkedResult:
         """Build a parked document again from all of its events, and let the projection go on with it.
 
-        Do this once the projection is fixed. If it fails again, the document stays parked.
+        With a slice index, that begins with the document as it is, and only needs the events that waited. Do this once
+        the projection is fixed. If it fails again, the document stays parked.
         """
         return await self._settle_one(projection, identity, tenant, ParkedAction.REPLAY)
 
@@ -540,7 +677,7 @@ class ProjectionDaemon:
         ]
 
     async def discard_parked_identity(
-        self, projection: str | type, identity: StreamId, *, tenant: str = DEFAULT_TENANT
+        self, projection: str | type, identity: DocumentId, *, tenant: str = DEFAULT_TENANT
     ) -> ParkedResult:
         """Build a parked document again without the events that still fail, and store a `DeadLetterEvent` for each.
 
@@ -549,31 +686,48 @@ class ProjectionDaemon:
         """
         return await self._settle_one(projection, identity, tenant, ParkedAction.DISCARD)
 
-    def _check_id(self, source: AggregateSource[Any], identity: object) -> None:
-        if not self._storage.registry.mapping_for(source.aggregate_type).is_own_id(identity):
-            raise ConfigurationError(f"{identity!r} is not an id of {source.aggregate_type.__name__}")
+    def _plain_id(self, source: AggregateSource[Any], identity: DocumentId) -> DocumentId:
+        """The value of an id, which can also be given as a tag."""
+        tag_types = source.grouping.tag_types if source.grouping is not None else ()
+        if tag_types and isinstance(identity, RootModel) and type(identity) not in tag_types:
+            raise ConfigurationError(f"{identity!r} is not a {tag_types[0].__name__}")
+        value: DocumentId = plain(identity)
+        if not self._storage.registry.mapping_for(source.aggregate_type).is_own_id(value):
+            raise ConfigurationError(f"{value!r} is not an id of {source.aggregate_type.__name__}")
+        return value
+
+    def _slice_index(self, projection: Runnable | Subscription) -> SliceIndex | None:
+        if not isinstance(projection, AggregateSource):
+            return None
+        return slice_index_of(self._context, self._storage.registry, projection)
+
+    def _parks(self, projection: Runnable | Subscription) -> bool:
+        if not isinstance(projection, AggregateSource) or not projection.can_park:
+            return False
+        # .NET has no way to write down a date as the id of a parked document.
+        return self._storage.registry.mapping_for(projection.aggregate_type).id_type != "date"
 
     async def _settle_one(
-        self, projection: str | type, identity: StreamId, tenant: str, action: ParkedAction
+        self, projection: str | type, identity: DocumentId, tenant: str, action: ParkedAction
     ) -> ParkedResult:
         runnable = self._context.projections.find(projection)
         shard = next((shard for shard in self._shards if shard.projection is runnable), None)
         if shard is None:
             raise ConfigurationError(f"{runnable.name} is not async, so it never parks")
         if isinstance(runnable, AggregateSource):
-            self._check_id(runnable, identity)
+            identity = self._plain_id(runnable, identity)
         async with self._connections() as connect:
             return await self._settle(connect, shard, identity, tenant, action)
 
     async def _settle(
-        self, connect: _Connect, shard: _Shard, identity: StreamId, tenant: str, action: ParkedAction
+        self, connect: _Connect, shard: _Shard, identity: DocumentId, tenant: str, action: ParkedAction
     ) -> ParkedResult:
         source = shard.projection
 
         def result(outcome: ParkedOutcome, error: Exception | None = None) -> ParkedResult:
             return ParkedResult(identity=identity, tenant_id=tenant, outcome=outcome, error=error)
 
-        if not isinstance(source, AggregateSource) or not source.can_park:
+        if not isinstance(source, AggregateSource) or not self._parks(source):
             return result(ParkedOutcome.NOT_PARKED)
         await self._prepare(source)
         effects, log = self._side_effects(), ChangeLog()
@@ -587,13 +741,28 @@ class ProjectionDaemon:
             position = await self._claim(connection, shard.name)
             if not (parked := await self._parking.find(connection, source, tenant, identity)):
                 return result(ParkedOutcome.NOT_PARKED)
-            events, unreadable = await self._load_stream(connection, source, identity, tenant, position)
+            grouping, unreadable = source.grouping, list[Failure]()
+            go_on = grouping is not None and not grouping.can_be_reversed
+            if grouping is None:
+                events, unreadable = await self._load_stream(connection, source, identity, tenant, position)
+            else:
+                events = await find_events(
+                    self._context,
+                    connection,
+                    source,
+                    grouping,
+                    self._slice_index(source),
+                    identity,
+                    tenant,
+                    after=parked.resume_after if go_on else 0,
+                    up_to=position,
+                )
             session = self._session(held, tenant, effects if self._options.side_effects else None, log)
             discard = action is ParkedAction.DISCARD
             after = max(parked.resume_after, shard.gate if shard.begun else await self._gate(connection, source))
             try:
                 await session.refold(
-                    connection, source, identity, events, unreadable, discard=discard, resume_after=after
+                    connection, source, identity, events, unreadable, discard=discard, resume_after=after, go_on=go_on
                 )
                 await session.finish(connection)
             except Exception as error:
@@ -618,7 +787,7 @@ class ProjectionDaemon:
         self,
         connection: AsyncConnection[Any],
         source: AggregateSource[Any],
-        stream_id: StreamId,
+        stream_id: DocumentId,
         tenant: str,
         up_to: int,
     ) -> tuple[list[Event[Any]], list[Failure]]:
@@ -710,6 +879,11 @@ class ProjectionDaemon:
             if shard.owned and (shard.projection.name, shard.projection.version) in requested:
                 shard.has_requests = True
                 shard.wake.set()
+            grouping = shard.projection.grouping if isinstance(shard.projection, AggregateSource) else None
+            options = grouping.slice_index if grouping is not None else None
+            if shard.owned and options is not None and options.retention is not None and now >= shard.next_prune:
+                shard.next_prune, shard.must_prune = now + options.prune_interval.total_seconds(), True
+                shard.wake.set()
 
     async def _beat(self, watcher: AsyncConnection[Any]) -> None:
         now, interval = asyncio.get_running_loop().time(), self._options.status_heartbeat
@@ -742,6 +916,8 @@ class ProjectionDaemon:
                         await self._note(connect, shard, ShardState.RUNNING)
                     if shard.has_requests:
                         await self._answer_requests(connect, shard)
+                    if shard.must_prune:
+                        await self._prune(connect, shard)
                     if shard.position >= self._mark and not shard.rewound:
                         shard.error, failures = None, 0
                         await self._note(connect, shard, ShardState.RUNNING)
@@ -759,6 +935,21 @@ class ProjectionDaemon:
                     shard.error, failures = None, 0
                     await self._note(connect, shard, ShardState.RUNNING)
 
+    async def _prune(self, connect: _Connect, shard: _Shard) -> None:
+        """Forget old rows of a slice index, but none that a parked document needs."""
+        shard.must_prune = False
+        index, source = self._slice_index(shard.projection), shard.projection
+        if index is None or not isinstance(source, AggregateSource) or source.grouping is None:
+            return
+        options = source.grouping.slice_index
+        if options is None or options.retention is None:
+            return
+        await self._prepare(source)
+        async with self._transaction(connect) as (_, connection):
+            position = await self._claim(connection, shard.name)
+            parked = await self._parking.fetch(connection, source)
+            await index.prune(connection, min([position, *(each.resume_after for each in parked)]), options.retention)
+
     async def _pause(self, seconds: float) -> None:
         await asyncio.wait({waiter := asyncio.ensure_future(self._stopping.wait())}, timeout=seconds)
         waiter.cancel()
@@ -770,7 +961,8 @@ class ProjectionDaemon:
         projection = shard.projection
         await self._prepare(projection)
         delivery: _Delivery | None = None
-        parks = isinstance(projection, AggregateSource) and projection.can_park
+        parks = self._parks(projection)
+        by_stream = isinstance(projection, AggregateSource) and projection.grouping is None
         failures: list[Failure] | None = [] if parks and self._options.park_failures else None
         effects, log = self._side_effects(), ChangeLog()
         listeners: list[ChangeListener] = []
@@ -782,7 +974,8 @@ class ProjectionDaemon:
             silent = gated or not self._options.side_effects
             if gated:
                 up_to = min(up_to, shard.gate)
-            page = await self._load(connection, projection, position, up_to, failures)
+            # Nobody knows to which documents of many streams an event belongs that cannot be read.
+            page = await self._load(connection, projection, position, up_to, failures if by_stream else None)
             position = page.sequence_ceiling
             session = self._session(held, DEFAULT_TENANT, effects, log)
             if not isinstance(projection, Subscription):
@@ -790,18 +983,17 @@ class ProjectionDaemon:
                 for member in members_of(projection):
                     parked |= await self._parking.held(connection, _Part(member.name, projection.version))
                 if parked and not parks:
-                    # .NET can also park documents of many streams. We would skip the events that wait for them.
+                    # Its rules were others when they were parked. We would skip the events that wait for them.
                     raise ConfigurationError(
-                        f"{projection.name} has parked documents, which only the daemon of .NET can handle; replay or"
-                        " discard them there, or rebuild the projection here"
+                        f"{projection.name} has parked documents, but cannot find their events; see use_slice_index(),"
+                        " or rebuild the projection"
                     )
                 await self._project(
                     held,
                     connection,
                     projection,
                     page,
-                    parked,
-                    failures,
+                    Isolation(parked, failures, self._slice_index(projection)),
                     None if silent else effects,
                     log,
                 )
@@ -825,6 +1017,11 @@ class ProjectionDaemon:
         await self._context.prepare()
         await open_lookups(self._context, self._storage)
         written = [] if isinstance(projection, Subscription) else [projection]
+        for each in written:
+            if (index := self._slice_index(each)) is not None and isinstance(each, AggregateSource):
+                await self._storage.slice_index(
+                    index.name, self._storage.registry.mapping_for(each.aggregate_type).id_type
+                )
         # Events can be appended, too.
         for each in (*written, *self._context.projections.inline):
             await open_tables(self._storage, each)
@@ -858,6 +1055,9 @@ class ProjectionDaemon:
             if floor is not None and floor > position:
                 position = floor
                 await self._record(connection, projection, position)
+            if (index := self._slice_index(projection)) is not None:
+                # What the projection applied before it had the index is missing there.
+                await pin_mark(self._context, connection, index.mark_key, 0 if is_new else position)
         return position
 
     async def _configured_floor(self, connection: AsyncConnection[Any], start: StartFrom, otherwise: int) -> int:
@@ -900,6 +1100,14 @@ class ProjectionDaemon:
             await cursor.execute(query, (since,))
             before: int | None = await cursor.fetchone()
         return otherwise if before is None else before
+
+    async def _position(self, connection: AsyncConnection[Any], name: str) -> int:
+        query = sql.SQL("select last_seq_id from {} where name = %s").format(
+            self._context.table("mt_event_progression")
+        )
+        async with connection.cursor(row_factory=scalar_row) as cursor:
+            await cursor.execute(query, (name,))
+            return int(await cursor.fetchone() or 0)
 
     async def _claim(self, connection: AsyncConnection[Any], name: str) -> int:
         """Lock the progress of a shard and return it. This is why no event is applied twice, whoever else tries to."""
@@ -993,20 +1201,25 @@ class ProjectionDaemon:
         connection: AsyncConnection[Any],
         projection: Runnable,
         page: EventRange,
-        parked: Set[tuple[str, str]] = frozenset(),
-        failures: list[Failure] | None = None,
+        isolation: Isolation,
         effects: SideEffects | None = None,
         log: ChangeLog | None = None,
     ) -> None:
         """Apply events, except to parked documents. With a list for failures, documents that fail are parked."""
+        by_stream = isinstance(projection, AggregateSource) and projection.grouping is None
+        parked, failures = isolation.parked, isolation.failures
         if failures:  # Events that cannot be read. One for each document is enough.
             first = {_document(failure.event): failure for failure in reversed(failures)}
             failures[:] = [failure for key, failure in first.items() if key not in parked]
             parked = parked | first.keys()
         tenants: dict[str, list[Event[Any]]] = {}
-        documents = {_document(failure.event) for failure in failures or ()}
+        documents = isolation.documents
+        documents |= {_document(failure.event) for failure in failures or ()}
         for event in page.events:
-            if not parked or _document(event) not in parked:
+            if not by_stream:
+                # The rules of the projection tell to which documents this belongs, which may be parked.
+                tenants.setdefault(event.tenant_id, []).append(event)
+            elif not parked or _document(event) not in parked:
                 tenants.setdefault(event.tenant_id, []).append(event)
                 documents.add(_document(event))
         for tenant_id, group in tenants.items():
@@ -1014,7 +1227,7 @@ class ProjectionDaemon:
             told: list[Event[Any]] = []
             for stage in projection.stages if isinstance(projection, CompositeProjection) else [[projection]]:
                 results = [
-                    await session.project(connection, member, [*told, *group], inline=False, failures=failures)
+                    await session.project(connection, member, [*told, *group], inline=False, isolation=isolation)
                     for member in stage
                 ]
                 told += chain.from_iterable(results)
@@ -1043,7 +1256,7 @@ class ProjectionDaemon:
             logger.error(
                 "%s failed for %s at event %s. The document is parked, and the others go on",
                 name,
-                failure.event.stream_id,
+                failure.identity,
                 failure.event.sequence,
                 exc_info=failure.error,
             )

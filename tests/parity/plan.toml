@@ -10,6 +10,7 @@ ported = [
     "AggregateToLinqOperatorCompliance",
     "AggregateToManyCompliance",
     "AggregateWriteCacheCompliance",
+    "AggregationConventionCompliance",
     "AlwaysEnforceConsistencyCompliance",
     "AssignTagWhereCompliance",
     "AsyncDaemonCompliance",
@@ -19,6 +20,7 @@ ported = [
     "BinaryDocumentCompliance",
     "BinaryEventSerializationCompliance",
     "CompositeProjectionCompliance",
+    "ConjoinedEventTenancyCompliance",
     "DaemonErrorHandlingCompliance",
     "DcbAppendConditionCompliance",
     "DcbConjoinedTenancyCompliance",
@@ -62,6 +64,7 @@ ported = [
     "FlatTableProjectionCompliance",
     "GuidOptimisticConcurrencyCompliance",
     "HighWaterAdvanceCompliance",
+    "IdentityRebuildCompliance",
     "LinqAggregateCompliance",
     "LinqChildCollectionCompliance",
     "LinqDateCompliance",
@@ -75,6 +78,7 @@ ported = [
     "LiveFetchForWritingCompliance",
     "LiveFetchLatestCompliance",
     "MappedNaturalKeyCompliance",
+    "MultiStreamParkedIdentityCompliance",
     "MultiStreamProjectionCompliance",
     "NaturalKeyCompliance",
     "NaturalKeyRegistrationCompliance",
@@ -110,6 +114,7 @@ ported = [
     "StringKeyedFetchLatestCompliance",
     "StringKeyedLiveFetchForWritingCompliance",
     "StringKeyedLiveFetchLatestCompliance",
+    "StringStreamIdentityCompliance",
     "StrongTypedDocumentIdCompliance",
     "StrongTypedIdentityCompliance",
     "SubscriptionCompliance",
@@ -269,6 +274,8 @@ DeadLetterCompliance = "Skipping what fails is how Marten 9 did it; Marten 10 pa
 # Single tests of features PyMarten leaves out (docs/design.md, section 2.3). Applies to every suite with that test.
 [excluded_tests]
 a_named_tenant_is_refused_where_the_database_keeps_one_mark = "The mark is that of the store, so no tenant can be given"
+a_shard_that_has_never_committed_is_refused = "This works; the projection goes on after the rebuilt document"
+a_shard_in_rebuild_mode_is_refused = "A rebuild is one transaction, and the other one waits for it"
 an_unknown_type_is_null = "The document type is given as a class, not by name"
 an_event_type_the_store_does_not_know_changes_nothing = "Events of unknown types cannot be read in Python, so there is nothing to step through"
 self_aggregating_types_are_auto_discovered = "Python does not search for classes; an aggregate is known once it is used"

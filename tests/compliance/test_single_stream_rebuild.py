@@ -142,12 +142,18 @@ type NewWorld = Callable[..., Awaitable[World]]
 async def new_world(marten_databases: MartenDatabases) -> AsyncIterator[NewWorld]:
     async with AsyncExitStack[Any]() as stack:
 
-        async def create(lifecycle: ProjectionLifecycle = INLINE, **settings: Any) -> World:  # noqa: ANN401
+        async def create(
+            lifecycle: ProjectionLifecycle = INLINE,
+            *,
+            soft_deleted: bool = False,
+            **settings: Any,  # noqa: ANN401
+        ) -> World:
             options = StoreOptions(auto_create=AutoCreate.CREATE_ONLY, **settings)
             conninfo = marten_databases.new(options)
             store = DocumentStore(conninfo, options)
             store.projections.add(projection := Counting(), lifecycle)
             store.projections.add(Totals(), INLINE)
+            store.documents.register(Counter, soft_deleted=soft_deleted)
             return World(conninfo, await stack.enter_async_context(store), projection)
 
         yield create
@@ -207,7 +213,7 @@ async def test_refusals(new_world: NewWorld) -> None:
     for projection, stream, reason in (
         (Noted, uuid4(), "no inline or async projection"),
         ("Unknown", uuid4(), "no inline or async projection"),
-        (Total, "a", r"use rebuild\(\)"),
+        (Total, "a", r"or rebuild\(\)"),
         (Counter, "a", "is not an id"),
     ):
         with pytest.raises(ConfigurationError, match=reason):
@@ -290,7 +296,75 @@ async def test_an_inline_document_waits_for_saves(new_world: NewWorld) -> None:
     assert await world.is_right(stream)
 
 
+@identity("the_same_batch_callback_commits_with_the_rebuild")
+@identity("neither_the_rebuild_nor_the_callback_persists_when_the_batch_fails")
+@pytest.mark.parametrize("lifecycle", [INLINE, ASYNC])
+async def test_noting_the_repair(new_world: NewWorld, lifecycle: ProjectionLifecycle) -> None:
+    world = await new_world(lifecycle)
+    stream = await world.append(uuid4(), Ticked(), Ticked())
+    daemon = world.store.projection_daemon()
+    await daemon.catch_up()
+    await world.corrupt(stream)
+
+    async def note(session: DocumentSession) -> None:
+        repaired = await session.load(Counter, stream)
+        assert repaired is not None
+        assert repaired.sequences == [1, 2]
+        session.store(Total(id="repairs", notes=1))
+
+    async def fail(session: DocumentSession) -> None:
+        await note(session)
+        raise RuntimeError("no")
+
+    async def append(session: DocumentSession) -> None:
+        session.events.append(stream, Ticked())
+
+    async def repairs() -> Total | None:
+        async with world.store.query_session() as session:
+            return await session.load(Total, "repairs")
+
+    for action, error, message in ((fail, RuntimeError, "no"), (append, ConfigurationError, "cannot append")):
+        with pytest.raises(error, match=message):
+            await daemon.rebuild_identity(Counter, stream, in_same_transaction=action)
+        assert await repairs() is None
+        assert not await world.is_right(stream)
+    await daemon.rebuild_identity(Counter, stream, in_same_transaction=note)
+    assert await world.is_right(stream)
+    assert await repairs() == Total(id="repairs", notes=1)
+
+
+@identity("a_refold_that_recreates_a_soft_deleted_document_leaves_it_not_deleted")
+@identity("a_refold_that_soft_deletes_still_soft_deletes")
+@pytest.mark.parametrize("lifecycle", [INLINE, ASYNC])
+async def test_soft_deleted_documents(new_world: NewWorld, lifecycle: ProjectionLifecycle) -> None:
+    world = await new_world(lifecycle, soft_deleted=True)
+
+    async def live() -> list[Counter]:
+        async with world.store.query_session() as session:
+            return await session.query(Counter).to_list()
+
+    daemon = world.store.projection_daemon()
+    stream = await world.append(uuid4(), Ticked())
+    await daemon.catch_up()
+    await world.append(stream, Closed())
+    await daemon.catch_up()
+    assert await live() == []
+    world.execute("update mt_doc_counter set mt_deleted = false, mt_deleted_at = null")
+    assert len(await live()) == 1
+    await daemon.rebuild_identity(Counter, stream)
+    assert await live() == []
+    assert world.execute("select mt_deleted from mt_doc_counter") == [(True,)]
+
+    await world.append(stream, Ticked())
+    await daemon.catch_up()
+    world.execute("update mt_doc_counter set mt_deleted = true, mt_deleted_at = now()")
+    await daemon.rebuild_identity(Counter, stream)
+    [counter] = await live()
+    assert (counter.sequences, counter.version) == ([3], 3)
+
+
 @identity("a_late_event_below_the_shard_position_is_included_after_a_rebuild")
+@identity("with_the_aggregate_cache_on_the_cache_takes_the_rebuilt_aggregate")
 async def test_an_event_that_was_missed(new_world: NewWorld) -> None:
     world = await new_world(ASYNC)
     stream = await world.append(uuid4(), Ticked())
@@ -303,6 +377,9 @@ async def test_an_event_that_was_missed(new_world: NewWorld) -> None:
     counter = await world.load(stream)
     assert counter is not None
     assert counter.sequences == [1, 2]  # as far as the projection is
+    await daemon.catch_up()
+    assert await world.is_right(stream)
+    await world.append(stream, Ticked())
     await daemon.catch_up()
     assert await world.is_right(stream)
 

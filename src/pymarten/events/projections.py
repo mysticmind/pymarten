@@ -7,6 +7,7 @@ see `ProjectionRegistry.snapshot`.
 import inspect
 from collections.abc import Awaitable, Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass, field, replace
+from datetime import timedelta
 from enum import Enum, auto
 from types import get_original_bases
 from typing import TYPE_CHECKING, Any, get_args, get_origin, override
@@ -34,6 +35,7 @@ if TYPE_CHECKING:
     from pymarten.session import DocumentSession, QuerySession
 
 _PROJECTS = "__pymarten_projects__"
+_WEEK, _HOUR = timedelta(days=7), timedelta(hours=1)
 
 
 class SnapshotLifecycle(Enum):
@@ -54,6 +56,24 @@ class ProjectionLifecycle(Enum):
     """Later, by the async daemon: `ProjectionDaemon`, or the one in .NET."""
     LIVE = auto()
     """Only when asked for, storing nothing. For single-stream projections."""
+
+
+class IdentityAccess(Enum):
+    """How the events of one document can be found again.
+
+    This decides whether a document that fails is parked, or whether the whole projection waits.
+    """
+
+    SINGLE_STREAM = auto()
+    """They are its stream."""
+    STREAM = auto()
+    """Like that, for a projection of many streams with no rules but `identity_from_stream`."""
+    TAG = auto()
+    """By their tags, because `identity_from_tag` is the rule."""
+    SLICE_INDEX = auto()
+    """The daemon notes them; see `MultiStreamProjection.use_slice_index`."""
+    SCAN_ONLY = auto()
+    """Only by reading the events of all documents, so none is parked."""
 
 
 class _AggregateProjection[T: BaseModel](Projection):
@@ -189,6 +209,7 @@ class _Rule:
     event_type: type
     wants_metadata: bool
     find: Callable[[Any], Any]
+    by_stream: bool = False
 
     def __call__(self, event: Event[Any]) -> Any:  # noqa: ANN401
         return self.find(event if self.wants_metadata else event.data)
@@ -202,6 +223,15 @@ def _rule(event_type: Any, find: Callable[[Any], Any]) -> _Rule:  # noqa: ANN401
     if not isinstance(actual, type):
         raise ConfigurationError(f"{event_type} is not an event type")
     return _Rule(actual, wants_metadata, find)
+
+
+@dataclass(frozen=True, slots=True)
+class SliceIndexOptions:
+    """How a projection keeps its slice index. See `MultiStreamProjection.use_slice_index`."""
+
+    retention: timedelta | None
+    group_again: bool
+    prune_interval: timedelta
 
 
 class EventGrouping:
@@ -253,6 +283,8 @@ class MultiStreamProjection[T: BaseModel](_AggregateProjection[T]):
         self._groupers: list[Grouper] = []
         self._tag_types: list[type[RootModel[Any]]] = []
         self._fan_outs: dict[bool, list[_Rule]] = {True: [], False: []}
+        self.slice_index: SliceIndexOptions | None = None
+        """See `use_slice_index`."""
 
     def identity[E](self, event_type: type[E], rule: Callable[[E], DocumentId | None]) -> None:
         """Give each event of this type to one document, or to none if the rule returns `None`."""
@@ -263,15 +295,17 @@ class MultiStreamProjection[T: BaseModel](_AggregateProjection[T]):
         self._identities.append(_rule(event_type, rule))
 
     def identity_from_stream(self, event_type: type[Any]) -> None:
-        """Give each event of this type to the document with the id of its stream."""
+        """Give each event of this type to the document with the id of its stream.
+
+        Prefer this to a rule of your own, because it can be followed backwards; see `IdentityAccess`.
+        """
         actual, _ = event_option(event_type)
-        self._identities.append(_Rule(actual, True, lambda event: [event.stream_id]))
+        self._identities.append(_Rule(actual, True, lambda event: [event.stream_id], by_stream=True))
 
     def identity_from_tag(self, tag_type: type[RootModel[Any]]) -> None:
         """Give each event to the documents whose ids are its tags of this type, or the values of these.
 
-        This is the only rule that can be followed backwards. If a projection has no others, single documents can be
-        built again; see `ProjectionDaemon.rebuild_identity`.
+        This rule can be followed backwards; see `IdentityAccess`.
         """
         self._tag_types.append(tag_type)
 
@@ -280,11 +314,55 @@ class MultiStreamProjection[T: BaseModel](_AggregateProjection[T]):
         """The types of the tags that events are grouped by."""
         return tuple(self._tag_types)
 
+    def use_slice_index(
+        self,
+        *,
+        retention: timedelta | None = _WEEK,
+        group_again: bool = False,
+        prune_interval: timedelta = _HOUR,
+    ) -> None:
+        """Let the daemon note which documents each event went to, so that one can be parked whatever the rules are.
+
+        This takes one more write for each batch, and a row for each event of a document. They are kept for this long,
+        and as long as a parked document needs them. That is not enough to rebuild a single document. For that, keep
+        them forever with ``retention=None``.
+
+        A replay gives a document the events that it had, without calling the functions of `custom_grouping`, unless
+        it should `group_again`.
+        """
+        self.slice_index = SliceIndexOptions(retention, group_again, prune_interval)
+
     @property
-    def only_tag(self) -> type[RootModel[Any]] | None:
-        """The type of the tags that events are grouped by, if nothing else decides about that."""
-        others = self._identities or self._groupers or self._fan_outs[True]
-        return self._tag_types[0] if len(self._tag_types) == 1 and not others else None
+    def groups_by_stream(self) -> bool:
+        return any(rule.by_stream for rule in self._identities)
+
+    @property
+    def groups_only_by_tag(self) -> bool:
+        return self.can_be_reversed and not self._identities
+
+    @property
+    def can_be_reversed(self) -> bool:
+        """Whether the rules alone tell which events a document has."""
+        if self._groupers or self._fan_outs[True] or not (self._identities or self._tag_types):
+            return False
+        return all(rule.by_stream for rule in self._identities)
+
+    @property
+    def identity_access(self) -> IdentityAccess:
+        """How the events of a single document can be found again."""
+        if self.can_be_reversed:
+            return IdentityAccess.TAG if self._tag_types else IdentityAccess.STREAM
+        # Such a function saw events that are not stored, so the index cannot tell which of them it chose.
+        lost = bool(self._groupers and self._fan_outs[True])
+        return IdentityAccess.SCAN_ONLY if self.slice_index is None or lost else IdentityAccess.SLICE_INDEX
+
+    async def group_of(
+        self, session: QuerySession, document_id: DocumentId, events: Sequence[Event[Any]]
+    ) -> list[Event[Any]]:
+        """What a document gets of events that may belong to it."""
+        if self._groupers and self.slice_index is not None and not self.slice_index.group_again:
+            return self._expand(events, before_grouping=False)
+        return dict(await self.group(session, events)).get(document_id, [])
 
     def custom_grouping(self, grouper: Grouper) -> None:
         """Group events with a function of your own, which can read from the database."""
@@ -455,7 +533,11 @@ class AggregateSource[T: BaseModel]:
     @property
     def can_park(self) -> bool:
         """Whether one document can be set aside, because its events can be found again."""
-        return self.grouping is None
+        return self.identity_access is not IdentityAccess.SCAN_ONLY
+
+    @property
+    def identity_access(self) -> IdentityAccess:
+        return IdentityAccess.SINGLE_STREAM if self.grouping is None else self.grouping.identity_access
 
     def teardown_documents(self) -> list[type[BaseModel]]:
         return [self.aggregate_type]
@@ -827,7 +909,7 @@ class ProjectionRegistry:
             name = "id" if is_live else self._documents.mapping_for(aggregate).id_field
             field = aggregate.model_fields.get(name)
             if field is not None and (value_type := value_type_of(field.annotation)):
-                by_tag = source.grouping is not None and source.grouping.only_tag is not None
+                by_tag = source.grouping is not None and source.grouping.groups_only_by_tag
                 found.append((value_type, None if by_tag else aggregate))
         return found
 

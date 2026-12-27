@@ -12,8 +12,9 @@ from pymarten.documents.table import document_parts
 from pymarten.errors import SchemaMigrationError, SchemaMismatchError
 from pymarten.events.context import find_tag_types
 from pymarten.events.flat_tables import TableProjection
-from pymarten.events.projections import ProjectionRegistry, members_of
+from pymarten.events.projections import AggregateSource, ProjectionRegistry, members_of
 from pymarten.events.registry import EventRegistry
+from pymarten.events.slice_index import slice_index_name
 from pymarten.events.subscriptions import DeadLetterEvent, Subscription
 from pymarten.events.tags import TagTypes
 from pymarten.options import AutoCreate, StoreOptions
@@ -21,6 +22,7 @@ from pymarten.schema.creation import event_store
 from pymarten.schema.flat_tables import flat_table
 from pymarten.schema.migration import Migration, SchemaPart, apply, bring_up_to_date, lock_schema, plan
 from pymarten.schema.natural_keys import key_table
+from pymarten.schema.slice_index import slice_index_table
 from pymarten.schema.validation import check_can_update
 from pymarten.serialization import JsonSerializer
 
@@ -134,6 +136,10 @@ class MartenStorage:
         options, serializer = self._options, JsonSerializer(self._options.json)
         parts: list[SchemaPart] = [event_store(options, self._tags)] if self._has_events else []
         parts += [key_table(key.table, key.column_type, options) for key in self._projections.natural_keys]
+        for source in (*self._projections.inline, *self._projections.asynchronous):
+            if isinstance(source, AggregateSource) and source.grouping is not None and source.grouping.slice_index:
+                id_type = self._documents.mapping_for(source.aggregate_type).id_type
+                parts.append(slice_index_table(slice_index_name(source), id_type))
         for model in self._documents.models:
             # Its table is a part of the event store.
             if model is not DeadLetterEvent:

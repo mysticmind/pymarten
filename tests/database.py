@@ -21,6 +21,7 @@ class MartenDatabases:
         self._server = server
         self._created: set[str] = set()
         self._templates: set[str] = set()
+        self._to_drop: list[str] = []
 
     def for_options(self, options: StoreOptions, *, metadata: bool = False) -> str:
         """The database that tests with these options share. Optionally one that records event metadata."""
@@ -42,7 +43,16 @@ class MartenDatabases:
         configuration = _configuration(options) + ("_metadata" if metadata else "")
         name = f"{configuration}_{uuid4().hex}"
         self._create(name, configuration=configuration)
+        self._to_drop.append(name)
         return self._conninfo(name)
+
+    def drop_new(self) -> None:
+        """Drop the databases for one test. All of them together do not fit into the memory of the server."""
+        if self._to_drop:
+            with psycopg.connect(self._conninfo("postgres"), autocommit=True) as connection:
+                while self._to_drop:
+                    query = sql.SQL("drop database {} with (force)")
+                    connection.execute(query.format(sql.Identifier(self._to_drop.pop())))
 
     def _conninfo(self, name: str) -> str:
         return f"{self._server}/{name}"
@@ -75,14 +85,31 @@ def _postgres(image: str = "postgres:18-alpine") -> PostgresContainer:
     return postgres
 
 
+_SERVERS: list[MartenDatabases] = []
+
+
+@pytest.fixture(autouse=True)
+def drop_databases() -> Iterator[None]:
+    """Clean up after each test, once its stores are closed."""
+    yield
+    for databases in _SERVERS:
+        databases.drop_new()
+
+
+def _serve(postgres: PostgresContainer) -> MartenDatabases:
+    databases = MartenDatabases(postgres.get_connection_url().rpartition("/")[0])
+    _SERVERS.append(databases)
+    return databases
+
+
 @pytest.fixture(scope="session")
 def marten_databases() -> Iterator[MartenDatabases]:
     with _postgres() as postgres:
-        yield MartenDatabases(postgres.get_connection_url().rpartition("/")[0])
+        yield _serve(postgres)
 
 
 @pytest.fixture(scope="session")
 def vector_databases() -> Iterator[MartenDatabases]:
     """On a server that has the extension pgvector."""
     with _postgres("pgvector/pgvector:0.8.7-pg18") as postgres:
-        yield MartenDatabases(postgres.get_connection_url().rpartition("/")[0])
+        yield _serve(postgres)

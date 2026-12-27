@@ -270,7 +270,7 @@ the same name. Until a daemon has caught up, `fetch_latest` and `fetch_for_writi
 If many commands follow each other on the same streams, call `store.events.cache_for_writing(Order)`. This process then
 remembers orders, and `fetch_for_writing` only reads what has happened since. Conflicts are found as before.
 
-If a single-stream projection fails for one stream, the daemon parks that document and goes on with the others. Once the
+If a projection fails for one document, the daemon parks it and goes on with the others. Once the
 projection is fixed, replay it, or give up the events that still fail:
 
 ```python
@@ -384,6 +384,12 @@ repeats them.
 `DaemonOptions(side_effects=False)` lets a new version catch up quietly before it takes over. `rebuild_all()` rebuilds
 every projection, several at a time.
 
+A projection that builds documents from many streams can park them too, if it can find the events of one again. That is
+so if its only rules are `identity_from_stream` and `identity_from_tag`, and for all others once it calls
+`self.use_slice_index()`: then the daemon notes which documents each event went to. Otherwise the whole projection waits
+and is tried again, and only `daemon.rebuild_identity_by_scan` can repair a single document, by reading all events.
+`session.events.fetch_document_events(Department, "engineering")` finds the events of one document.
+
 `pymarten.health` has checks for the health endpoint of an application: whether projections keep up, whether a daemon
 still looks for events, and whether documents are parked.
 
@@ -482,6 +488,7 @@ same event store must register the same tag types with the same names.
 | Read the tags too | `query_by_tags(query, include_tags=True)`, or `include_tags()` on a query for events. They are in `event.tags` |
 | Keep a document for each tag | `store.projections.snapshot(Course, SnapshotLifecycle.INLINE, by_tag=CourseId)`. A `MultiStreamProjection` can call `self.identity_from_tag(CourseId)` |
 | Build the document of one tag again | `await store.projection_daemon().rebuild_identity(Course, course_id)` |
+| Save something together with a rebuilt document | `rebuild_identity(Order, order_id, in_same_transaction=note_repair)`, a function that is given a session |
 | List the tags that events have | `await store.fetch_tag_values(CourseId, prefix="ma", limit=100)` |
 | Say which stream gets the events of a boundary | `register_tag(StudentId, "student", stream_identity=True)`, or `aggregate=Student` to start streams of that type |
 
@@ -512,7 +519,7 @@ latter, for when an application starts.
 
 ## Not there yet
 
-Parking documents of multi-stream projections (these wait and try again instead), async projections of archived events,
+Async projections of archived events,
 identity map and dirty-tracking sessions, and partitioned tables.
 
 ## Development

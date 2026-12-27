@@ -107,9 +107,13 @@ class Thing(BaseModel):
         return True
 
 
-@pytest.mark.compliance(f"{SUITE}.should_delete_still_deletes_beside_an_event_constructor")
+@pytest.mark.compliance(
+    f"{SUITE}.should_delete_still_deletes_beside_an_event_constructor",
+    f"{SUITE}.an_event_constructor_creates_the_aggregate_beside_should_delete",
+)
 async def test_should_delete_and_creating_again() -> None:
     aggregator = Aggregator(Thing)
+    assert await fold(aggregator, stream(ThingCreated(name="a"))) == Thing(id=STREAM, name="a", version=1)
     assert await fold(aggregator, stream(ThingCreated(name="a"), ThingDeleted())) is None
     again = await fold(aggregator, stream(ThingCreated(name="a"), ThingDeleted(), ThingCreated(name="b")))
     assert again == Thing(id=STREAM, name="b", version=3)
@@ -154,7 +158,10 @@ class Something(BaseModel):
         self.other += 1
 
 
-@pytest.mark.compliance(f"{SUITE}.apply_methods_resolve_events_through_their_base_types")
+@pytest.mark.compliance(
+    f"{SUITE}.apply_methods_resolve_events_through_their_base_types",
+    f"{SUITE}.an_apply_on_an_interface_handles_events_no_closer_apply_takes",
+)
 async def test_the_closest_base_class_handles_an_event() -> None:
     events = stream(SomethingAdded(), SomethingMoved(), SomethingChanged(), Unrelated())
     assert await fold(Aggregator(Something), events) == Something(id=STREAM, added=1, changed=2, other=1)

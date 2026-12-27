@@ -35,7 +35,7 @@ from pymarten.errors import ConfigurationError, StreamId
 from pymarten.events.context import EventStoreContext
 from pymarten.events.model import Event, NewEvent, PendingAppend
 from pymarten.events.operations import EventStore, QueryEventStore
-from pymarten.events.parking import Failure
+from pymarten.events.parking import Failure, Isolation
 from pymarten.events.progress import EventPosition
 from pymarten.events.projections import AggregateSource, MultiStreamProjection, SingleProjection
 from pymarten.events.runner import ProjectionRunner, outcomes
@@ -598,13 +598,13 @@ class ProjectionSession(DocumentSession):
         events: Sequence[Event[Any]],
         *,
         inline: bool,
-        failures: list[Failure] | None = None,
+        isolation: Isolation | None = None,
     ) -> list[Event[Any]]:
         """Run one projection and write what it asks for, so that the next one can read it.
 
         Returns what a later stage of a composite projection is told about it.
         """
-        runner = ProjectionRunner(self, self._reader, self._context, connection, inline=inline, failures=failures)
+        runner = ProjectionRunner(self, self._reader, self._context, connection, inline=inline, isolation=isolation)
         changes = await runner.run(projection, events)
         self._changes.add(*changes)
         await self._write(connection)
@@ -614,16 +614,19 @@ class ProjectionSession(DocumentSession):
         self,
         connection: AsyncConnection[Any],
         source: AggregateSource[Any],
-        stream_id: StreamId,
+        document_id: DocumentId,
         events: Sequence[Event[Any]],
         unreadable: Sequence[Failure],
         *,
         discard: bool,
         resume_after: int,
+        go_on: bool,
     ) -> None:
-        """Build one document again, and write it."""
+        """Build one document again, or `go_on` with it, and write it."""
         runner = ProjectionRunner(self, self._reader, self._context, connection, inline=False)
-        changes = await runner.refold(source, stream_id, events, unreadable, discard=discard, resume_after=resume_after)
+        changes = await runner.refold(
+            source, document_id, events, unreadable, discard=discard, resume_after=resume_after, go_on=go_on
+        )
         self._changes.add(*changes)
         await self._write(connection)
 
@@ -657,6 +660,11 @@ class ProjectionSession(DocumentSession):
         """Like `rebuild`, for a document that is built from events of many streams."""
         runner = ProjectionRunner(self, self._reader, self._context, connection, inline=False)
         self._changes.add(*await runner.rebuild_group(source, grouping, document_id, events))
+        await self._write(connection)
+
+    async def run(self, connection: AsyncConnection[Any], action: Callable[[DocumentSession], Awaitable[None]]) -> None:
+        """Let a function change documents, and write them."""
+        await action(self)
         await self._write(connection)
 
     async def _write(self, connection: AsyncConnection[Any]) -> None:

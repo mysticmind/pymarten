@@ -381,14 +381,14 @@ async def test_other_rules_prevent_single_rebuilds(tag_stores: TagStores) -> Non
     class Mixed(LedgerBalances):
         def __init__(self) -> None:
             super().__init__()
-            self.identity_from_stream(LedgerDebited)
+            self.identity(LedgerDebited, lambda _: None)
 
     def register(store: DocumentStore) -> None:
         store.events.register_tag(LedgerTag, "ledger")
         store.projections.add(Mixed(), ProjectionLifecycle.INLINE)
 
     async with tag_stores.open(register) as store:
-        with pytest.raises(ConfigurationError, match="does not build documents of one stream or tag each"):
+        with pytest.raises(ConfigurationError, match="events of one document of Balance cannot be found"):
             await store.projection_daemon().rebuild_identity(Balance, uuid4())
 
 

@@ -27,7 +27,7 @@ from pymarten.events.model import (
     label,
     without_stream,
 )
-from pymarten.events.parking import Failure
+from pymarten.events.parking import Failure, Isolation
 from pymarten.events.projections import (
     AggregateSource,
     EventProjection,
@@ -106,7 +106,7 @@ class ProjectionRunner:
         connection: AsyncConnection[Any],
         *,
         inline: bool,
-        failures: list[Failure] | None = None,
+        isolation: Isolation | None = None,
     ) -> None:
         self._session = session
         self._reader = reader
@@ -114,8 +114,7 @@ class ProjectionRunner:
         self._connection = connection
         self._inline = inline
         """Whether the events were appended just now, by this transaction. Otherwise, they come from the daemon."""
-        self._failures = failures
-        """Collects the failures of single documents, if they are to be parked."""
+        self._isolation = isolation or Isolation()
 
     async def run(self, projection: SingleProjection, events: Sequence[Event[Any]]) -> list[Change]:
         """Run one projection, and return the changes it asks for. An event projection makes them in the session."""
@@ -190,9 +189,7 @@ class ProjectionRunner:
                     self._session, stream_id, _noting(group, started), start, enriched=True
                 )
             except Exception as error:
-                if self._failures is None or not is_own_fault(error):
-                    raise
-                self._failures.append(Failure(started[-1], error))
+                self._note_failure(error, started)
                 continue
             if outcome.action is ActionType.NOTHING:
                 self._archive(stream_id, new, before, before)
@@ -208,54 +205,66 @@ class ProjectionRunner:
     async def refold[T: BaseModel](
         self,
         source: AggregateSource[T],
-        stream_id: StreamId,
+        document_id: DocumentId,
         events: Sequence[Event[Any]],
         unreadable: Sequence[Failure],
         *,
         discard: bool,
         resume_after: int,
+        go_on: bool,
     ) -> list[Change]:
         """Build one document again from all of its events. What fails is raised, or else dropped with a dead letter.
 
-        Only the events after `resume_after` have not had their side effects.
+        Only the events after `resume_after` have not had their side effects. If it should `go_on`, these events follow
+        those that the stored document has.
         """
         if unreadable and not discard:
             raise unreadable[0].error
         failures = list(unreadable)
+        before = (await self._stored(source.aggregate_type, [document_id])).get(document_id)
         after: T | None = None
+        if go_on and before is not None and not await find_deleted(self._reader, source, [document_id]):
+            after = before.model_copy(deep=True)
+        grouping = source.grouping
+        every = [self._context.as_stored(event) for event in events]
+        if grouping is not None:
+            every = await grouping.group_of(self._session, document_id, every)
+        if go_on and not every:
+            return []
         applied, action = 0, ActionType.STORE
         held: list[Event[Any]] = []
         # One at a time, in order to know which of them fail.
-        for event in events if discard else ():
+        for event in every if discard else ():
             # The method that fails can leave the aggregate half changed.
-            before = after.model_copy(deep=True) if after is not None else None
-            stored = self._context.as_stored(event)
+            unchanged = after.model_copy(deep=True) if after is not None else None
             try:
-                outcome = await source.aggregator.decide(self._session, stream_id, [stored], after)
+                outcome = await source.aggregator.decide(self._session, document_id, [event], after)
             except Exception as error:
                 if not is_own_fault(error):
                     raise
                 failures.append(Failure(event, error))
-                after = before
+                after = unchanged
             else:
-                applied, after = event.version, outcome.aggregate
+                applied, after = _place(source, event), outcome.aggregate
                 action = outcome.action if outcome.action is not ActionType.NOTHING else action
                 if event.sequence > resume_after:
-                    held.append(stored)
-        if not discard and events:
-            every = [self._context.as_stored(event) for event in events]
-            outcome = await source.aggregator.decide(self._session, stream_id, every)
-            applied, after, action = events[-1].version, outcome.aggregate, outcome.action
+                    held.append(event)
+        if not discard and every:
+            outcome = await source.aggregator.decide(self._session, document_id, every, after)
+            applied, after, action = _place(source, every[-1]), outcome.aggregate, outcome.action
             held = [event for event in every if event.sequence > resume_after]
-        after = source.aggregator.at_version(after, applied)
+        if grouping is None:
+            after = source.aggregator.at_version(after, applied)
+        elif before is not None:
+            applied = max(applied, version_of(self._reader, before) + 1)
         self._session.store(*[dead_letter(source.name, failure.event, failure.error) for failure in failures])
-        before = (await self._stored(source.aggregate_type, [stream_id])).get(stream_id)
         if held:
-            after = await self._raise(source, stream_id, before, after, held)
+            after = await self._raise(source, document_id, before, after, held)
         if after is not None:
             remember_version(self._reader.storage.registry.mapping_for(type(after)), after, applied)
-        self._archive(stream_id, events, before, after)
-        return self._change(stream_id, before, after, action)
+        if grouping is None and events:
+            self._archive(events[-1].stream_id, events, before, after)
+        return self._change(document_id, before, after, action)
 
     async def rebuild[T: BaseModel](
         self, source: AggregateSource[T], stream_id: StreamId, events: Sequence[Event[Any]]
@@ -285,7 +294,7 @@ class ProjectionRunner:
     ) -> list[Change]:
         """Build one document of many streams again, whatever is stored now."""
         stored = [self._context.as_stored(event) for event in events]
-        group = dict(await grouping.group(self._session, stored)).get(document_id, [])
+        group = await grouping.group_of(self._session, document_id, stored)
         outcome = await source.aggregator.decide(self._session, document_id, group)
         after = outcome.aggregate
         if after is None or outcome.action is ActionType.NOTHING:
@@ -306,6 +315,17 @@ class ProjectionRunner:
         for document_id in groups:
             if not mapping.is_own_id(document_id):
                 raise ConfigurationError(f"{document_id!r} cannot be the id of a {mapping.model.__name__}")
+        tenant, isolation = self._session.tenant_id, self._isolation
+        if isolation.index is not None:
+            # Also for those that are parked, because this is how their events are found again.
+            rows = [(document_id, event.sequence) for document_id, group in groups.items() for event in group]
+            await isolation.index.add(self._connection, tenant, [row for row in rows if row[1]])
+        isolation.documents |= {(tenant, str(document_id)) for document_id in groups}
+        groups = {
+            document_id: group
+            for document_id, group in groups.items()
+            if (tenant, str(document_id)) not in isolation.parked
+        }
         # Saves to other streams can change the same documents, which may not exist yet. In .NET, these can overwrite
         # each other.
         if self._inline:
@@ -320,9 +340,15 @@ class ProjectionRunner:
             version = version_of(self._reader, before) + 1 if before is not None else 1
             if not self._inline:
                 version = max(version, group[-1].sequence)  # as the daemon in .NET does
-            outcome = await source.aggregator.decide(
-                self._session, document_id, group, None if document_id in deleted else before, enriched=True
-            )
+            started: list[Event[Any]] = []
+            start = None if document_id in deleted else before
+            try:
+                outcome = await source.aggregator.decide(
+                    self._session, document_id, _noting(group, started), start, enriched=True
+                )
+            except Exception as error:
+                self._note_failure(error, started, document_id)
+                continue
             if outcome.action is ActionType.NOTHING:
                 continue
             after = await self._raise(source, document_id, before, outcome.aggregate, group)
@@ -330,6 +356,14 @@ class ProjectionRunner:
                 remember_version(mapping, after, version)
             changes += self._change(document_id, before, after, outcome.action)
         return changes
+
+    def _note_failure(
+        self, error: Exception, started: Sequence[Event[Any]], document_id: DocumentId | None = None
+    ) -> None:
+        """Remember to park a document. Raises the error if that is not possible, or would not help."""
+        if self._isolation.failures is None or not is_own_fault(error) or not started:
+            raise error
+        self._isolation.failures.append(Failure(started[-1], error, document_id))
 
     async def _raise[T: BaseModel](
         self,
@@ -399,6 +433,11 @@ class ProjectionRunner:
         if action is ActionType.STORE_THEN_SOFT_DELETE:
             changes.append(DeleteDocument(type(after), document_id))
         return changes
+
+
+def _place(source: AggregateSource[Any], event: Event[Any]) -> int:
+    """What the version of a document is after an event."""
+    return event.version if source.grouping is None else event.sequence
 
 
 def _noting(events: Sequence[Event[Any]], started: list[Event[Any]]) -> Iterator[Event[Any]]:

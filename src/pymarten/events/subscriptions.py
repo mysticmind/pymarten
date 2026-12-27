@@ -7,14 +7,17 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 from uuid import UUID, uuid7
 
+from psycopg import AsyncConnection, sql
 from pydantic import BaseModel
 
 from pymarten.errors import ConfigurationError
 from pymarten.events.base import versioned_name
 from pymarten.events.model import Event
 from pymarten.events.starting import StartFrom
+from pymarten.naming import json_name
 
 if TYPE_CHECKING:
+    from pymarten.events.context import EventStoreContext
     from pymarten.listeners import ChangeListener
     from pymarten.session import SubscriptionSession
 
@@ -42,6 +45,22 @@ class DeadLetterEvent(BaseModel):
     tenant_id: str
     exception_type: str
     exception_message: str
+
+
+async def forget_dead_letters(
+    context: EventStoreContext, connection: AsyncConnection[Any], projection: str, after: int = 0
+) -> None:
+    """Delete what is stored about skipped events, because the projection is about to see them again."""
+    name = "mt_doc_deadletterevent"
+    if not await context.has_table(connection, name):
+        return
+    casing = context.options.json.casing
+    query = sql.SQL("delete from {} where data ->> {} = %s and (data ->> {})::bigint > %s").format(
+        context.table(name),
+        sql.Literal(json_name("projection_name", casing)),
+        sql.Literal(json_name("event_sequence", casing)),
+    )
+    await connection.execute(query, (projection, after))
 
 
 def dead_letter(projection: str, event: Event[Any], error: Exception) -> DeadLetterEvent:

@@ -12,7 +12,7 @@ from pymarten.errors import StreamId
 from pymarten.events.base import shard_name
 from pymarten.events.context import EventStoreContext
 from pymarten.events.progress import last_issued
-from pymarten.events.projections import ProjectionLifecycle, Runnable, members_of
+from pymarten.events.projections import AggregateSource, IdentityAccess, ProjectionLifecycle, Runnable, members_of
 from pymarten.events.subscriptions import Subscription
 from pymarten.naming import type_alias
 
@@ -56,6 +56,14 @@ class ProjectionUsage:
     publishes: Sequence[type[BaseModel]]
     """The types of the documents that it is known to write."""
     is_subscription: bool = False
+    identity_access: IdentityAccess | None = None
+    """How the events of one document can be found again, if the projection builds documents from groups of events."""
+
+    @property
+    def can_park(self) -> bool:
+        """Whether a document that fails is set aside, so that the others can go on."""
+        found = self.identity_access not in (None, IdentityAccess.SCAN_ONLY)
+        return found and self.lifecycle is ProjectionLifecycle.ASYNC
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -154,4 +162,5 @@ def _describe(lifecycle: ProjectionLifecycle, projection: Runnable | Subscriptio
         shard_name=shard_name(projection) if lifecycle is ProjectionLifecycle.ASYNC else None,
         publishes=publishes,
         is_subscription=isinstance(projection, Subscription),
+        identity_access=projection.identity_access if isinstance(projection, AggregateSource) else None,
     )

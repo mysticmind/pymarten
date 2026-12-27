@@ -428,6 +428,11 @@ async def test_reporting_failures(open_store: OpenStore) -> None:
     assert letter.exception_type == "ValueError"
     assert letter.exception_message.endswith("ValueError: too dim")
 
+    for after, letters in ((2, 1), (1, 0)):
+        await daemon.rewind_subscription(Careful, after=after)
+        async with store.query_session() as session:
+            assert await session.query(DeadLetterEvent).count() == letters
+
     controller = SubscriptionController(careful, None, EventRange(3, 6, ()))  # type: ignore[arg-type]
     with pytest.raises(ConfigurationError, match="not in the range"):
         controller.report_critical_failure(ValueError(), 2)

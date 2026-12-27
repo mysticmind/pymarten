@@ -4,8 +4,8 @@ A parked document stays as it was before the events that failed, and later event
 either replayed, once the projection is fixed, or its failing events are discarded.
 """
 
-from collections.abc import Sequence
-from dataclasses import dataclass
+from collections.abc import Callable, Sequence, Set
+from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum
 from typing import Any
@@ -14,10 +14,12 @@ from uuid import UUID
 from psycopg import AsyncConnection, sql
 from psycopg.rows import dict_row, scalar_row
 
-from pymarten.errors import ConfigurationError, SerializationError, StreamId
+from pymarten.documents.storage import DocumentId
+from pymarten.errors import ConfigurationError, SerializationError
 from pymarten.events.base import Versioned, versioned_name
 from pymarten.events.context import EventStoreContext
 from pymarten.events.model import Event
+from pymarten.events.slice_index import SliceIndex
 
 _TABLE = "mt_parked_identities"
 _OWN = sql.SQL("projection_name = %(name)s and projection_version = %(version)s and shard_key = 'All'")
@@ -50,7 +52,7 @@ class ParkedIdentity:
     projection_name: str
     projection_version: int
     tenant_id: str
-    identity: StreamId
+    identity: DocumentId
     first_failing_sequence: int
     resume_after: int
     """The document has all of its events up to this sequence number."""
@@ -71,7 +73,7 @@ class ParkedIdentity:
 class ParkedResult:
     """What became of a parked document."""
 
-    identity: StreamId
+    identity: DocumentId
     tenant_id: str
     outcome: ParkedOutcome
     error: Exception | None = None
@@ -84,11 +86,31 @@ class Failure:
 
     event: Event[Any]
     error: Exception
+    document_id: DocumentId | None = None
+    """Whose document failed, unless it is that of the stream."""
+
+    @property
+    def identity(self) -> DocumentId:
+        return self.event.stream_id if self.document_id is None else self.document_id
 
     @property
     def category(self) -> str:
         unreadable = self.event.data is None and isinstance(self.error, SerializationError)
         return "EventSerialization" if unreadable else "ApplyEvent"
+
+
+@dataclass(slots=True)
+class Isolation:
+    """How the daemon keeps the documents of a projection apart, so that one can fail without the others."""
+
+    parked: Set[tuple[str, str]] = frozenset()
+    """The tenants and ids of documents whose events must wait."""
+    failures: list[Failure] | None = None
+    """Collects the failures of documents that are to be parked. Without it, they are raised."""
+    index: SliceIndex | None = None
+    """Where to note which documents each event went to."""
+    documents: set[tuple[str, str]] = field(default_factory=set)
+    """All that had events."""
 
 
 class ParkingLot:
@@ -115,7 +137,7 @@ class ParkingLot:
                     projection_name=row["projection_name"],
                     projection_version=row["projection_version"],
                     tenant_id=row["tenant_id"],
-                    identity=UUID(row["identity"]) if row["identity_type"] == "guid" else row["identity"],
+                    identity=_KINDS[row["identity_type"]](row["identity"]),
                     first_failing_sequence=row["first_failing_seq"],
                     resume_after=row["resume_after"],
                     failure_category=row["failure_category"],
@@ -142,7 +164,7 @@ class ParkingLot:
             return {(row["tenant_id"], row["identity"]) for row in await cursor.fetchall()}
 
     async def find(
-        self, connection: AsyncConnection[Any], projection: Versioned, tenant: str, identity: StreamId
+        self, connection: AsyncConnection[Any], projection: Versioned, tenant: str, identity: DocumentId
     ) -> ParkedIdentity | None:
         parked = await self.fetch(connection, projection, tenant)
         return next((each for each in parked if each.identity == identity), None)
@@ -157,15 +179,16 @@ class ParkingLot:
                 first_failing_seq, resume_after, failure_category, exception_type, exception_message, event_type,
                 event_id, failing_stream)
             values (%(name)s, %(version)s, 'All', %(tenant)s, %(identity)s, %(kind)s, %(sequence)s, %(resume_after)s,
-                %(category)s, %(error_type)s, %(message)s, %(event_type)s, %(event_id)s, %(identity)s)
+                %(category)s, %(error_type)s, %(message)s, %(event_type)s, %(event_id)s, %(stream)s)
             """).format(self._table)
         async with connection.cursor() as cursor:
             values = [
                 {
                     **_key(projection),
                     "tenant": failure.event.tenant_id,
-                    "identity": str(failure.event.stream_id),
-                    "kind": "guid" if isinstance(failure.event.stream_id, UUID) else "string",
+                    "identity": str(failure.identity),
+                    "kind": _kind(failure.identity),
+                    "stream": str(failure.event.stream_id),
                     "sequence": failure.event.sequence,
                     "resume_after": resume_after,
                     "category": failure.category,
@@ -180,7 +203,7 @@ class ParkingLot:
         await self._count(connection, projection)
 
     async def unpark(
-        self, connection: AsyncConnection[Any], projection: Versioned, tenant: str, identity: StreamId
+        self, connection: AsyncConnection[Any], projection: Versioned, tenant: str, identity: DocumentId
     ) -> None:
         query = sql.SQL("delete from {} where {}").format(self._table, _ONE)
         await connection.execute(query, {**_key(projection), "tenant": tenant, "identity": str(identity)})
@@ -192,7 +215,12 @@ class ParkingLot:
             await self._count(connection, projection)
 
     async def note_attempt(
-        self, connection: AsyncConnection[Any], projection: Versioned, tenant: str, identity: StreamId, error: Exception
+        self,
+        connection: AsyncConnection[Any],
+        projection: Versioned,
+        tenant: str,
+        identity: DocumentId,
+        error: Exception,
     ) -> None:
         """Record that a replay failed. This also answers a request for it."""
         query = sql.SQL(
@@ -207,7 +235,7 @@ class ParkingLot:
         connection: AsyncConnection[Any],
         projection: Versioned,
         tenant: str,
-        identity: StreamId,
+        identity: DocumentId,
         action: ParkedAction,
     ) -> bool:
         """Ask whoever runs the projection to replay or discard. Returns whether there is such a parked document."""
@@ -231,6 +259,19 @@ class ParkingLot:
     @property
     def _table(self) -> sql.Identifier:
         return self._context.table(_TABLE)
+
+
+_KINDS: dict[str, Callable[[str], DocumentId]] = {"guid": UUID, "string": str, "int": int, "long": int}
+
+
+def _kind(identity: DocumentId) -> str:
+    match identity:
+        case UUID():
+            return "guid"
+        case int():
+            return "int" if -(2**31) <= identity < 2**31 else "long"
+        case _:
+            return "string"
 
 
 def _key(projection: Versioned | None) -> dict[str, object]:

@@ -5,7 +5,7 @@ from contextlib import asynccontextmanager
 from copy import deepcopy
 from dataclasses import replace
 from datetime import datetime
-from typing import TYPE_CHECKING, Any, overload
+from typing import TYPE_CHECKING, Any, LiteralString, overload
 from uuid import UUID, uuid7
 
 from psycopg import AsyncConnection, AsyncCursor, sql
@@ -32,9 +32,10 @@ from pymarten.events.aggregation import Aggregator
 from pymarten.events.boundaries import EventBoundary, route, with_inferred_tags
 from pymarten.events.compacting import Compaction, check_progress, write_compaction
 from pymarten.events.context import EventStoreContext
+from pymarten.events.document_events import DocumentEvents, find_events, slice_index_of
 from pymarten.events.key_lookup import KeyLookup, open_lookups
 from pymarten.events.model import Event, NewEvent, PendingAppend, PendingStream, StreamState
-from pymarten.events.projections import AggregateSource, ProjectionLifecycle
+from pymarten.events.projections import AggregateSource, IdentityAccess, MultiStreamProjection, ProjectionLifecycle
 from pymarten.events.query import EventQuery, StreamQuery
 from pymarten.events.rewriting import EventChange, write_change
 from pymarten.events.runner import find_deleted, fold_onto, open_tables, version_of
@@ -51,6 +52,8 @@ from pymarten.schema.validation import APPEND_FUNCTION
 # Raised by the append function itself.
 _ARCHIVED_STREAM = "MT001"
 _VERSION_MISMATCH = "MT003"
+
+_NO_END = 2**63 - 1
 
 if TYPE_CHECKING:
     from pymarten.session import DocumentSession, QuerySession
@@ -202,6 +205,72 @@ class QueryEventStore:
         aggregator = self._aggregator(aggregate_type)
         return await aggregator.fold_to_last_known(self._session, await self.fetch_stream(stream_id))
 
+    async def fetch_document_events(
+        self,
+        model: type[BaseModel],
+        document_id: DocumentId,
+        *,
+        after: int = 0,
+        limit: int | None = None,
+        scan_window: int | None = None,
+    ) -> DocumentEvents:
+        """The events that a projection builds a document from, even if they are of many streams::
+
+            found = await session.events.fetch_document_events(Department, "engineering")
+            steps = await session.events.step_through_all(Department, found.events)
+
+        They can be limited to those after a sequence number, and to the first few of them. A projection that builds
+        documents from many streams must be able to find the events of one, for which it may need a slice index; see
+        `IdentityAccess`. Otherwise, give a `scan_window`: how many events to look at.
+        """
+        source = self._context.projections.registered_source_of(model)
+        identity = plain(document_id)
+        if not self._reader.storage.registry.mapping_for(model).is_own_id(identity):
+            raise ConfigurationError(f"{document_id!r} is not an id of {model.__name__}")
+        if source.grouping is None:
+            events = [event for event in await self.fetch_stream(identity) if source.handles(event)]
+            return DocumentEvents([event for event in events if event.sequence > after][:limit], is_complete=True)
+        await self._context.prepare()
+        if source.identity_access is IdentityAccess.SCAN_ONLY and scan_window is not None:
+            types = self._context.registry.aliases_of(tuple(source.event_types) or (BaseModel,))
+            in_range = sql.SQL("seq_id > %(after)s and type = any(%(types)s) and not is_archived and not is_skipped")
+            values = {"after": after, "types": types}
+            rows = await self._fetch_events([in_range], values, order="seq_id", limit=scan_window)
+            events = [await self._context.read_event(row) for row in rows]
+            if source.grouping.tag_types:
+                async with self._connection() as connection, connection.cursor(row_factory=dict_row) as cursor:
+                    events = await TagStore(self._context, self._reader.tenant_id).read_tags(cursor, events)
+            chosen = await self._chosen(source.grouping, identity, events)
+            return DocumentEvents(chosen[:limit], is_complete=len(rows) < scan_window)
+        index = slice_index_of(self._context, self._reader.storage.registry, source)
+        by_index = index is not None and not source.grouping.can_be_reversed
+        if by_index and index is not None:
+            await self._reader.storage.slice_index(index.name, self._reader.storage.registry.mapping_for(model).id_type)
+        async with self._connection() as connection:
+            found = await find_events(
+                self._context,
+                connection,
+                source,
+                source.grouping,
+                index,
+                identity,
+                self._reader.tenant_id,
+                after=after,
+                up_to=_NO_END,
+            )
+            # What the index has is what the projection has applied.
+            start = await index.starts_after(connection) if by_index and index is not None else 0
+        chosen = await self._chosen(source.grouping, identity, found)
+        return DocumentEvents(chosen[:limit], is_complete=start is not None and start <= after)
+
+    async def _chosen(
+        self, grouping: MultiStreamProjection[Any], document_id: DocumentId, events: Sequence[Event[Any]]
+    ) -> list[Event[Any]]:
+        """Those of the stored events that belong to a document."""
+        stored = [self._context.as_stored(event) for event in events]
+        sequences = {event.sequence for event in await grouping.group_of(self._session, document_id, stored)}
+        return [event for event in events if event.sequence in sequences]
+
     async def step_through[T: BaseModel](
         self, aggregate_type: type[T], events: Sequence[Event[Any]], *, start: T | None = None
     ) -> list[AggregateStep[T]]:
@@ -293,16 +362,27 @@ class QueryEventStore:
             await cursor.execute(query, {"id": stream_id, "tenant": self._tenant_id})
             return await cursor.fetchone()
 
-    async def _fetch_events(self, conditions: list[sql.SQL], values: dict[str, object]) -> list[DictRow]:
+    async def _fetch_events(
+        self,
+        conditions: list[sql.SQL],
+        values: dict[str, object],
+        *,
+        order: LiteralString = "version",
+        limit: int | None = None,
+    ) -> list[DictRow]:
         if self._context.conjoined:
             conditions = [*conditions, sql.SQL("tenant_id = %(tenant)s")]
         # The JSON is read as text, to keep numbers exact.
-        query = sql.SQL("select *, data::text as json from {table} where {conditions} order by version").format(
-            table=self._context.table("mt_events"), conditions=sql.SQL(" and ").join(conditions)
+        query = sql.SQL(
+            "select *, data::text as json from {table} where {conditions} order by {order} limit %(limit)s"
+        ).format(
+            table=self._context.table("mt_events"),
+            conditions=sql.SQL(" and ").join(conditions),
+            order=sql.SQL(order),
         )
         await self._context.prepare()
         async with self._connection() as connection, connection.cursor(row_factory=dict_row) as cursor:
-            await cursor.execute(query, {**values, "tenant": self._tenant_id})
+            await cursor.execute(query, {**values, "tenant": self._tenant_id, "limit": limit})
             return await cursor.fetchall()
 
     def _check_identity(self, stream_id: StreamReference) -> StreamId:

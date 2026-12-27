@@ -358,6 +358,24 @@ async def pin_mark(context: EventStoreContext, connection: AsyncConnection[Any],
         return int(await cursor.fetchone() or 0)
 
 
+async def read_mark(context: EventStoreContext, connection: AsyncConnection[Any], key: str) -> int | None:
+    """The place in the event sequence that is stored under a name."""
+    if not await context.has_table(connection, _MARKS):
+        return None
+    query = sql.SQL("select mark from {} where name = %s and tenant_id = ''").format(context.table(_MARKS))
+    async with connection.cursor(row_factory=scalar_row) as cursor:
+        await cursor.execute(query, (key,))
+        mark = await cursor.fetchone()
+        return None if mark is None else int(mark)
+
+
+async def write_mark(context: EventStoreContext, connection: AsyncConnection[Any], key: str, mark: int) -> None:
+    """Store a place in the event sequence under a name, in the place of any other."""
+    await pin_mark(context, connection, key, mark)
+    query = sql.SQL("update {} set mark = %s where name = %s and tenant_id = ''").format(context.table(_MARKS))
+    await connection.execute(query, (mark, key))
+
+
 async def write_floor(
     context: EventStoreContext, connection: AsyncConnection[Any], name: str, floor: int | None
 ) -> None:

@@ -47,7 +47,8 @@ from pymarten.errors import (
 from pymarten.events.aggregation import applies
 from pymarten.events.binary import EventBinarySerializer, binary_event
 from pymarten.events.boundaries import EventBoundary
-from pymarten.events.daemon import DaemonMode, DaemonOptions, ProjectionDaemon
+from pymarten.events.daemon import DaemonMode, DaemonOptions, ProjectionDaemon, ScanProgress
+from pymarten.events.document_events import DocumentEvents
 from pymarten.events.explicit import ActionType
 from pymarten.events.expressions import has_tag
 from pymarten.events.flat_tables import FlatTableProjection, RowChanges
@@ -80,6 +81,7 @@ from pymarten.events.projections import (
     CompositeProjection,
     EventGrouping,
     EventProjection,
+    IdentityAccess,
     MultiStreamProjection,
     ProjectionLifecycle,
     SingleStreamProjection,
@@ -143,6 +145,7 @@ __all__ = [
     "DeadLetterEvent",
     "DeletedDocument",
     "DocumentAlreadyExistsError",
+    "DocumentEvents",
     "DocumentIndexUsage",
     "DocumentMetadata",
     "DocumentNotFoundError",
@@ -175,6 +178,7 @@ __all__ = [
     "HighWaterAdvance",
     "HighWaterPreview",
     "HybridMatch",
+    "IdentityAccess",
     "Index",
     "IndexCasing",
     "IndexMethod",
@@ -218,6 +222,7 @@ __all__ = [
     "RewriteCursor",
     "RewriteProgress",
     "RowChanges",
+    "ScanProgress",
     "SchemaMigrationError",
     "SchemaMismatchError",
     "SerializationError",

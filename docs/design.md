@@ -625,7 +625,7 @@ row has not changed, and both use the same advisory locks to divide the work. Th
 - One transaction holds a batch of events, its documents and the progress. So each event is applied exactly once.
 - The high-water mark waits at a gap for as long as an open transaction could fill it, with the evidence .NET uses. It also
   waits for every prepared transaction in the database, because one can have drawn a number without leaving a trace.
-- A single-stream projection that fails parks the document, with the rows and rules of .NET. What is parked is read from
+- A projection that fails parks the document, with the rows and rules of .NET. What is parked is read from
   the database for each batch, so either side can park, replay and discard.
 - **A .NET daemon in Solo mode takes no locks, and remembers what is parked.** Replay or discard there while it runs, or
   it will not notice, and hold back later events. In HotCold mode PyMarten sees its lock, and asks it to do the work.
@@ -633,8 +633,14 @@ row has not changed, and both use the same advisory locks to divide the work. Th
   Skipping what fails, as Marten 9 did, is left out.
 - Errors of the database or network park nothing, not even if they are only the cause of another error, because other
   documents would fail as well. The projection waits and tries again.
-- Other projections are tried again, with growing delays. In .NET, some multi-stream projections can park too. PyMarten
-  does not run those while they have parked documents, because it would skip their events.
+- A projection of many streams parks if it can find the events of one document: by the stream or a tag, or in the slice
+  index that `use_slice_index()` keeps. The index has the table, rows and marks of .NET. A replay from it goes on with
+  the stored document, because old rows are deleted after a while. An event that cannot be read still makes the whole
+  projection wait, because nobody knows to which documents it belongs.
+- Other projections are tried again, with growing delays. They do not run while they have parked documents, because they
+  would skip their events.
+- What is known about skipped events is deleted when they are repeated, in a rebuild or by rewinding a subscription.
+  Rewinding in .NET also deletes it for the event before the first one that is repeated. PyMarten keeps that.
 - A composite projection is one shard. Its parts record the same progress, as in .NET. PyMarten refuses to run one whose
   parts have not applied the same events, such as after adding a part, because it would repeat or miss events. Rebuild it.
 - Later stages can also query what earlier ones wrote. In .NET they only receive `Updated` and `ProjectionDeleted`.

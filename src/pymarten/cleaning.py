@@ -22,6 +22,9 @@ _EVENTS = (
 )
 """The tables of the event store. Those that refer to them are emptied too."""
 
+_INDEXES = "mt_slice_index_"
+_MARKS = "mt_event_range_marks"
+
 _TABLES = "select tablename from pg_tables where schemaname = %(schema)s and tablename like %(pattern)s order by 1"
 _DROP_ALL = r"""
 select format('drop table if exists %%I.%%I cascade', schemaname, tablename)
@@ -88,9 +91,12 @@ class DatabaseCleaner:
         """
         await self._prepare()
         async with await AsyncConnection.connect(self._conninfo) as connection:
-            await self._truncate(
-                connection, [name for name in await self._find_tables(connection, r"mt\_%") if name in _EVENTS]
-            )
+            tables = await self._find_tables(connection, r"mt\_%")
+            await self._truncate(connection, [name for name in tables if name in _EVENTS or name.startswith(_INDEXES)])
+            if _MARKS in tables:
+                # These indexes start again. As in .NET, other marks and the floors of projections stay.
+                marks = sql.Identifier(self._options.schema, _MARKS)
+                await connection.execute(sql.SQL("delete from {} where name like 'slice-index:%'").format(marks))
             sequence = sql.Identifier(self._options.schema, "mt_events_sequence")
             await connection.execute(sql.SQL("alter sequence if exists {} restart with 1").format(sequence))
 
