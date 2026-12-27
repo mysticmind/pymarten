@@ -1,0 +1,434 @@
+"""The command line."""
+
+import asyncio
+import json
+import os
+import re
+import signal
+import subprocess
+import sys
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+from uuid import UUID, uuid4
+
+import pytest
+from pydantic import BaseModel
+
+from pymarten import (
+    AutoCreate,
+    DocumentStore,
+    Event,
+    MultiDatabaseStore,
+    SnapshotLifecycle,
+    StaticDatabases,
+    StoreOptions,
+    applies,
+)
+from pymarten.cli import main, run
+from tests.database import MartenDatabases
+
+QUERY = "EventSourcingTests.event_query_command_end_to_end"
+STREAMS = "EventSourcingTests.stream_query_command_end_to_end"
+ONE, TWO = UUID(int=1), UUID(int=2)
+
+
+class Loaded(BaseModel):
+    cargo: str
+
+
+class Inspected(BaseModel):
+    inspector: str
+
+
+class Cargo(BaseModel):
+    id: UUID
+    name: str = ""
+    inspections: int = 0
+
+    @classmethod
+    def create(cls, event: Event[Loaded]) -> Cargo:
+        assert isinstance(event.stream_id, UUID)
+        return cls(id=event.stream_id, name=event.data.cargo)
+
+    @applies
+    def on_inspected(self, event: Inspected) -> None:
+        if event.inspector == "nobody":
+            raise ValueError("nobody has inspected it")
+        self.inspections += 1
+
+
+class Manifest(Cargo):
+    pass
+
+
+class Inspection(BaseModel):
+    id: UUID
+    done: bool = False
+
+    @applies
+    def on_inspected(self, _: Inspected) -> None:
+        self.done = True
+
+
+class Commands:
+    """Runs commands as another process would, but with stores of this one."""
+
+    def __init__(self, conninfo: str, capsys: pytest.CaptureFixture[str]) -> None:
+        self.conninfo = conninfo
+        self.schema = f"cli_{uuid4().hex}"
+        self._capsys = capsys
+
+    def store(self) -> DocumentStore:
+        return configure(DocumentStore(self.conninfo, StoreOptions(schema=self.schema, auto_create=AutoCreate.NONE)))
+
+    async def __call__(
+        self, *arguments: str, store: Callable[[], DocumentStore | MultiDatabaseStore] | None = None
+    ) -> tuple[int, str, str]:
+        self._capsys.readouterr()
+        code = await asyncio.to_thread(run, (store or self.store)(), arguments)
+        output = self._capsys.readouterr()
+        return code, output.out, output.err
+
+    async def query(self, *arguments: str) -> Any:  # noqa: ANN401
+        code, output, _ = await self(*arguments)
+        report = json.loads(output)
+        assert code == ("error" in report and report["error"] is not None)
+        return report
+
+
+def configure[S: DocumentStore | MultiDatabaseStore](store: S) -> S:
+    store.projections.snapshot(Cargo, SnapshotLifecycle.INLINE)
+    store.projections.snapshot(Manifest, SnapshotLifecycle.ASYNC)
+    store.projections.snapshot(Inspection, SnapshotLifecycle.ASYNC)
+    return store
+
+
+@pytest.fixture
+def command(marten_databases: MartenDatabases, capsys: pytest.CaptureFixture[str]) -> Commands:
+    return Commands(marten_databases.empty(), capsys)
+
+
+@pytest.fixture
+async def filled(command: Commands) -> Commands:
+    await command("db-apply")
+    async with command.store() as store, store.lightweight_session() as session:
+        session.events.start_stream(ONE, Loaded(cargo="grain"), Inspected(inspector="alice"), aggregate=Cargo)
+        await session.save_changes()
+        session.events.start_stream(TWO, Loaded(cargo="coal"))
+        await session.save_changes()
+    return command
+
+
+async def test_the_schema(command: Commands, tmp_path: Path) -> None:
+    code, _, error = await command("db-assert")
+    assert code == 1
+    assert "mt_doc_cargo" in error
+    patch = tmp_path / "1.cargo.sql"
+    assert (await command("db-patch", str(patch)))[0] == 0
+    assert "mt_doc_cargo" in patch.read_text()
+    assert (tmp_path / "1.cargo.drop.sql").exists()
+    assert "Main: made " in (await command("db-apply"))[1]
+    assert await command("db-apply") == (0, "Main: nothing to change\n", "")
+    assert await command("db-assert") == (0, "Main: no differences\n", "")
+    assert "nothing to write" in (await command("db-patch", str(tmp_path / "2.sql")))[1]
+    assert not (tmp_path / "2.sql").exists()
+    dump = tmp_path / "all.sql"
+    await command("db-dump", str(dump))
+    code, output, _ = await command("db-dump")
+    # A default that .NET quotes is the time when the script was made.
+    moment = re.compile(r"'\d{4}-[^']*'")
+    assert moment.sub("", output) == moment.sub("", f"{dump.read_text()}\n")
+    assert "mt_events" in output
+    assert command.schema in (await command("db-list"))[1]
+
+
+async def test_what_is_registered(filled: Commands) -> None:
+    code, output, _ = await filled("describe")
+    assert code == 0
+    assert [line.split()[:3] for line in output.splitlines() if line.startswith(("Cargo", "loaded", "Manifest"))] == [
+        ["Cargo", "mt_doc_cargo", "uuid"],
+        ["Manifest", "mt_doc_manifest", "uuid"],
+        ["loaded", "Loaded", "Cargo"],
+        ["Cargo", "1", "single-stream"],
+        ["Manifest", "1", "single-stream"],
+    ]
+    assert output.endswith((await filled("projections", "list"))[1])
+
+
+@pytest.mark.baseline(f"{QUERY}.queries_a_real_store_with_an_event_type_filter_and_page_size")
+async def test_finding_events(filled: Commands) -> None:
+    report = await filled.query("event-query", "--event-type", "loaded", "--page-size", "10")
+    assert (report["totalCount"], report["pageNumber"], report["pageSize"], report["hasMore"]) == (2, 1, 10, False)
+    assert report["store"] == "marten://main/"
+    assert [event["data"] for event in report["events"]] == [{"Cargo": "grain"}, {"Cargo": "coal"}]
+    first = report["events"][0]
+    assert {name: first[name] for name in ("sequence", "streamId", "version", "eventType")} == {
+        "sequence": 1,
+        "streamId": str(ONE),
+        "version": 1,
+        "eventType": "loaded",
+    }
+    report = await filled.query("event-query", "--page-size", "2", "--no-payloads")
+    assert (len(report["events"]), report["totalCount"], report["hasMore"]) == (2, 3, True)
+    assert "data" not in report["events"][0]
+
+    async def find(*arguments: str) -> list[int]:
+        return [event["sequence"] for event in (await filled.query("event-query", *arguments))["events"]]
+
+    assert await find("--page-size", "2", "--page", "2") == [3]
+    assert await find("--stream", str(ONE)) == [1, 2]
+    assert await find("--sequence-floor", "2") == [2, 3]
+    assert await find("--sequence-ceiling", "2") == [1, 2]
+    assert await find("--event-type", "loaded, inspected", "--sequence-floor", "2", "--sequence-ceiling", "2") == [2]
+    assert await find("--timestamp-from", "2020-01-01T00:00:00Z") == [1, 2, 3]
+    assert await find("--timestamp-from", "2999-01-01") == []
+    assert await find("--timestamp-to", "2020-01-01") == []
+    code, output, _ = await filled("event-query", "--format", "Text", "--stream", str(TWO))
+    assert code == 0
+    assert '{"Cargo": "coal"}' in output.splitlines()[-1]
+
+
+@pytest.mark.baseline(f"{QUERY}.refuses_an_unsupported_filter_by_name_with_a_failing_return")
+async def test_conditions_that_cannot_be_checked(filled: Commands) -> None:
+    for arguments, reason in {
+        ("--correlation-id", "x"): "correlation_id",
+        ("--stream", "x"): "UUID",
+        ("--tags", '{"Nope": "x"}'): "Nope",
+    }.items():
+        report = await filled.query("event-query", *arguments)
+        assert reason in report["error"]
+        assert (report["events"], report["totalCount"]) == ([], 0)
+        code, output, error = await filled("event-query", "--format", "Text", *arguments)
+        assert (code, output) == (1, "")
+        assert reason in error
+
+
+async def test_finding_streams(filled: Commands) -> None:
+    async with filled.store() as store, store.lightweight_session() as session:
+        session.events.archive_stream(TWO)
+        await session.save_changes()
+
+    async def find(*arguments: str) -> list[str]:
+        return [stream["streamId"] for stream in (await filled.query("stream-query", *arguments))["streams"]]
+
+    one, two = str(ONE), str(TWO)
+    [first, second] = (await filled.query("stream-query"))["streams"]
+    assert first.keys() == {
+        "streamId",
+        "version",
+        "compactedVersion",
+        "versionsSinceCompaction",
+        "aggregateType",
+        "created",
+        "lastTimestamp",
+        "isArchived",
+    }
+    assert (first["version"], first["versionsSinceCompaction"], first["isArchived"]) == (2, 2, False)
+    assert first["aggregateType"] == "Cargo"
+    assert "aggregateType" not in second
+    assert await find("--order-by", "version") == [two, one]
+    assert await find("--order-by", "Version desc") == [one, two]
+    assert await find("--min-version", "2") == [one]
+    assert await find("--version-above-compacted", "1") == [one]
+    assert await find("--archived", "true") == [two]
+    assert await find("--archived", "false") == [one]
+    assert await find("--aggregate-type", "Cargo") == [one]
+    assert await find("--created-to", "2020-01-01") == await find("--updated-to", "2020-01-01") == []
+    assert await find("--created-from", "2020-01-01", "--updated-from", "2020-01-01") == [one, two]
+
+
+async def test_replaying_a_projection(filled: Commands) -> None:
+    report = await filled.query("projection-run", "Cargo", "--stream", str(ONE), "--json")
+    assert (report["projection"], report["eventCount"], report["truncated"]) == ("Cargo", 2, False)
+    [aggregate] = report["aggregates"]
+    assert aggregate["identity"] == str(ONE)
+    before, after = aggregate["steps"]
+    assert before["before"] is None
+    assert before["after"] == after["before"] == {"Id": str(ONE), "Name": "grain", "Inspections": 0}
+    assert aggregate["finalState"] == after["after"] == {"Id": str(ONE), "Name": "grain", "Inspections": 1}
+    report = await filled.query("projection-run", "Cargo", "--stream", str(ONE), "--max-events", "1", "--json")
+    assert (report["eventCount"], report["truncated"]) == (1, True)
+    report = await filled.query("projection-run", "Cargo", "--stream", str(ONE), "--from", "1", "--to", "1", "--json")
+    assert (report["eventCount"], report["source"]["toVersion"]) == (1, 1)
+    code, output, _ = await filled("projection-run", "Cargo", "--stream", str(ONE))
+    assert code == 0
+    assert '"Inspections": 1' in output.splitlines()[-1]
+    async with filled.store() as store, store.query_session() as session:
+        assert await session.load(Cargo, ONE) == Cargo(id=ONE, name="grain", inspections=1)
+    for arguments, reason in {
+        ("Cargo",): "either --stream or --tag",
+        ("Cargo", "--stream", str(ONE), "--from", "1"): "belong together",
+        ("Nope", "--stream", str(ONE)): "Nope",
+    }.items():
+        code, _, error = await filled("projection-run", *arguments)
+        assert code == 1
+        assert reason in error
+
+
+async def test_rebuilding(filled: Commands) -> None:
+    async with filled.store() as store:
+        await store.clean.delete_all_documents()
+    code, output, _ = await filled("projections", "rebuild", "--projection", "Cargo", "--advance")
+    assert code == 0
+    assert output.startswith("Main: the high water mark went from 0 to 3\nMain: rebuilt Cargo in ")
+    async with filled.store() as store, store.query_session() as session:
+        assert await session.query(Cargo).count() == 2
+        assert await session.query(Manifest).count() == 0
+    code, output, _ = await filled("projections", "rebuild")
+    assert (code, output.count("rebuilt")) == (0, 3)
+    async with filled.store() as store, store.query_session() as session:
+        assert await session.query(Manifest).count() == 2
+    code, _, error = await filled("projections", "rebuild", "--shard-timeout", "0ms")
+    assert code == 1
+    assert "longer than" in error
+    code, _, error = await filled("projections", "rebuild", "-p", "Nope")
+    assert code == 1
+    assert "Nope" in error
+
+
+async def test_floors(filled: Commands) -> None:
+    async def floor(*arguments: str) -> str:
+        code, output, _ = await filled("projections", "floor", *arguments)
+        assert code == 0
+        return output.split()[-1]
+
+    assert await floor() == "none"
+    assert await floor("-p", "Manifest", "--set", "2", "--yes") == "2"
+    assert await floor("-p", "Manifest") == "2"
+    assert await floor() == "none"  # of the last one
+    assert await floor("-p", "Manifest", "--pin-current", "--yes") == "3"
+    assert await floor("-p", "Manifest", "--clear", "--yes") == "none"
+    assert "--projection" in (await filled("projections", "floor", "--clear", "--yes"))[2]
+
+
+async def test_nothing_changes_without_confirmation(filled: Commands, monkeypatch: pytest.MonkeyPatch) -> None:
+    for arguments in (("projections", "floor", "-p", "Manifest", "--set", "2"), ("marten", "--reset")):
+        code, _, error = await filled(*arguments)
+        assert code == 1
+        assert "--yes" in error
+    monkeypatch.setattr("sys.stdin.isatty", lambda: True, raising=False)
+    monkeypatch.setattr("builtins.input", lambda _: "")
+    assert (await filled("marten", "--reset"))[0] == 1
+    assert (await filled.query("event-query"))["totalCount"] == 3
+    monkeypatch.setattr("builtins.input", lambda _: "y")
+    assert (await filled("marten", "--reset"))[0] == 0
+    assert (await filled.query("event-query"))["totalCount"] == 0
+    assert "--advance or --reset" in (await filled("marten"))[2]
+    assert "from 0 to 0" in (await filled("marten", "--advance"))[1]
+
+
+async def test_parked_documents(filled: Commands) -> None:
+    assert (await filled("projections", "parked"))[1] == "Nothing is parked.\n"
+    async with filled.store() as store:
+        store.projections.inline.clear()  # It could not be saved with this.
+        async with store.lightweight_session() as session:
+            for stream in (ONE, TWO):
+                session.events.append(stream, Inspected(inspector="nobody"))
+            await session.save_changes()
+        await store.projection_daemon().catch_up()
+    parked = ("projections", "parked")
+    code, output, _ = await filled(*parked)
+    assert code == 0
+    assert [str(stream) in output for stream in (ONE, TWO)] == [True, True]
+    assert "nobody has inspected it" in output
+    change = (*parked, "--projection", "Manifest", "--yes")
+    code, output, _ = await filled(*change, "--replay", "--oldest", "1")
+    assert (code, output.count("failed again")) == (1, 1)
+    code, output, _ = await filled(*change, "--discard", "--identity", str(ONE))
+    assert (code, output.splitlines()[-1]) == (0, f"{ONE}: discarded")
+    code, output, _ = await filled(*change, "--replay", "--all")
+    assert (code, str(ONE) in output, str(TWO) in output) == (1, False, True)
+    for arguments in (
+        (*parked, "--replay", "--all"),
+        (*change, "--replay"),
+        (*change, "--discard", "--all"),
+        (*change, "--all"),
+    ):
+        assert (await filled(*arguments))[0] == 1
+
+
+async def test_several_databases(marten_databases: MartenDatabases, capsys: pytest.CaptureFixture[str]) -> None:
+    conninfos = {"east": marten_databases.empty(), "west": marten_databases.new(StoreOptions())}
+    command = Commands(conninfos["east"], capsys)
+
+    def store() -> MultiDatabaseStore:
+        tenancy = StaticDatabases({name: (conninfo, [f"{name}ern"]) for name, conninfo in conninfos.items()})
+        return configure(MultiDatabaseStore(tenancy, StoreOptions(schema=command.schema)))
+
+    async def execute(*arguments: str) -> tuple[int, str, str]:
+        return await command(*arguments, store=store)
+
+    assert (await execute("db-assert"))[0] == 1
+    assert (await execute("db-apply", "--database", "west"))[1].startswith("west: made")
+    code, output, error = await execute("db-assert")
+    assert (code, output) == (1, "west: no differences\n")
+    assert error.startswith("east: ")
+    code, output, _ = await execute("db-apply")
+    assert (code, output.splitlines()[-1]) == (0, "west: nothing to change")
+    assert [line.split()[0] for line in (await execute("db-list"))[1].splitlines()[2:]] == ["east", "west"]
+    code, _, error = await execute("db-dump")
+    assert code == 1
+    assert "choose one with --database: east, west" in error
+    assert "no database 'north'" in (await execute("db-assert", "--database", "north"))[2]
+    async with store() as opened, opened.lightweight_session(tenant="western") as session:
+        session.events.start_stream(ONE, Loaded(cargo="grain"))
+        await session.save_changes()
+    for choice in (("--tenant", "western"), ("--database", "west")):
+        code, output, _ = await execute("event-query", *choice)
+        assert (code, json.loads(output)["totalCount"]) == (0, 1)
+        code, output, _ = await execute("projections", "rebuild", "-p", "Cargo", *choice)
+        assert (code, output.startswith("west: rebuilt Cargo"), output.count("\n")) == (0, True, 1)
+    assert (await execute("projections", "rebuild"))[1].count("rebuilt") == 6
+
+
+APPLICATION = """
+from pymarten import DocumentStore, StoreOptions
+from tests.integration.test_cli import configure
+
+def store():
+    return configure(DocumentStore({conninfo!r}, StoreOptions(schema={schema!r})))
+
+not_a_store = 1
+"""
+
+
+async def test_a_process_of_its_own(filled: Commands, tmp_path: Path) -> None:
+    (tmp_path / "shop.py").write_text(APPLICATION.format(conninfo=filled.conninfo, schema=filled.schema))
+    environment = {**os.environ, "PYTHONPATH": str(Path(__file__).parents[2]), "PYMARTEN_STORE": "shop:store"}
+    arguments = [sys.executable, "-m", "pymarten", "projections", "run", "--projection", "Manifest"]
+    process = await asyncio.create_subprocess_exec(
+        *arguments, cwd=tmp_path, env=environment, stdout=subprocess.PIPE, stderr=subprocess.PIPE
+    )
+    assert process.stdout
+    assert b"Running" in await process.stdout.readline()
+    async with filled.store() as store, store.query_session() as session, asyncio.timeout(30):
+        while await session.query(Manifest).count() < 2:  # noqa: ASYNC110
+            await asyncio.sleep(0.05)
+    async with filled.store() as store:
+        assert {row.name for row in await store.projection_progress()} == {"HighWaterMark", "Manifest:All"}
+    process.send_signal(signal.SIGTERM)
+    _, error = await process.communicate()
+    assert (process.returncode, error) == (0, b"")
+
+
+def test_naming_the_store(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    module = f"shop_{uuid4().hex}"
+    (tmp_path / f"{module}.py").write_text(APPLICATION.format(conninfo="host=nowhere.invalid", schema="public"))
+    monkeypatch.syspath_prepend(tmp_path)
+    monkeypatch.delenv("PYMARTEN_STORE", raising=False)
+    for arguments, reason in {
+        (): "name the store",
+        ("--store", "nope"): "module:attribute",
+        ("--store", "nope:store"): "no module 'nope'",
+        ("--store", f"{module}:nope"): "nope",
+        ("--store", f"{module}:not_a_store"): "is not a DocumentStore",
+    }.items():
+        with pytest.raises(SystemExit) as failure:
+            main([*arguments, "db-list"])
+        assert failure.value.code == 2
+        assert reason in capsys.readouterr().err
+    assert main(["--store", f"{module}:store", "db-list"]) == 0
+    assert "postgresql://nowhere.invalid//public" in capsys.readouterr().out
+    assert main(["--store", f"{module}:store", "db-assert"]) == 1
+    assert "nowhere.invalid" in capsys.readouterr().err

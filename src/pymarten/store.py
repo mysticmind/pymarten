@@ -136,6 +136,11 @@ class DocumentStore:
         store._set_up(conninfo, model, database)
         return store
 
+    @property
+    def uri(self) -> str:
+        """The name of the database and schema, without anything secret."""
+        return database_uri(self._conninfo, self.options.schema)
+
     async def __aenter__(self) -> Self:
         if self.database is not None:
             # The pool would go on trying for a while, and not tell what is wrong.
@@ -158,7 +163,7 @@ class DocumentStore:
             found=found,
             name=_name(self._conninfo, self.options.schema),
             database=self.database,
-            uri=database_uri(self._conninfo, self.options.schema),
+            uri=self.uri,
         )
         self._storage = DocumentStorage(self._conninfo, self.options, self.documents, serializer)
         self._tombstones = TombstoneWriter(self._context)

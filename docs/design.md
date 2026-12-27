@@ -578,6 +578,12 @@ stored as the value alone, as those of Vogen and StronglyTypedId are. A plain C#
 that does the same, because .NET would otherwise write `{"Value": ...}`. `NewType` works too, but only type checkers
 see it.
 
+The `pymarten` command has the commands of .NET that are about Marten, with the same options, and the JSON of
+`event-query`, `stream-query` and `projection-run` has the same shape. It finds the store as `module:attribute`, as web
+servers do, because there is no host to ask. Naming a projection that does not exist is an error, where .NET does
+nothing and reports success. `resources`, `check-env`, `codegen`, `db-dump --by-feature` and `stream-query --where` are
+missing.
+
 **Deliberate differences from .NET Marten 10.7.0**
 
 | Topic | .NET | PyMarten | Why |

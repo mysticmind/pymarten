@@ -130,11 +130,17 @@ class MultiDatabaseStore:
         If this fails for one, those before it have been updated. See
         `MartenStorage.apply_all_configured_changes_to_database`.
         """
-        result = {}
-        for database in await self.tenancy.databases():
-            _, store = self._stores.get(database.identifier) or (None, self._store_for(database))
-            result[database.identifier] = await store.storage.apply_all_configured_changes_to_database(auto_create)
-        return result
+        return {
+            store.database or "": await store.storage.apply_all_configured_changes_to_database(auto_create)
+            for store in await self.unopened()
+        }
+
+    async def unopened(self) -> list[DocumentStore]:
+        """Like `databases`, for `storage` and `clean`. Before the first update, it can be impossible to open them."""
+        return [
+            self._stores[each.identifier][1] if each.identifier in self._stores else self._store_for(each)
+            for each in await self.tenancy.databases()
+        ]
 
     async def query_across_databases[T](
         self,

@@ -22,6 +22,9 @@ classifiers = [
     "Typing :: Typed",
 ]
 
+[project.scripts]
+pymarten = "pymarten.cli:main"
+
 [dependency-groups]
 dev = [
     "mypy",

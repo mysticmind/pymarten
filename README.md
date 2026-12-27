@@ -518,6 +518,22 @@ await store.storage.assert_database_matches_configuration()  # fails and lists t
 
 None of these need the store to be open. They do need the right to create temporary tables, which users have by default.
 
+## Command line
+
+The `pymarten` command does the same from a deployment script or a terminal, with the commands of .NET Marten:
+
+```sh
+export PYMARTEN_STORE=shop.database:store     # a store in a module, or a function that returns one
+pymarten db-apply                             # also db-assert, db-patch, db-dump and db-list
+pymarten projections run                      # the async daemon, in a process of its own
+pymarten projections rebuild -p Order         # also list, floor and parked
+pymarten event-query --stream 0b5a... --format Text
+pymarten projection-run Order --stream 0b5a...  # its state after each event
+pymarten --help
+```
+
+`pymarten.cli.run(store)` does this in a script of your own.
+
 ## Deciding on events of several streams
 
 A rule such as "a course has at most 30 students, and a student at most 5 courses" concerns events of many streams. Give
@@ -616,7 +632,7 @@ latter, for when an application starts.
 
 ## Not there yet
 
-Event stores with partitions for tenants, and a command line.
+Event stores with partitions for tenants.
 
 ## Development
 

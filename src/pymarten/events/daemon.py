@@ -157,6 +157,8 @@ class DaemonOptions:
     """Whether projections raise side effects. Without them, a new version can get ready before it takes over."""
     heartbeat: timedelta = timedelta(seconds=10)
     """How often to look for requests to replay or discard what is parked."""
+    only: frozenset[str] | None = None
+    """The names of the projections and subscriptions to run, if not all of them. Something else must run the others."""
 
 
 def lock_id_for(schema: str, shard: str, base: int) -> int:
@@ -952,9 +954,12 @@ class ProjectionDaemon:
                     logger.info("%s has taken in the late events %s", shard.name, sequences)
                 await self._late_events.note_repaired(connection, projection.name, tenant, sequences)
 
+    def _wants(self, shard: _Shard) -> bool:
+        return self._options.only is None or shard.projection.name in self._options.only
+
     async def _seek_shards(self, watcher: AsyncConnection[Any]) -> None:
         for shard in self._shards:
-            if shard.owned:
+            if shard.owned or not self._wants(shard):
                 continue
             if self._options.mode is DaemonMode.HOT_COLD:
                 cursor = await watcher.execute("select pg_try_advisory_lock(%s)", (shard.lock_id,))
