@@ -461,11 +461,11 @@ async def test_what_a_subscription_cannot_do(open_store: OpenStore) -> None:
         ) -> None:
             with pytest.raises(ConfigurationError, match="cannot save"):
                 await session.save_changes()
-            session.events.append(uuid4(), *[event.data for event in page.events])
+            self.saved = page.sequence_ceiling
 
-    store: DocumentStore = await open_store(Greedy())
+    store: DocumentStore = await open_store(greedy := Greedy())
     await dim(store, 1)
-    with pytest.raises(ConfigurationError, match="cannot append"):
-        await store.projection_daemon(QUICK).catch_up()
+    await store.projection_daemon(QUICK).catch_up()
+    assert greedy.saved == 1
     with pytest.raises(ConfigurationError, match="already"):
         store.projections.subscribe(Greedy())

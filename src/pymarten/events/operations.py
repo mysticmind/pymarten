@@ -398,29 +398,35 @@ class EventStore(QueryEventStore):
         The sequence numbers they take are added to `drawn` as they are known, because the caller needs them most when
         this fails halfway.
         """
-        streams = [stream for stream in self._pending if stream.events]
-        appended: list[Event[Any]] = []
         async with connection.cursor() as cursor:
-            if len(ids := {stream.id for stream in streams} | self._archiving.keys() | self._doomed) > 1:
-                await self._lock_streams(cursor, list(ids))
+            await self._lock_all(cursor)
             await self._write_archiving(cursor)
-            for stream in self._pending:
-                if not stream.events:
-                    if stream.always_enforce_consistency:
-                        await self._check_version(cursor, stream)
-                    continue
-                try:
-                    version, sequences = await self._append(cursor, stream)
-                except DatabaseError as error:
-                    if translated := _translate(error, stream):
-                        raise translated from error
-                    raise
-                drawn += sequences
-                first = version - len(sequences) + 1
-                appended.extend(
-                    self._as_event(stream.id, event, first + i, sequence)
-                    for i, (event, sequence) in enumerate(zip(stream.events, sequences, strict=True))
-                )
+            return await self._append_all(cursor, drawn)
+
+    async def _lock_all(self, cursor: AsyncCursor[Any]) -> None:
+        streams = {stream.id for stream in self._pending if stream.events}
+        if len(ids := streams | self._archiving.keys() | self._doomed) > 1:
+            await self._lock_streams(cursor, list(ids))
+
+    async def _append_all(self, cursor: AsyncCursor[Any], drawn: list[int]) -> list[Event[Any]]:
+        appended: list[Event[Any]] = []
+        for stream in self._pending:
+            if not stream.events:
+                if stream.always_enforce_consistency:
+                    await self._check_version(cursor, stream)
+                continue
+            try:
+                version, sequences = await self._append(cursor, stream)
+            except DatabaseError as error:
+                if translated := _translate(error, stream):
+                    raise translated from error
+                raise
+            drawn += sequences
+            first = version - len(sequences) + 1
+            appended.extend(
+                self._as_event(stream.id, event, first + i, sequence)
+                for i, (event, sequence) in enumerate(zip(stream.events, sequences, strict=True))
+            )
         return appended
 
     async def finish(self, connection: AsyncConnection[Any]) -> None:
@@ -429,14 +435,22 @@ class EventStore(QueryEventStore):
             for stream_id in self._doomed:
                 await self._delete_stream(cursor, stream_id)
 
-    async def finish_projections(self, connection: AsyncConnection[Any]) -> None:
-        """Archive and delete the streams that projections or subscriptions asked for."""
+    async def finish_projections(self, connection: AsyncConnection[Any], drawn: list[int]) -> list[Event[Any]]:
+        """Append, archive and delete what projections or subscriptions asked for. Returns the new events.
+
+        As in .NET, a stream can be archived together with such an event, which is then still projected.
+        """
         async with connection.cursor() as cursor:
-            if len(ids := self._archiving.keys() | self._doomed) > 1:
-                await self._lock_streams(cursor, list(ids))
+            await self._lock_all(cursor)
+            appended = await self._append_all(cursor, drawn)
             await self._write_archiving(cursor)
+            if appended and self._archiving:
+                query = sql.SQL("update {} set is_archived = false where seq_id = any(%s) and is_archived")
+                table = self._context.table("mt_events")
+                await cursor.execute(query.format(table), ([event.sequence for event in appended],))
         await self.finish(connection)
         self.clear()
+        return appended
 
     async def _write_archiving(self, cursor: AsyncCursor[Any]) -> None:
         for stream_id, archived in self._archiving.items():

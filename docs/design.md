@@ -524,6 +524,9 @@ Document writes also need care. Marten 10 no longer creates `mt_upsert_*` functi
 | `QueryEventsAsync(EventQuery)` | Takes the filters as an object | Conditions and `to_page()` | One way to query |
 | Conditions on list items | Often `@>` or JSON path | A subquery; only `contains` uses a GIN index | One form that supports every condition |
 
+| Side effects of a multi-stream projection that append to "its own" stream, when the id is no stream id | Go to a stream with an empty id | Refused | Nobody would find them |
+| Inline documents of a stream to which the daemon appends | Updated with the next save to that stream | Updated at once | They should not be out of date |
+
 A flag that is missing counts as not set, as in .NET, and `!=` leaves out missing values, as .NET 10.7.0 does.
 
 **Safeguards.** The first use of a type compares its table with its registration. Unknown columns are refused, because
@@ -565,6 +568,10 @@ row has not changed, and both use the same advisory locks to divide the work. Th
   projection archives, itself or for an `Archived` event, follow once every projection has read the events.
 - An `Archived` event works only if a projection has a document for the stream, as in .NET. A rebuild that meets the event
   again archives the stream again, and one that finds the stream archived does not bring its document back.
+- Side effects run in the transaction of the batch, in the order of .NET: the events they append come after everything
+  else, and are projected in a later batch, even if the stream was archived meanwhile. If they fail, the whole batch is
+  undone and tried again, because they are about more than one document. Replaying a parked document has only the side
+  effects that were missed. Messages are handed to the outbox just before the commit, once the rest has succeeded.
 - A floor in `mt_event_projection_floors` applies to all versions of a projection or subscription, and wins over the start
   it asks for, except the present. Rebuilds and rewinds respect it too.
 - A rebuild is one transaction. In .NET, readers see missing documents while it runs. For an inline projection, it

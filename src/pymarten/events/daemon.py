@@ -32,6 +32,7 @@ from pymarten.events.model import Event
 from pymarten.events.parking import Failure, ParkedAction, ParkedIdentity, ParkedOutcome, ParkedResult, ParkingLot
 from pymarten.events.projections import AggregateSource, CompositeProjection, Runnable, SingleProjection, members_of
 from pymarten.events.runner import is_own_fault, open_tables
+from pymarten.events.side_effects import SideEffects
 from pymarten.events.subscriptions import (
     ChangeListener,
     EventRange,
@@ -441,21 +442,24 @@ class ProjectionDaemon:
         if not isinstance(source, AggregateSource) or not source.can_park:
             return result(ParkedOutcome.NOT_PARKED)
         await self._prepare(source)
-        async with self._transaction(connect) as (held, connection):
-            if not await self._parking.is_held(connection, name, tenant, identity):
+        effects = self._side_effects()
+        async with self._transaction(connect, effects) as (held, connection):
+            if not await self._parking.find(connection, name, tenant, identity):
                 return result(ParkedOutcome.NOT_PARKED)
             if not await self._may_run(connection, shard):
                 # A daemon of .NET remembers what is parked, so it must do this itself.
                 requested = await self._parking.request(connection, name, tenant, identity, action)
                 return result(ParkedOutcome.REQUESTED if requested else ParkedOutcome.NOT_PARKED)
             position = await self._claim(connection, shard.name)
-            if not await self._parking.is_held(connection, name, tenant, identity):
+            if not (parked := await self._parking.find(connection, name, tenant, identity)):
                 return result(ParkedOutcome.NOT_PARKED)
             events, unreadable = await self._load_stream(connection, source, identity, tenant, position)
-            session = ProjectionSession(self._context, self._storage, self._tombstones, tenant, connection=held)
-            discard = action is ParkedAction.DISCARD
+            session = self._session(held, tenant, effects)
+            discard, after = action is ParkedAction.DISCARD, parked.resume_after
             try:
-                await session.refold(connection, source, identity, events, unreadable, discard=discard)
+                await session.refold(
+                    connection, source, identity, events, unreadable, discard=discard, resume_after=after
+                )
                 await session.finish(connection)
             except Exception as error:
                 if not is_own_fault(error):
@@ -596,7 +600,8 @@ class ProjectionDaemon:
         delivery: _Delivery | None = None
         parks = isinstance(projection, AggregateSource) and projection.can_park
         failures: list[Failure] | None = [] if parks and self._options.park_failures else None
-        async with self._transaction(connect) as (held, connection):
+        effects = self._side_effects()
+        async with self._transaction(connect, effects) as (held, connection):
             position = await self._claim(connection, shard.name)
             if position >= up_to:
                 return position
@@ -612,9 +617,9 @@ class ProjectionDaemon:
                         f"{projection.name} has parked documents, which only the daemon of .NET can handle; replay or"
                         " discard them there, or rebuild the projection here"
                     )
-                await self._project(held, connection, projection, page, parked, failures)
+                await self._project(held, connection, projection, page, parked, failures, effects)
             elif page.events:
-                delivery = await self._deliver(held, connection, projection, page)
+                delivery = await self._deliver(held, connection, projection, page, effects)
                 if delivery.failure is not None:
                     _, position = delivery.failure
             await self._record(connection, projection, position)
@@ -628,8 +633,10 @@ class ProjectionDaemon:
     async def _prepare(self, projection: Runnable | Subscription) -> None:
         """Do what cannot be done within the transaction."""
         await self._context.prepare()
-        if not isinstance(projection, Subscription):
-            await open_tables(self._storage, projection)
+        written = [] if isinstance(projection, Subscription) else [projection]
+        # Events can be appended, too.
+        for each in (*written, *self._context.projections.inline):
+            await open_tables(self._storage, each)
 
     async def _begin(self, connect: _Connect, shard: _Shard, mark: int, *, catching_up: bool = False) -> int:
         """Bring a shard to where it starts, unless it has been further, and return where it is."""
@@ -769,6 +776,7 @@ class ProjectionDaemon:
         page: EventRange,
         parked: Set[tuple[str, str]] = frozenset(),
         failures: list[Failure] | None = None,
+        effects: SideEffects | None = None,
     ) -> None:
         """Apply events, except to parked documents. With a list for failures, documents that fail are parked."""
         if failures:  # Events that cannot be read. One for each document is enough.
@@ -782,7 +790,7 @@ class ProjectionDaemon:
                 tenants.setdefault(event.tenant_id, []).append(event)
                 documents.add(_document(event))
         for tenant_id, group in tenants.items():
-            session = ProjectionSession(self._context, self._storage, self._tombstones, tenant_id, connection=held)
+            session = self._session(held, tenant_id, effects)
             told: list[Event[Any]] = []
             for stage in projection.stages if isinstance(projection, CompositeProjection) else [[projection]]:
                 results = [
@@ -816,9 +824,16 @@ class ProjectionDaemon:
             )
 
     async def _deliver(
-        self, held: SessionConnection, connection: AsyncConnection[Any], subscription: Subscription, page: EventRange
+        self,
+        held: SessionConnection,
+        connection: AsyncConnection[Any],
+        subscription: Subscription,
+        page: EventRange,
+        effects: SideEffects,
     ) -> _Delivery:
-        session = SubscriptionSession(self._context, self._storage, self._tombstones, DEFAULT_TENANT, connection=held)
+        session = SubscriptionSession(
+            self._context, self._storage, self._tombstones, DEFAULT_TENANT, connection=held, side_effects=effects
+        )
         controller = SubscriptionController(subscription, session, page)
         listener = await subscription.process_events(page, controller, session)
         if listener is not None:
@@ -834,14 +849,31 @@ class ProjectionDaemon:
             yield lambda: _enter_transaction(pool)
 
     @asynccontextmanager
-    async def _transaction(self, connect: _Connect) -> AsyncGenerator[tuple[SessionConnection, AsyncConnection[Any]]]:
+    async def _transaction(
+        self, connect: _Connect, effects: SideEffects | None = None
+    ) -> AsyncGenerator[tuple[SessionConnection, AsyncConnection[Any]]]:
         held = await connect()
         try:
             async with held() as connection:
                 yield held, connection
+                if effects is not None:
+                    await effects.before_commit(self._session(held, DEFAULT_TENANT, effects))
             await held.commit()
-        finally:
-            await held.rollback()  # does nothing after a commit
+        except BaseException:
+            await held.rollback()
+            for tenant, sequences in effects.drawn.items() if effects is not None else ():
+                self._tombstones.enqueue(sequences, tenant)
+            raise
+        if effects is not None:
+            await effects.after_commit()
+
+    def _side_effects(self) -> SideEffects:
+        return SideEffects(self._context.options.message_outbox)
+
+    def _session(self, held: SessionConnection, tenant: str, effects: SideEffects | None) -> ProjectionSession:
+        return ProjectionSession(
+            self._context, self._storage, self._tombstones, tenant, connection=held, side_effects=effects
+        )
 
     @asynccontextmanager
     async def _watching(self) -> AsyncGenerator[AsyncConnection[Any]]:

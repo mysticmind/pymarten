@@ -3,6 +3,7 @@
 import asyncio
 import random
 from collections.abc import Iterable, Sequence
+from dataclasses import replace
 from string.templatelib import Template
 from typing import Any, overload, override
 from uuid import UUID
@@ -28,11 +29,12 @@ from pymarten.documents.query import DocumentMetadata, Query, Reader
 from pymarten.documents.storage import DocumentId, DocumentStorage, check_id
 from pymarten.errors import ConfigurationError, StreamId
 from pymarten.events.context import EventStoreContext
-from pymarten.events.model import Event
+from pymarten.events.model import Event, NewEvent
 from pymarten.events.operations import EventStore, QueryEventStore
 from pymarten.events.parking import Failure
 from pymarten.events.projections import AggregateSource, SingleProjection
 from pymarten.events.runner import ProjectionRunner, outcomes
+from pymarten.events.side_effects import MessageMetadata, SideEffects
 from pymarten.events.tombstones import TombstoneWriter
 from pymarten.metadata import SessionMetadata
 
@@ -164,6 +166,7 @@ class DocumentSession(QuerySession):
         """Recorded with every change this session saves."""
         self._events: EventStore = EventStore(context, self._connection, self._reader, self.metadata)
         self._changes = DocumentChanges(self._reader, self.metadata)
+        self._messages: list[tuple[object, MessageMetadata]] = []
 
     @property
     @override
@@ -256,6 +259,13 @@ class DocumentSession(QuerySession):
         if self._reader.storage.registry.mapping_for(model).concurrency is not concurrency:
             raise ConfigurationError(f"{model.__name__} is not registered with Concurrency.{concurrency.name}")
 
+    def publish_message(self, message: object, metadata: MessageMetadata | None = None) -> None:
+        """Give a message to `StoreOptions.message_outbox` when the session is saved. Without one, it is discarded."""
+        self._messages.append((message, metadata or self._message_metadata()))
+
+    def _message_metadata(self) -> MessageMetadata:
+        return MessageMetadata(tenant_id=self._tenant_id, correlation_id=self.metadata.correlation_id)
+
     async def save_changes(self) -> None:
         """Write every pending change in one transaction, and bring inline snapshots up to date in it.
 
@@ -266,50 +276,69 @@ class DocumentSession(QuerySession):
         # A transaction that is already open cannot be repeated.
         for delay in () if self._connection.in_transaction else _RETRY_DELAYS:
             try:
-                await self._save_once()
+                effects = await self._save_once()
             except psycopg.Error as error:
                 if error.sqlstate not in _RETRYABLE:
                     raise
                 # Not all equally long, or saves that got in each other's way would do so again.
                 await asyncio.sleep(delay * random.uniform(0.5, 1.5))  # noqa: S311
             else:
-                return
-        await self._save_once()
+                break
+        else:
+            effects = await self._save_once()
+        await effects.after_commit()
 
-    async def _save_once(self) -> None:
-        drawn: list[int] = []
+    async def _save_once(self) -> SideEffects:
+        # Anew for every attempt, because projections have their side effects again.
+        effects = SideEffects(self._context.options.message_outbox, may_append=False, messages=[*self._messages])
         try:
             await self._connection.begin()
             async with self._connection() as connection:
                 await self._changes.flush(connection)
-                if (events := await self._events.flush(connection, drawn)) and self._context.projections.inline:
-                    await self._project(connection, events)
+                if events := await self._events.flush(connection, effects.drawn[self._tenant_id]):
+                    await self._project(
+                        connection, events, effects if self._context.options.inline_side_effects else None
+                    )
                 await self._events.finish(connection)
+                await effects.before_commit(self._projection_session(effects))
             await self._connection.commit()
         except BaseException:  # A cancelled save leaves gaps too.
             await self._connection.rollback()
-            self._tombstones.enqueue(drawn, self._tenant_id)
+            for tenant, sequences in effects.drawn.items():
+                self._tombstones.enqueue(sequences, tenant)
             raise
         self._changes.saved()
         self._events.clear()
+        self._messages.clear()
+        return effects
 
-    async def _project(self, connection: AsyncConnection[Any], events: list[Event[Any]]) -> None:
-        session = ProjectionSession(
+    async def _project(
+        self, connection: AsyncConnection[Any], events: list[Event[Any]], effects: SideEffects | None
+    ) -> None:
+        """Run the inline projections for events that were just appended."""
+        if self._context.projections.inline:
+            session = self._projection_session(effects)
+            for projection in self._context.projections.inline:
+                await session.project(connection, projection, events, inline=True)
+            await session.finish(connection)
+
+    def _projection_session(self, effects: SideEffects | None, tenant: str | None = None) -> ProjectionSession:
+        """A session that works in the transaction of this one."""
+        return ProjectionSession(
             self._context,
             self._reader.storage,
             self._tombstones,
-            self._tenant_id,
+            self._tenant_id if tenant is None else tenant,
             connection=self._connection,
             metadata=self.metadata,
+            side_effects=effects,
         )
-        for projection in self._context.projections.inline:
-            await session.project(connection, projection, events, inline=True)
-        await session.finish(connection)
 
     def eject_all_pending_changes(self) -> None:
         """Forget every change that has not been saved."""
         self._changes.clear()
         self._events.clear()
+        self._messages.clear()
 
     async def close(self) -> None:
         """Release what the session holds, such as locks on streams."""
@@ -318,6 +347,19 @@ class DocumentSession(QuerySession):
 
 class ProjectionSession(DocumentSession):
     """What a projection works with, inside a transaction that someone else commits."""
+
+    def __init__(self, *args: Any, side_effects: SideEffects | None, **settings: Any) -> None:  # noqa: ANN401
+        super().__init__(*args, **settings)
+        self.side_effects = side_effects
+        """Those of the whole transaction, or `None` if there must not be any, as in a rebuild."""
+        self.raised: list[tuple[StreamId, NewEvent[Any]]] = []
+        """The events to append when all projections are done."""
+
+    @override
+    def publish_message(self, message: object, metadata: MessageMetadata | None = None) -> None:
+        """Like that of any session, but messages are also discarded while a projection is rebuilt."""
+        if self.side_effects is not None:
+            self.side_effects.messages.append((message, metadata or self._message_metadata()))
 
     @override
     async def save_changes(self) -> None:
@@ -341,7 +383,7 @@ class ProjectionSession(DocumentSession):
         runner = ProjectionRunner(self, self._reader, connection, inline=inline, failures=failures)
         changes = await runner.run(projection, events)
         self._changes.add(*changes)
-        await self.flush(connection)
+        await self._write(connection)
         return outcomes(changes, self._tenant_id)
 
     async def refold(
@@ -353,23 +395,45 @@ class ProjectionSession(DocumentSession):
         unreadable: Sequence[Failure],
         *,
         discard: bool,
+        resume_after: int,
     ) -> None:
         """Build one document again, and write it."""
         runner = ProjectionRunner(self, self._reader, connection, inline=False)
-        self._changes.add(*await runner.refold(source, stream_id, events, unreadable, discard=discard))
+        changes = await runner.refold(source, stream_id, events, unreadable, discard=discard, resume_after=resume_after)
+        self._changes.add(*changes)
+        await self._write(connection)
+
+    async def _write(self, connection: AsyncConnection[Any]) -> None:
+        if self._events.has_appends:
+            raise ConfigurationError(
+                "projections cannot append events to the session they are given; see `raise_side_effects`"
+            )
         await self.flush(connection)
 
     async def flush(self, connection: AsyncConnection[Any]) -> None:
-        """Write the pending changes, without ending the transaction."""
-        if self._events.has_appends:
-            raise ConfigurationError("projections and subscriptions cannot append events to the session they are given")
+        """Write the pending changes to documents, without ending the transaction."""
         await self._changes.prepare()
         await self._changes.flush(connection)
         self._changes.saved()
 
     async def finish(self, connection: AsyncConnection[Any]) -> None:
-        """Archive or delete streams, which has to wait until every projection has read what it needs from them."""
-        await self._events.finish_projections(connection)
+        """Append events, and archive or delete streams, once every projection has read what it needs from them."""
+        for stream_id, event in self.raised:
+            self._events.append(stream_id, event)
+        self.raised.clear()
+        effects = self.side_effects
+        events = await self._events.finish_projections(connection, effects.drawn[self._tenant_id] if effects else [])
+        if events:
+            if effects is not None:
+                enabled = self._context.options.inline_side_effects
+                effects = replace(effects, may_append=False) if enabled else None
+            await self._project(connection, events, effects)
+
+    async def complete(self) -> None:
+        """Write everything that is pending, without ending the transaction."""
+        async with self._connection() as connection:
+            await self.flush(connection)
+            await self.finish(connection)
 
 
 class SubscriptionSession(ProjectionSession):
@@ -384,14 +448,7 @@ class SubscriptionSession(ProjectionSession):
         if tenant == self._tenant_id:
             return self
         if tenant not in self._tenants:
-            self._tenants[tenant] = ProjectionSession(
-                self._context,
-                self._reader.storage,
-                self._tombstones,
-                tenant,
-                connection=self._connection,
-                metadata=self.metadata,
-            )
+            self._tenants[tenant] = self._projection_session(self.side_effects, tenant)
         return self._tenants[tenant]
 
     @override

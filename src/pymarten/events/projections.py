@@ -22,6 +22,7 @@ from pymarten.events.base import Projection
 from pymarten.events.flat_tables import FlatTableProjection
 from pymarten.events.model import Archived, Event, SyntheticEvent, without_stream
 from pymarten.events.registry import EventRegistry
+from pymarten.events.side_effects import EventSlice
 from pymarten.events.subscriptions import Subscription
 from pymarten.options import StoreOptions, StreamIdentity
 
@@ -52,6 +53,21 @@ class ProjectionLifecycle(Enum):
 
 
 class _AggregateProjection[T: BaseModel](Projection):
+    async def raise_side_effects(self, session: DocumentSession, changes: EventSlice[T], /) -> None:
+        """Override this to append events, publish messages or store other documents when a document was built::
+
+            async def raise_side_effects(self, session: DocumentSession, changes: EventSlice[Trip], /) -> None:
+                if changes.snapshot is None:
+                    changes.publish_message(TripCancelled(changes.id))
+
+        It is called for every document that is written or deleted, but not while the projection is rebuilt. All of it
+        happens in the transaction that saves the document. If this fails, so does that transaction.
+        """
+
+    @property
+    def has_side_effects(self) -> bool:
+        return type(self).raise_side_effects is not _AggregateProjection.raise_side_effects
+
     @property
     @override
     def name(self) -> str:
@@ -323,6 +339,7 @@ class AggregateSource[T: BaseModel]:
     """How events are grouped, unless it is by stream."""
     projection_type: type | None = None
     """The class that holds the methods, unless the aggregate has them itself."""
+    raise_side_effects: Callable[[DocumentSession, EventSlice[T]], Awaitable[None]] | None = None
 
     @property
     def event_types(self) -> list[type]:
@@ -461,7 +478,13 @@ class ProjectionRegistry:
                 if grouping and lifecycle is ProjectionLifecycle.LIVE:
                     raise ConfigurationError(f"{projection.name} cannot be live, because it has many streams")
                 source = AggregateSource(
-                    projection.name, model, Aggregator(model, projection), lifecycle, grouping, type(projection)
+                    projection.name,
+                    model,
+                    Aggregator(model, projection),
+                    lifecycle,
+                    grouping,
+                    type(projection),
+                    projection.raise_side_effects if projection.has_side_effects else None,
                 )
                 return self._add_aggregate(source, synthetic=synthetic and grouping is not None)
             case _:

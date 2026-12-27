@@ -39,6 +39,7 @@ public static class Bridge
     public static async Task<JsonNode> HandleAsync(Request request)
     {
         var recorder = new Recorder();
+        var outbox = new Outbox();
         await using var store = DocumentStore.For(opts =>
         {
             opts.Connection(request.Connection);
@@ -49,14 +50,15 @@ public static class Bridge
             opts.Events.TenancyStyle = request.Tenant is null ? TenancyStyle.Single : TenancyStyle.Conjoined;
             opts.Events.AddEventType<OrderPlaced>();
             opts.Events.AddEventType<OrderShipped>();
-            if (request.Setup is not null) Migrations.Configure(opts, request);
+            if (request.Command == "side_effects") Effects.Configure(opts, request, outbox);
+            else if (request.Setup is not null) Migrations.Configure(opts, request);
             else if (request.Schema is not null)
             {
                 opts.DatabaseSchemaName = request.Schema;
                 Documents.Configure(opts, request);
             }
 
-            if (request.Inline && request.Command != "archive")
+            if (request.Inline && request.Command is not ("archive" or "side_effects"))
             {
                 opts.Policies.ForAllDocuments(m => m.TenancyStyle = opts.Events.TenancyStyle);
                 opts.Projections.Add(new CarrierProjection(), ProjectionLifecycle.Inline);
@@ -192,6 +194,9 @@ public static class Bridge
             case "archive":
                 return await ArchiveAsync(store, session, request);
 
+            case "side_effects":
+                return await Effects.RunAsync(store, session, request, outbox);
+
             case "query":
                 return await Queries.RunAsync(session, request);
 
@@ -239,7 +244,7 @@ public static class Bridge
         return new JsonObject();
     }
 
-    private static void Append(IDocumentSession session, Request request)
+    public static void Append(IDocumentSession session, Request request)
     {
         var events = request.Events!.Select(e => e.Type switch
         {
@@ -289,6 +294,13 @@ public static class Bridge
                 })
                 {
                     // Another save created the stream at the same moment. Marten 10.7.0 does not translate this.
+                }
+                catch (MartenCommandException e) when (e.InnerException is PostgresException
+                {
+                    SqlState: PostgresErrorCodes.DeadlockDetected
+                })
+                {
+                    // Two saves created both streams, in opposite order. Rows that do not exist yet cannot be locked.
                 }
             }
 

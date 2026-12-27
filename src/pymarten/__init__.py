@@ -40,6 +40,7 @@ from pymarten.events.projections import (
     projects,
 )
 from pymarten.events.query import EventQuery, StreamQuery
+from pymarten.events.side_effects import EventSlice, MessageBatch, MessageMetadata, MessageOutbox
 from pymarten.events.subscriptions import (
     ChangeListener,
     DeadLetterEvent,
@@ -91,6 +92,7 @@ __all__ = [
     "EventProjection",
     "EventQuery",
     "EventRange",
+    "EventSlice",
     "EventStream",
     "FlatTableProjection",
     "Index",
@@ -98,6 +100,9 @@ __all__ = [
     "JsonOptions",
     "MartenError",
     "MartenStorage",
+    "MessageBatch",
+    "MessageMetadata",
+    "MessageOutbox",
     "Migration",
     "MultiStreamProjection",
     "MultipleDocumentsError",

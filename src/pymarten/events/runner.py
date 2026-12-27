@@ -11,7 +11,7 @@ from pydantic import BaseModel
 from pymarten.documents.changes import Change, DeleteDocument, Write, WriteDocument
 from pymarten.documents.query import Reader
 from pymarten.documents.storage import DocumentId, DocumentStorage, check_id, known_version, remember_version
-from pymarten.errors import StreamId
+from pymarten.errors import ConfigurationError, StreamId
 from pymarten.events.aggregation import Aggregator
 from pymarten.events.flat_tables import FlatTableProjection
 from pymarten.events.model import Archived, Event, ProjectionDeleted, SyntheticEvent, Updated, without_stream
@@ -24,12 +24,13 @@ from pymarten.events.projections import (
     SingleProjection,
     members_of,
 )
+from pymarten.events.side_effects import EventSlice
 from pymarten.events.subscriptions import dead_letter
 from pymarten.options import TenancyStyle
 from pymarten.serialization import JsonSerializer
 
 if TYPE_CHECKING:
-    from pymarten.session import DocumentSession
+    from pymarten.session import ProjectionSession
 
 _LOCK: LiteralString = (
     "select pg_advisory_xact_lock(key) from unnest(%s::text[]) as name, hashtextextended(name, 0) key"
@@ -87,7 +88,7 @@ class ProjectionRunner:
 
     def __init__(
         self,
-        session: DocumentSession,
+        session: ProjectionSession,
         reader: Reader,
         connection: AsyncConnection[Any],
         *,
@@ -163,6 +164,7 @@ class ProjectionRunner:
                     raise
                 self._failures.append(Failure(started[-1], error))
                 continue
+            after = await self._raise(source, stream_id, before, after, new if self._inline else group)
             if after is not None:
                 remember_version(self._reader.storage.registry.mapping_for(type(after)), after, group[-1].version)
             self._archive(stream_id, new, before, after)
@@ -177,18 +179,24 @@ class ProjectionRunner:
         unreadable: Sequence[Failure],
         *,
         discard: bool,
+        resume_after: int,
     ) -> list[Change]:
-        """Build one document again from all of its events. What fails is raised, or else dropped with a dead letter."""
+        """Build one document again from all of its events. What fails is raised, or else dropped with a dead letter.
+
+        Only the events after `resume_after` have not had their side effects.
+        """
         if unreadable and not discard:
             raise unreadable[0].error
         failures = list(unreadable)
         after: T | None = None
         applied = 0
+        held: list[Event[Any]] = []
         for event in events:
             # The method that fails can leave the aggregate half changed.
             before = after.model_copy(deep=True) if discard and after is not None else None
+            stored = as_stored(event, self._reader.storage.serializer)
             try:
-                after = source.aggregator.fold([as_stored(event, self._reader.storage.serializer)], after)
+                after = source.aggregator.fold([stored], after)
             except Exception as error:
                 if not discard or not is_own_fault(error):
                     raise
@@ -196,10 +204,14 @@ class ProjectionRunner:
                 after = before
             else:
                 applied = event.version
+                if event.sequence > resume_after:
+                    held.append(stored)
         self._session.store(*[dead_letter(source.name, failure.event, failure.error) for failure in failures])
+        before = (await self._stored(source.aggregate_type, [stream_id])).get(stream_id)
+        if held:
+            after = await self._raise(source, stream_id, before, after, held)
         if after is not None:
             remember_version(self._reader.storage.registry.mapping_for(type(after)), after, applied)
-        before = (await self._stored(source.aggregate_type, [stream_id])).get(stream_id)
         self._archive(stream_id, events, before, after)
         return self._change(stream_id, before, after)
 
@@ -229,10 +241,35 @@ class ProjectionRunner:
             if not self._inline:
                 version = max(version, group[-1].sequence)  # as the daemon in .NET does
             after = source.aggregator.fold_as(document_id, group, before)
+            after = await self._raise(source, document_id, before, after, group)
             if after is not None:
                 remember_version(mapping, after, version)
             changes += self._change(document_id, before, after)
         return changes
+
+    async def _raise[T: BaseModel](
+        self,
+        source: AggregateSource[T],
+        document_id: DocumentId,
+        before: T | None,
+        after: T | None,
+        events: Sequence[Event[Any]],
+    ) -> T | None:
+        """Let the projection have its side effects, and return the document as it has left it."""
+        effects = self._session.side_effects
+        if source.raise_side_effects is None or effects is None or (before is None and after is None):
+            return after
+        changes = EventSlice(document_id, after, events, self._session.tenant_id)
+        await source.raise_side_effects(self._session, changes)
+        if changes.raised and not effects.may_append:
+            raise ConfigurationError(f"{source.name} runs inline, so its side effects cannot append events")
+        if changes.snapshot is not None:
+            mapping = self._reader.storage.registry.mapping_for(source.aggregate_type)
+            if mapping.id_of(changes.snapshot) != document_id:
+                raise ConfigurationError(f"the side effects of {source.name} changed the id of {document_id}")
+        self._session.raised += changes.raised
+        effects.messages += changes.messages
+        return changes.snapshot
 
     async def _left_over(self, model: type[BaseModel], stream_ids: list[StreamId]) -> set[StreamId]:
         """Which documents were built from a deleted stream, whose id a new stream has taken."""

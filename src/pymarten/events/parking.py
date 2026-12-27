@@ -137,8 +137,11 @@ class ParkingLot:
             await cursor.execute(query, {"name": name})
             return {(row["tenant_id"], row["identity"]) for row in await cursor.fetchall()}
 
-    async def is_held(self, connection: AsyncConnection[Any], name: str, tenant: str, identity: StreamId) -> bool:
-        return (tenant, str(identity)) in await self.held(connection, name)
+    async def find(
+        self, connection: AsyncConnection[Any], name: str, tenant: str, identity: StreamId
+    ) -> ParkedIdentity | None:
+        parked = await self.fetch(connection, name, tenant)
+        return next((each for each in parked if each.identity == identity), None)
 
     async def park(
         self, connection: AsyncConnection[Any], name: str, resume_after: int, failures: Sequence[Failure]

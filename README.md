@@ -169,6 +169,23 @@ await daemon.replay_parked_identity(Order, order_id)  # or discard_parked_identi
 
 Other projections wait and try again.
 
+A projection class can also react to the documents it builds, by appending events or publishing messages. That happens in
+the same transaction, and never during a rebuild:
+
+```python
+class OrderProjection(SingleStreamProjection[Order]):
+    ...
+
+    async def raise_side_effects(self, session, changes):
+        if changes.snapshot is None:  # deleted
+            changes.publish_message(OrderRemoved(changes.id))
+        elif changes.snapshot.total > 1000 and not changes.snapshot.flagged:
+            changes.append_event(OrderFlagged())  # not for inline projections
+```
+
+Messages go to `StoreOptions(message_outbox=...)`, a `MessageOutbox` that you write; without one, they are discarded.
+Sessions have `publish_message` too.
+
 For reports in SQL, a projection can keep rows of an ordinary table, which is described with SQLAlchemy:
 
 ```python
@@ -261,7 +278,7 @@ None of these need the store to be open. They do need the right to create tempor
 
 ## Not there yet
 
-Parking documents of multi-stream projections (these wait and try again instead), side effects of projections, async
+Parking documents of multi-stream projections (these wait and try again instead), versions of projections, async
 projections of archived events, identity map and dirty-tracking sessions, document hierarchies, joins and grouping in
 queries (use SQL), full-text search, patching, and partitioned tables.
 
