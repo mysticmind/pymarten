@@ -16,7 +16,7 @@ from types import UnionType
 from typing import Annotated, Any, TypeAliasType, Union, get_args, get_origin
 from uuid import UUID
 
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, TypeAdapter, ValidationError
 
 from pymarten.errors import SerializationError
 from pymarten.naming import json_name, pascal
@@ -48,17 +48,40 @@ def parse_timespan(text: str) -> timedelta | None:
     return -value if match["sign"] else value
 
 
+_UNKNOWN = "__pymarten_unknown__"
+"""Where a loaded document keeps stored properties that its model does not have.
+
+Like a cached property, it is in the instance's `__dict__`, so it follows copies of the document but takes no part in
+comparing or printing it."""
+
+
 class JsonSerializer:
     """Reads and writes Pydantic models in the format of a .NET store with the same options."""
 
     def __init__(self, options: JsonOptions) -> None:
         self._options = options
 
+    @property
+    def enums(self) -> EnumStorage:
+        return self._options.enums
+
+    def name_of(self, model: type[BaseModel], field: str) -> str:
+        """The JSON name of a field."""
+        return self._field_names(model)[field]
+
+    def enum_value(self, value: Enum) -> str | int:
+        """The stored form of an enum."""
+        if self._options.enums is EnumStorage.STRING:
+            return pascal(value.name)
+        if isinstance(value.value, int):
+            return int(value.value)
+        raise SerializationError(f"{type(value).__name__} needs integer values, because enums are stored as integers")
+
     def dumps(self, value: object) -> str:
         """Write a value as JSON text. Text, because Python's JSON encoder cannot write an exact decimal."""
         match value:
             case Enum():
-                return self._dump_enum(value)
+                return json.dumps(self.enum_value(value), ensure_ascii=False)
             case None | bool() | int() | str():
                 return json.dumps(value, ensure_ascii=False)
             case BaseModel():
@@ -92,6 +115,44 @@ class JsonSerializer:
         except ValidationError as error:
             raise SerializationError(f"stored JSON is not a valid {model.__name__}: {error}") from error
 
+    def load_document[M: BaseModel](self, model: type[M], text: str) -> M:
+        """Read a model, and remember stored properties it does not know so that saving it does not remove them."""
+        document = self.loads(model, text)
+        self._keep_unknown(document, json.loads(text, parse_float=Decimal))
+        return document
+
+    def load_value(self, annotation: Any, text: str) -> Any:
+        """Read a value of any type from JSON text."""
+        try:
+            data = self._to_python(annotation, json.loads(text, parse_float=Decimal))
+            return TypeAdapter(annotation).validate_python(data, by_name=True, by_alias=False)
+        except ValidationError as error:
+            raise SerializationError(f"stored JSON is not a valid {annotation}: {error}") from error
+
+    def read_enum(self, annotation: Any, value: Any) -> Any:
+        """The enum member for a value from a column, or the value itself if it is not an enum."""
+        if not (isinstance(annotation, type) and issubclass(annotation, Enum)):
+            return value
+        return TypeAdapter(annotation).validate_python(self._to_python(annotation, value))
+
+    def _keep_unknown(self, value: object, stored: object) -> None:
+        match value, stored:
+            case BaseModel(), dict():
+                model = type(value)
+                names = self._field_names(model)
+                known = {*names, *names.values()}
+                unknown = {key: item for key, item in stored.items() if key not in known}
+                if unknown and value.__pydantic_extra__ is None:
+                    value.__dict__[_UNKNOWN] = unknown
+                for field, name in names.items():
+                    self._keep_unknown(getattr(value, field), stored.get(name))
+            case ((list() | tuple()), list()):
+                for item, stored_item in zip(value, stored, strict=False):
+                    self._keep_unknown(item, stored_item)
+            case dict(), dict():
+                for key, item in value.items():
+                    self._keep_unknown(item, stored.get(str(key)))
+
     def _dump_object(self, items: Mapping[str, object]) -> str:
         body = ",".join(f"{json.dumps(key, ensure_ascii=False)}:{self.dumps(item)}" for key, item in items.items())
         return f"{{{body}}}"
@@ -102,7 +163,9 @@ class JsonSerializer:
         if decorators.field_serializers or decorators.model_serializers:
             raise SerializationError(f"{cls.__name__} has custom Pydantic serializers, which are not supported yet")
         names = self._field_names(cls)
-        return self._dump_object({names[field]: getattr(model, field) for field in names})
+        items = {names[field]: getattr(model, field) for field in names}
+        unknown = {**model.__dict__.get(_UNKNOWN, {}), **(model.__pydantic_extra__ or {})}
+        return self._dump_object({**items, **{key: item for key, item in unknown.items() if key not in items}})
 
     def _dump_key(self, key: object) -> str:
         match key:
@@ -114,13 +177,6 @@ class JsonSerializer:
                 return str(key)
             case _:
                 raise SerializationError(f"cannot use a {type(key).__name__} as a JSON key")
-
-    def _dump_enum(self, value: Enum) -> str:
-        if self._options.enums is EnumStorage.STRING:
-            return json.dumps(pascal(value.name))
-        if isinstance(value.value, int):
-            return str(int(value.value))
-        raise SerializationError(f"{type(value).__name__} needs integer values, because enums are stored as integers")
 
     @staticmethod
     def _dump_number(value: float | Decimal) -> str:

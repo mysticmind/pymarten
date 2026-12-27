@@ -25,6 +25,15 @@ class TenancyStyle(Enum):
     """Tenants share tables, separated by a tenant id column."""
 
 
+class AutoCreate(Enum):
+    """What PyMarten may do about missing tables."""
+
+    NONE = auto()
+    """Nothing: .NET Marten, or a migration, owns the schema."""
+    CREATE_ONLY = auto()
+    """Create tables that do not exist, the first time they are needed. Existing ones are never changed."""
+
+
 class Casing(Enum):
     """How field names are written to JSON."""
 
@@ -53,6 +62,9 @@ class StoreOptions:
     stream_identity: StreamIdentity = StreamIdentity.GUID
     tenancy: TenancyStyle = TenancyStyle.SINGLE
     json: JsonOptions = field(default_factory=JsonOptions)
+    auto_create: AutoCreate = AutoCreate.NONE
+    event_metadata: bool = False
+    """Record correlation ids, user names and headers of events. An existing event store decides this for itself."""
 
     def __post_init__(self) -> None:
         # Marten creates its schemas unquoted, so only plain lower-case names can exist.

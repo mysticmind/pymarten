@@ -23,8 +23,8 @@ class EventSchema:
     append_parameters: frozenset[str]
 
 
-async def inspect_schema(connection: AsyncConnection[Any], options: StoreOptions) -> EventSchema:
-    """Read the event store schema, or explain why it cannot be used."""
+async def inspect_schema(connection: AsyncConnection[Any], options: StoreOptions) -> EventSchema | None:
+    """Read the event store schema, or explain why it cannot be used. The result is `None` if there is none at all."""
     async with connection.cursor(row_factory=tuple_row) as cursor:
         await cursor.execute(
             """
@@ -49,10 +49,12 @@ async def inspect_schema(connection: AsyncConnection[Any], options: StoreOptions
         )
         tables = {name: (partitioned, set(key)) for name, partitioned, key in await cursor.fetchall()}
 
+    if not tables and not functions:
+        return None
     missing = [name for name in ("mt_streams", "mt_events") if name not in tables]
     if missing or not functions:
         names = ", ".join([*missing, *([] if functions else [APPEND_FUNCTION])])
-        raise SchemaMismatchError(f"schema {options.schema!r} has no Marten 10 event store: missing {names}")
+        raise SchemaMismatchError(f"schema {options.schema!r} has no complete Marten 10 event store: missing {names}")
     if len(functions) > 1:
         raise SchemaMismatchError(f"schema {options.schema!r} has {len(functions)} versions of {APPEND_FUNCTION}")
 
@@ -72,6 +74,8 @@ async def inspect_schema(connection: AsyncConnection[Any], options: StoreOptions
         problems.append(f"{APPEND_FUNCTION} has no parameter {', '.join(sorted(absent))}")
     if extra := parameters - _SUPPORTED:
         problems.append(f"{APPEND_FUNCTION} needs unsupported features: {', '.join(sorted(extra))}")
+    if options.event_metadata and not parameters >= _METADATA:
+        problems.append("it does not record event metadata")
     if problems:
         raise SchemaMismatchError(f"schema {options.schema!r} does not fit the store options: {'; '.join(problems)}")
 

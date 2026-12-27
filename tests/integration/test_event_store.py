@@ -182,7 +182,7 @@ async def test_a_stream_id_must_have_the_right_type(marten_databases: MartenData
     [
         (StoreOptions(stream_identity=StreamIdentity.STRING), "stream ids are GUID, not STRING"),
         (CONJOINED, "event tenancy is SINGLE, not CONJOINED"),
-        (StoreOptions(schema="elsewhere"), "no Marten 10 event store"),
+        (StoreOptions(event_metadata=True), "does not record event metadata"),
     ],
 )
 async def test_opening_a_store_checks_the_schema(
@@ -191,3 +191,15 @@ async def test_opening_a_store_checks_the_schema(
     with pytest.raises(SchemaMismatchError, match=problem):
         async with DocumentStore(marten_databases.for_options(StoreOptions()), options):
             pass
+
+
+async def test_a_missing_event_store_is_an_error_once_events_are_used(marten_databases: MartenDatabases) -> None:
+    options = StoreOptions(schema="elsewhere")
+    async with DocumentStore(marten_databases.for_options(StoreOptions()), options) as store:
+        async with store.query_session() as session:
+            with pytest.raises(SchemaMismatchError, match="no Marten 10 event store"):
+                await session.events.fetch_stream(uuid4())
+        async with store.lightweight_session() as session:
+            session.events.append(uuid4(), ISSUED)
+            with pytest.raises(SchemaMismatchError, match="no Marten 10 event store"):
+                await session.save_changes()

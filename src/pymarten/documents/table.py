@@ -1,0 +1,239 @@
+"""The table of a document type: its definition, and the SQL that writes to it."""
+
+from dataclasses import dataclass
+from functools import cached_property
+from typing import Any
+
+from psycopg import AsyncConnection, sql
+
+from pymarten.documents.expressions import DOCUMENT, column_type, field_sql
+from pymarten.documents.mapping import Concurrency, DocumentMapping
+from pymarten.errors import SchemaMismatchError
+from pymarten.options import AutoCreate, StoreOptions
+from pymarten.schema.creation import create_document_table, table_exists
+from pymarten.serialization import JsonSerializer
+
+_TIMESTAMP = "timestamp with time zone"
+_METADATA = {
+    "mt_created_at": f"{_TIMESTAMP} null default (transaction_timestamp())",
+    "correlation_id": "varchar null",
+    "causation_id": "varchar null",
+    "last_modified_by": "varchar null",
+    "headers": "jsonb null",
+}
+_SOFT_DELETE = {"mt_deleted": "boolean null default false", "mt_deleted_at": f"{_TIMESTAMP} null"}
+_BUILT_IN = {"tenant_id", "id", "data", "mt_last_modified", "mt_version", "mt_dotnet_type", *_METADATA, *_SOFT_DELETE}
+
+
+def table_definition(mapping: DocumentMapping[Any], serializer: JsonSerializer, schema: str) -> list[str]:
+    """The statements that create the table and its indexes, equivalent to those of .NET Marten."""
+    table = f"{schema}.{mapping.table}"
+    key = ("tenant_id", "id") if mapping.conjoined else ("id",)
+    dotnet_type = {"mt_dotnet_type": "varchar null"}
+    if mapping.concurrency is Concurrency.REVISIONS:
+        version = {**dotnet_type, "mt_version": f"{mapping.version_type} not null default 0"}
+    else:
+        generated = "(md5(random()::text || clock_timestamp()::text)::uuid)"
+        version = {"mt_version": f"uuid not null default {generated}", **dotnet_type}
+    columns = {
+        **({"tenant_id": "varchar not null default '*DEFAULT*'"} if mapping.conjoined else {}),
+        "id": f"{mapping.id_type} not null",
+        "data": "jsonb not null",
+        "mt_last_modified": f"{_TIMESTAMP} null default (transaction_timestamp())",
+        **version,
+        **(_METADATA if mapping.metadata else {}),
+        **{
+            column: f"{column_type(mapping, path, serializer)} null"
+            for column, path in mapping.duplicated_columns.items()
+        },
+        **(_SOFT_DELETE if mapping.soft_deleted else {}),
+    }
+    body = ", ".join(f"{name} {definition}" for name, definition in columns.items())
+    primary_key = f"constraint pkey_{mapping.table}_{'_'.join(key)} primary key ({', '.join(key)})"
+
+    indexes = [
+        f"create index {mapping.table}_idx_{column} on {table} ({column})" for column in mapping.duplicated_columns
+    ]
+    for index in mapping.indexes:
+        kind = "uidx" if index.unique else "idx"
+        name = index.name or f"{mapping.table}_{kind}_{'_'.join(field.replace('.', '_') for field in index.fields)}"
+        expressions = ", ".join(field_sql(mapping, field, serializer, schema) for field in index.fields)
+        indexes.append(f"create {'unique ' if index.unique else ''}index {name} on {table} ({expressions})")
+    if mapping.gin_index:
+        indexes.append(f"create index {mapping.table}_idx_data on {table} using gin (data jsonb_path_ops)")
+    if mapping.soft_deleted:
+        indexes.append(f"create index {mapping.table}_idx_mt_deleted on {table} (mt_deleted)")
+    return [f"create table {table} ({body}, {primary_key})", *indexes]
+
+
+async def open_table[T: Any](
+    connection: AsyncConnection[Any], mapping: DocumentMapping[T], options: StoreOptions, serializer: JsonSerializer
+) -> DocumentTable[T]:
+    """Find the table, or create it if the options allow, and check that it fits the mapping."""
+    if options.auto_create is AutoCreate.CREATE_ONLY and not await table_exists(
+        connection, options.schema, mapping.table
+    ):
+        statements = table_definition(mapping, serializer, options.schema)
+        hilo = mapping.id_type in ("integer", "bigint")
+        await create_document_table(connection, options, mapping.table, statements, hilo=hilo)
+
+    query = """
+        select attname, format_type(atttypid, null) from pg_attribute
+        join pg_class c on c.oid = attrelid join pg_namespace n on n.oid = c.relnamespace
+        where n.nspname = %s and c.relname = %s and c.relkind in ('r', 'p') and attnum > 0 and not attisdropped
+    """
+    cursor = await connection.execute(query, (options.schema, mapping.table))
+    columns = dict(await cursor.fetchall())
+    if not columns:
+        raise SchemaMismatchError(
+            f"schema {options.schema!r} has no table {mapping.table}; create it, or let PyMarten do so with"
+            " StoreOptions(auto_create=AutoCreate.CREATE_ONLY)"
+        )
+    if problems := list(_problems(mapping, columns)):
+        raise SchemaMismatchError(f"{mapping.table} does not fit {mapping.model.__name__}: {'; '.join(problems)}")
+    return DocumentTable(mapping, options.schema, frozenset(columns))
+
+
+def _problems(mapping: DocumentMapping[Any], columns: dict[str, str]) -> list[str]:
+    def has(column: str) -> bool:
+        return column in columns
+
+    problems = []
+    id_type = "character varying" if mapping.id_type == "varchar" else mapping.id_type
+    # Either integer type can hold the ids that the model allows.
+    integers = {"integer", "bigint"}
+    if columns["id"] != id_type and not {columns["id"], id_type} <= integers:
+        problems.append(f"its ids are of type {columns['id']}, not {id_type}")
+    if has("tenant_id") != mapping.conjoined:
+        problems.append(f"it is {'' if has('tenant_id') else 'not '}multi-tenant")
+    if has("mt_deleted") != mapping.soft_deleted:
+        problems.append(f"it {'uses' if has('mt_deleted') else 'does not use'} soft deletes")
+    revisions = columns.get("mt_version") in integers
+    if revisions != (mapping.concurrency is Concurrency.REVISIONS):
+        problems.append(f"it {'uses' if revisions else 'does not use'} numeric revisions")
+    if not has("mt_version") and mapping.concurrency is not Concurrency.NONE:
+        problems.append("it has no version column")
+    if has("mt_doc_type"):
+        problems.append("document hierarchies are not supported yet")
+    duplicated = set(mapping.duplicated_columns)
+    if missing := duplicated - columns.keys():
+        problems.append(f"it has no column {', '.join(sorted(missing))}")
+    # Writing without these would leave .NET with empty or stale values.
+    if extra := columns.keys() - _BUILT_IN - duplicated - {"mt_doc_type"}:
+        problems.append(f"it has more columns than were registered: {', '.join(sorted(extra))}")
+    return problems
+
+
+@dataclass(frozen=True)
+class DocumentTable[T: Any]:
+    """A table that exists, with the SQL to write to it. The SQL takes named parameters."""
+
+    mapping: DocumentMapping[T]
+    schema: str
+    columns: frozenset[str]
+
+    @property
+    def name(self) -> str:
+        return f"{self.schema}.{self.mapping.table}"
+
+    @cached_property
+    def selected(self) -> tuple[str, ...]:
+        """The columns that are read along with a document's JSON."""
+        version = ("mt_version",) if self.mapping.concurrency is not Concurrency.NONE else ()
+        return (*version, *(_SOFT_DELETE if self.mapping.soft_deleted else ()))
+
+    @cached_property
+    def _values(self) -> dict[str, str]:
+        """What a new row holds, by column."""
+        values = {
+            "tenant_id": "%(tenant)s",
+            "id": "%(id)s",
+            "data": "%(data)s::jsonb",
+            "mt_version": "case when %(revision)s = 0 then 1 else %(revision)s end"
+            if self.mapping.concurrency is Concurrency.REVISIONS
+            else "%(version)s",
+            "mt_dotnet_type": "%(dotnet_type)s",
+            "mt_last_modified": "transaction_timestamp()",
+            "correlation_id": "%(correlation_id)s",
+            "causation_id": "%(causation_id)s",
+            "last_modified_by": "%(last_modified_by)s",
+            "headers": "%(headers)s::jsonb",
+            **{column: f"%({column})s" for column in self.mapping.duplicated_columns},
+            "mt_deleted": "false",
+            "mt_deleted_at": "null",
+        }
+        return {column: value for column, value in values.items() if column in self.columns}
+
+    def _changes(self, *, excluded: bool) -> str:
+        """The assignments that replace a row."""
+        values = {column: value for column, value in self._values.items() if column not in ("tenant_id", "id")}
+        changes = {column: f"excluded.{column}" if excluded else value for column, value in values.items()}
+        if "mt_dotnet_type" in changes:
+            # Do not erase what .NET wrote.
+            changes["mt_dotnet_type"] = f"coalesce({changes['mt_dotnet_type']}, {self.name}.mt_dotnet_type)"
+        if self.mapping.concurrency is Concurrency.REVISIONS:
+            changes["mt_version"] = f"case when %(revision)s = 0 then {self.name}.mt_version + 1 else %(revision)s end"
+        return ", ".join(f"{column} = {value}" for column, value in changes.items())
+
+    @cached_property
+    def _guard(self) -> str | None:
+        match self.mapping.concurrency:
+            case Concurrency.OPTIMISTIC:
+                return f"{self.name}.mt_version = %(expected)s::uuid"
+            case Concurrency.REVISIONS:
+                return f"(%(revision)s = 0 or {self.name}.mt_version < %(revision)s)"
+            case Concurrency.NONE:
+                return None
+
+    @cached_property
+    def _returning(self) -> str:
+        return f"returning {'id' if self._guard is None else 'mt_version'}"
+
+    @cached_property
+    def _insert_into(self) -> str:
+        return f"insert into {self.name} ({', '.join(self._values)}) values ({', '.join(self._values.values())})"
+
+    @cached_property
+    def _key(self) -> str:
+        return "tenant_id = %(tenant)s and id = %(id)s" if self.mapping.conjoined else "id = %(id)s"
+
+    @cached_property
+    def upsert(self) -> sql.SQL:
+        key = "tenant_id, id" if self.mapping.conjoined else "id"
+        where = f" where {self._guard}" if self._guard else ""
+        changes = self._changes(excluded=True)
+        return _sql(f"{self._insert_into} on conflict ({key}) do update set {changes}{where} {self._returning}")
+
+    @cached_property
+    def insert(self) -> sql.SQL:
+        key = "tenant_id, id" if self.mapping.conjoined else "id"
+        return _sql(f"{self._insert_into} on conflict ({key}) do nothing {self._returning}")
+
+    @cached_property
+    def update(self) -> sql.SQL:
+        where = f"{self._key} and {self._guard}" if self._guard else self._key
+        return _sql(f"update {self.name} set {self._changes(excluded=False)} where {where} {self._returning}")
+
+    @cached_property
+    def hard_delete(self) -> sql.SQL:
+        return _sql(f"delete from {self.name} where {self._key}")
+
+    @cached_property
+    def delete(self) -> sql.SQL:
+        if not self.mapping.soft_deleted:
+            return self.hard_delete
+        return _sql(
+            f"update {self.name} set mt_deleted = true, mt_deleted_at = now() where {self._key} and mt_deleted = false"
+        )
+
+    @cached_property
+    def load(self) -> sql.SQL:
+        """Documents by id."""
+        tenant = f"{DOCUMENT}.tenant_id = %(tenant)s and " if self.mapping.conjoined else ""
+        columns = ", ".join([f"{DOCUMENT}.data::text", *(f"{DOCUMENT}.{column}" for column in self.selected)])
+        return _sql(f"select {columns} from {self.name} as {DOCUMENT} where {tenant}{DOCUMENT}.id = any(%(ids)s)")
+
+
+def _sql(text: str) -> sql.SQL:
+    # Built from checked names only; every value is a parameter.
+    return sql.SQL(text)

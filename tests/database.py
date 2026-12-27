@@ -11,7 +11,7 @@ from testcontainers.community.postgres import PostgresContainer
 
 from pymarten import StoreOptions, StreamIdentity, TenancyStyle
 
-SCHEMA_DIR = Path(__file__).parent / "compat" / "schema"
+SCHEMA_DIR = Path(__file__).parents[1] / "src/pymarten/schema/sql"
 
 
 class MartenDatabases:
@@ -29,6 +29,13 @@ class MartenDatabases:
             self._created.add(name)
         return self._conninfo(name)
 
+    def empty(self) -> str:
+        """A database without any Marten schema. Tests share it, so each must use a schema of its own."""
+        if "empty" not in self._created:
+            self._create("empty", configuration=None)
+            self._created.add("empty")
+        return self._conninfo("empty")
+
     def new(self, options: StoreOptions) -> str:
         """An empty database for one test, for when it matters what else is stored."""
         configuration = _configuration(options)
@@ -39,9 +46,11 @@ class MartenDatabases:
     def _conninfo(self, name: str) -> str:
         return f"{self._server}/{name}"
 
-    def _create(self, name: str, *, configuration: str) -> None:
+    def _create(self, name: str, *, configuration: str | None) -> None:
         with psycopg.connect(self._conninfo("postgres"), autocommit=True) as connection:
             connection.execute(sql.SQL("create database {}").format(sql.Identifier(name)))
+        if configuration is None:
+            return
         with psycopg.connect(self._conninfo(name)) as connection:
             connection.execute((SCHEMA_DIR / f"{configuration}.sql").read_bytes())
 

@@ -1,0 +1,135 @@
+"""What the sessions of a store share about documents."""
+
+import asyncio
+from collections.abc import Sequence
+from datetime import datetime
+from typing import Any
+from uuid import UUID
+
+import psycopg
+from psycopg import AsyncConnection
+from pydantic import BaseModel
+
+from pymarten.connection import Connect
+from pymarten.documents.expressions import MartenDialect
+from pymarten.documents.mapping import DocumentMapping, DocumentRegistry, field_type
+from pymarten.documents.table import DocumentTable, open_table
+from pymarten.errors import ConfigurationError
+from pymarten.options import StoreOptions
+from pymarten.serialization import JsonSerializer
+
+type DocumentId = UUID | str | int
+
+_VERSION = "__pymarten_version__"
+"""Where a document keeps the version it was loaded with, next to its fields but not one of them."""
+
+_BLOCK = 1000
+"""How many numeric ids are reserved at once: `MaxLo` in .NET, which must use the same number."""
+
+
+class _Sequence:
+    """Hands out numeric ids from blocks that are reserved in `mt_hilo`, as .NET does."""
+
+    def __init__(self) -> None:
+        self._lock = asyncio.Lock()
+        self._next = 0
+        self._end = 0
+
+    async def next(self, connect: Connect, schema: str, entity: str) -> int:
+        async with self._lock:
+            if self._next == self._end:
+                async with connect() as connection:
+                    query = psycopg.sql.SQL("select {}(%s)").format(psycopg.sql.Identifier(schema, "mt_get_next_hi"))
+                    [[block]] = await (await connection.execute(query, (entity,))).fetchall()
+                self._next, self._end = block * _BLOCK + 1, (block + 1) * _BLOCK + 1
+            self._next += 1
+            return self._next - 1
+
+
+class DocumentStorage:
+    """Finds the table of each document type, and converts between rows and documents."""
+
+    def __init__(
+        self,
+        conninfo: str,
+        options: StoreOptions,
+        registry: DocumentRegistry,
+        serializer: JsonSerializer,
+        connect: Connect,
+    ) -> None:
+        self.options = options
+        self.registry = registry
+        self.serializer = serializer
+        self.dialect = MartenDialect(options.schema, serializer)
+        self._conninfo = conninfo
+        self._connect = connect
+        self._lock = asyncio.Lock()
+        self._tables: dict[type[BaseModel], DocumentTable[Any]] = {}
+        self._sequences: dict[str, _Sequence] = {}
+
+    async def table[T: BaseModel](self, model: type[T]) -> DocumentTable[T]:
+        """The table of a document type, created or checked when it is first needed."""
+        if model in self._tables:
+            return self._tables[model]
+        mapping = self.registry.mapping_for(model)
+        async with self._lock:
+            if model not in self._tables:
+                # Not from the pool, because every connection in it may belong to a session that waits for this.
+                async with await AsyncConnection.connect(self._conninfo) as connection:
+                    self._tables[model] = await open_table(connection, mapping, self.options, self.serializer)
+        return self._tables[model]
+
+    async def next_id(self, mapping: DocumentMapping[Any]) -> int:
+        entity = mapping.model.__name__
+        sequence = self._sequences.setdefault(entity, _Sequence())
+        return await sequence.next(self._connect, self.options.schema, entity)
+
+    def read[T: BaseModel](self, table: DocumentTable[T], row: Sequence[Any]) -> T:
+        """A document from its JSON and the columns in `table.selected`."""
+        text, *values = row
+        mapping = table.mapping
+        document = self.serializer.load_document(mapping.model, text)
+        columns = dict(zip(table.selected, values, strict=True))
+        if "mt_version" in columns:
+            remember_version(mapping, document, columns["mt_version"])
+        if mapping.soft_deleted:
+            _set_field(document, "deleted", columns["mt_deleted"])
+            deleted_at: datetime | None = columns["mt_deleted_at"]
+            _set_field(document, "deleted_at", deleted_at)
+        return document
+
+
+def _set_field(document: BaseModel, field: str, value: object) -> None:
+    if field in type(document).model_fields:
+        # Directly, because the model may be frozen.
+        document.__dict__[field] = value
+
+
+def set_id(mapping: DocumentMapping[Any], document: BaseModel, value: DocumentId) -> None:
+    _set_field(document, mapping.id_field, value)
+
+
+def remember_version(mapping: DocumentMapping[Any], document: BaseModel, version: UUID | int) -> None:
+    """Note which version of the document this is, in its version field if it has one."""
+    if mapping.version_field:
+        _set_field(document, mapping.version_field, version)
+    else:
+        document.__dict__[_VERSION] = version
+
+
+def known_version(mapping: DocumentMapping[Any], document: BaseModel) -> UUID | int | None:
+    """The version the document was loaded or saved with."""
+    if not mapping.version_field:
+        version: UUID | int | None = document.__dict__.get(_VERSION)
+        return version
+    version = getattr(document, mapping.version_field)
+    return version if version and version != UUID(int=0) else None
+
+
+def has_numeric_id(mapping: DocumentMapping[Any]) -> bool:
+    return field_type(mapping.model, mapping.id_field)[0] is int
+
+
+def check_id(mapping: DocumentMapping[Any], value: object) -> None:
+    if not mapping.is_own_id(value):
+        raise ConfigurationError(f"{value!r} is not an id of {mapping.model.__name__}, which are {mapping.id_type}")

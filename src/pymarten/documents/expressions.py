@@ -1,0 +1,446 @@
+"""Fields of documents as SQLAlchemy expressions, written the way Marten writes them so that its indexes are used::
+
+    o = fields(Order)
+    session.query(Order).where(o.total > 100, o.customer.city == "Chennai").order_by(o.placed_at.desc())
+
+The JSON names depend on the store's settings, so they are only looked up when a query runs.
+"""
+
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass
+from datetime import date, datetime, time, timedelta
+from decimal import Decimal
+from enum import Enum
+from typing import Any, get_args, get_origin, override
+from uuid import UUID
+
+import sqlalchemy as sa
+from pydantic import BaseModel
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB
+from sqlalchemy.dialects.postgresql.psycopg import PGDialect_psycopg
+from sqlalchemy.engine.interfaces import Dialect
+from sqlalchemy.ext.compiler import compiles
+from sqlalchemy.sql.compiler import SQLCompiler
+
+from pymarten.documents.mapping import DocumentMapping, field_type, unwrap
+from pymarten.errors import ConfigurationError, SerializationError
+from pymarten.options import EnumStorage
+from pymarten.serialization import JsonSerializer
+
+DOCUMENT = "d"
+"""The alias of the document table, as in Marten. Raw SQL conditions can use it."""
+
+
+class MartenDialect(PGDialect_psycopg):
+    """PostgreSQL, with the settings of one store."""
+
+    supports_statement_cache = False
+
+    def __init__(self, schema: str, serializer: JsonSerializer) -> None:
+        super().__init__()  # type: ignore[no-untyped-call]
+        self.marten_schema = schema
+        self.serializer = serializer
+
+
+class _EnumType(sa.TypeDecorator[Any]):
+    """An enum, compared as the number or the name that is stored."""
+
+    impl = sa.Integer
+    cache_ok = False
+
+    @override
+    def load_dialect_impl(self, dialect: Dialect) -> sa.types.TypeEngine[Any]:
+        assert isinstance(dialect, MartenDialect)  # noqa: S101
+        return sa.String() if dialect.serializer.enums is EnumStorage.STRING else sa.Integer()
+
+    @override
+    def process_bind_param(self, value: object, dialect: Dialect) -> object:
+        assert isinstance(dialect, MartenDialect)  # noqa: S101
+        return dialect.serializer.enum_value(value) if isinstance(value, Enum) else value
+
+
+class _Instant(sa.TypeDecorator[datetime]):
+    impl = sa.DateTime(timezone=True)
+    cache_ok = True
+
+    @override
+    def process_bind_param(self, value: datetime | None, dialect: Dialect) -> datetime | None:
+        if value is not None and value.tzinfo is None:
+            raise SerializationError(f"{value!r} has no time zone")
+        return value
+
+
+@dataclass(frozen=True, slots=True)
+class _Scalar:
+    sql_type: sa.types.TypeEngine[Any]
+    column: str
+    """The type of a duplicated column."""
+    cast: str | None = None
+    function: str | None = None
+
+    def convert(self, text: str, schema: str) -> str:
+        if self.function:
+            return f"{schema}.{self.function}({text})"
+        return f"CAST({text} as {self.cast})" if self.cast else text
+
+
+class _Duration(_Scalar):
+    """Marten casts these directly, but Postgres reads .NET's ``1.02:00:00``, a day and two hours, as 1.02 days."""
+
+    @override
+    def convert(self, text: str, schema: str) -> str:
+        spelled_out = rf"regexp_replace({text}, '^(-?)(\d+)\.(\d+:)', '\1\2 days \1\3')"
+        return f"CAST({spelled_out} as interval)"
+
+
+_SCALARS: dict[type, _Scalar] = {
+    str: _Scalar(sa.String(), "varchar"),
+    bool: _Scalar(sa.Boolean(), "boolean", cast="boolean"),
+    int: _Scalar(sa.Integer(), "integer", cast="integer"),
+    float: _Scalar(sa.Double(), "double precision", cast="double precision"),
+    Decimal: _Scalar(sa.Numeric(), "decimal", cast="decimal"),
+    UUID: _Scalar(sa.Uuid(), "uuid", cast="uuid"),
+    datetime: _Scalar(_Instant(), "timestamp with time zone", function="mt_immutable_timestamptz"),
+    date: _Scalar(sa.Date(), "date", function="mt_immutable_date"),
+    time: _Scalar(sa.Time(), "time", function="mt_immutable_time"),
+    timedelta: _Duration(sa.Interval(), "interval"),
+}
+_BIGINT = _Scalar(sa.BigInteger(), "bigint", cast="bigint")
+
+
+def _scalar(python_type: Any, *, big: bool, enums: EnumStorage) -> _Scalar:  # noqa: ANN401
+    if not isinstance(python_type, type):
+        return _SCALARS[str]
+    if issubclass(python_type, Enum):
+        return _Scalar(_EnumType(), *(("varchar",) if enums is EnumStorage.STRING else ("integer", "integer")))
+    if big:
+        return _BIGINT
+    # bool is an int, and datetime a date, but both come first in their own class hierarchy.
+    return next((_SCALARS[base] for base in python_type.__mro__ if base in _SCALARS), _SCALARS[str])
+
+
+@dataclass(frozen=True, slots=True)
+class _Step:
+    """One step into a document: a field of a model, or the key or position in a collection."""
+
+    key: str | int
+    model: type[BaseModel] | None = None
+
+    def stored(self, serializer: JsonSerializer) -> str | int:
+        return serializer.name_of(self.model, str(self.key)) if self.model else self.key
+
+
+type _Path = tuple[_Step, ...]
+
+
+def _quote(key: str | int) -> str:
+    if isinstance(key, int):
+        return str(key)
+    escaped = key.replace("'", "''")
+    return f"'{escaped}'"
+
+
+def _json_text(alias: str | None, path: _Path, serializer: JsonSerializer) -> str:
+    """The text of a JSON value, as Marten writes it: ``d.data -> 'Address' ->> 'City'``."""
+    data = f"{alias}.data" if alias else "data"
+    if not path:
+        return f"{data} #>> '{{}}'"
+    *parents, last = (_quote(step.stored(serializer)) for step in path)
+    return "".join([data, *(f" -> {parent}" for parent in parents), f" ->> {last}"])
+
+
+def field_sql(mapping: DocumentMapping[Any], field: str, serializer: JsonSerializer, schema: str) -> str:
+    """The expression Marten puts in an index on a field."""
+    if field in mapping.duplicated:
+        return field.replace(".", "_")
+    path, python_type, big = _resolve(mapping.model, field)
+    text = _json_text(None, path, serializer)
+    return f"({_scalar(python_type, big=big, enums=serializer.enums).convert(text, schema)})"
+
+
+def column_type(mapping: DocumentMapping[Any], field: str, serializer: JsonSerializer) -> str:
+    """The type of the column that duplicates a field."""
+    _, python_type, big = _resolve(mapping.model, field)
+    return _scalar(python_type, big=big, enums=serializer.enums).column
+
+
+def _resolve(model: type[BaseModel], field: str) -> tuple[_Path, Any, bool]:
+    path: _Path = ()
+    current: Any = model
+    big = False
+    for name in field.split("."):
+        path = (*path, _Step(name, current))
+        current, big = field_type(current, name)
+    return path, current, big
+
+
+type Predicate = sa.ColumnElement[bool] | sa.TextClause
+
+
+class _Expression(sa.ColumnElement[Any]):
+    """An expression that is written out when the settings of the store are known."""
+
+    inherit_cache = False
+
+    def write(self, compiler: SQLCompiler, **kw: Any) -> str:  # noqa: ANN401
+        raise NotImplementedError
+
+
+@compiles(_Expression)
+def _write_expression(element: _Expression, compiler: SQLCompiler, **kw: Any) -> str:  # noqa: ANN401
+    # psycopg reads a single % as the start of a parameter.
+    return element.write(compiler, **kw)
+
+
+def _dialect(compiler: SQLCompiler) -> MartenDialect:
+    dialect = compiler.dialect
+    if not isinstance(dialect, MartenDialect):
+        raise ConfigurationError("fields() can only be used in queries of a PyMarten session")
+    return dialect
+
+
+class Condition(_Expression):
+    """A condition made of SQL text and other expressions."""
+
+    inherit_cache = False
+    type = sa.Boolean()
+
+    def __init__(self, template: str, *parts: sa.ColumnElement[Any] | sa.TextClause) -> None:
+        self._template = template
+        self._parts = parts
+
+    @override
+    def write(self, compiler: SQLCompiler, **kw: Any) -> str:
+        return self._template.format(*(compiler.process(part, **kw) for part in self._parts))
+
+
+class Field(_Expression):
+    """A single value in a document. It supports SQLAlchemy's operators, such as ``==``, ``>``, ``is_`` and ``desc``."""
+
+    inherit_cache = False
+
+    def __init__(self, alias: str, root: type[BaseModel] | None, path: _Path, annotation: Any, *, big: bool) -> None:  # noqa: ANN401
+        self._alias = alias
+        self._root = root
+        self._path = path
+        self.annotation = annotation
+        self._big = big
+        self.type = _scalar(annotation, big=big, enums=EnumStorage.INTEGER).sql_type
+
+    @override
+    def write(self, compiler: SQLCompiler, **kw: Any) -> str:
+        dialect = _dialect(compiler)
+        if column := self._column(kw.get("document")):
+            return f"{DOCUMENT}.{column}"
+        text = _json_text(self._alias, self._path, dialect.serializer).replace("%", "%%")
+        scalar = _scalar(self.annotation, big=self._big, enums=dialect.serializer.enums)
+        converted = scalar.convert(text, dialect.marten_schema)
+        return f"({converted})" if converted is text else converted
+
+    def _column(self, mapping: DocumentMapping[Any] | None) -> str | None:
+        """The column that holds this value, if it has one of its own."""
+        if self._root is None or mapping is None:
+            return None
+        if not issubclass(mapping.model, self._root):
+            raise ConfigurationError(
+                f"a query for {mapping.model.__name__} cannot use a field of {self._root.__name__}"
+            )
+        path = ".".join(str(step.key) for step in self._path)
+        if path == mapping.id_field:
+            return "id"
+        return path.replace(".", "_") if path in mapping.duplicated else None
+
+    @override
+    def in_(self, other: Any) -> Any:
+        """Whether the value is one of those given."""
+        values = sa.bindparam(None, list(other), ARRAY(self.type), unique=True)
+        return Condition("({} = ANY ({}))", self, values)
+
+    @override
+    def not_in(self, other: Any) -> Any:
+        return Condition("(NOT {})", self.in_(other))
+
+    # Unlike SQLAlchemy's, these take % and _ literally unless told otherwise.
+    @override
+    def contains(self, other: Any, **kw: Any) -> Any:
+        return super().contains(other, **{"autoescape": True, **kw})
+
+    @override
+    def startswith(self, other: Any, escape: str | None = None, autoescape: bool = True) -> Any:
+        return super().startswith(other, escape=escape, autoescape=autoescape)
+
+    @override
+    def endswith(self, other: Any, escape: str | None = None, autoescape: bool = True) -> Any:
+        return super().endswith(other, escape=escape, autoescape=autoescape)
+
+    @override
+    def icontains(self, other: Any, **kw: Any) -> Any:
+        return super().icontains(other, **{"autoescape": True, **kw})
+
+    @override
+    def istartswith(self, other: Any, escape: str | None = None, autoescape: bool = True) -> Any:
+        return super().istartswith(other, escape=escape, autoescape=autoescape)
+
+    @override
+    def iendswith(self, other: Any, escape: str | None = None, autoescape: bool = True) -> Any:
+        return super().iendswith(other, escape=escape, autoescape=autoescape)
+
+    @override
+    def _negate(self) -> Any:
+        # As in .NET, a flag that is missing is not set.
+        return self.is_not(sa.true()) if self.annotation is bool else super()._negate()
+
+
+class _Holds(_Expression):
+    """Whether a list in a document holds a value. Marten writes this so that a GIN index can answer it."""
+
+    inherit_cache = False
+    type = sa.Boolean()
+
+    def __init__(self, alias: str, path: _Path, value: object) -> None:
+        self._alias = alias
+        self._path = path
+        self._value = value
+
+    @override
+    def write(self, compiler: SQLCompiler, **kw: Any) -> str:
+        serializer = _dialect(compiler).serializer
+        value: object = [self._value]
+        for step in reversed(self._path):
+            key = step.stored(serializer)
+            if isinstance(key, int):
+                raise ConfigurationError("contains() cannot be used inside a position of a list")
+            value = {key: value}
+        text = compiler.process(sa.bindparam(None, serializer.dumps(value), sa.Text(), unique=True), **kw)
+        return f"({self._alias}.data @> CAST({text} as jsonb))"
+
+
+class Items:
+    """A list in a document."""
+
+    def __init__(self, alias: str, path: _Path, item: Any) -> None:  # noqa: ANN401
+        self._alias = alias
+        self._path = path
+        self._item = item
+        self.annotation = list[item]
+
+    def contains(self, value: object) -> Condition | _Holds:
+        """Whether the list holds this value."""
+        return _Holds(self._alias, self._path, value)
+
+    def any(self, condition: Callable[[Any], Predicate] | None = None) -> Condition:
+        """Whether an item meets a condition, or without one, whether there are any items::
+
+        o.lines.any(lambda line: line.quantity > 10)
+        """
+        if condition is None:
+            return Condition("(coalesce({}, 0) > 0)", self.length())
+        return self._exists("EXISTS", condition, "{1}")
+
+    def all(self, condition: Callable[[Any], Predicate]) -> Condition:
+        """Whether every item meets a condition. This is true of an empty list."""
+        return self._exists("NOT EXISTS", condition, "({1}) IS NOT TRUE")
+
+    def length(self) -> sa.ColumnElement[int]:
+        return sa.func.jsonb_array_length(sa.cast(self.whole(), JSONB), type_=sa.Integer())
+
+    def __getitem__(self, position: int) -> Any:  # noqa: ANN401
+        if position < 0:
+            raise ConfigurationError("positions in a list start at 0")
+        return _member(self._alias, None, (*self._path, _Step(position)), self._item)
+
+    def whole(self) -> Field:
+        return Field(self._alias, None, self._path, str, big=False)
+
+    def _exists(self, exists: str, condition: Callable[[Any], Predicate], where: str) -> Condition:
+        # Each level of nesting has an alias of its own, so that a condition can also use the levels around it.
+        alias = f"{'' if self._alias == DOCUMENT else self._alias}i"
+        item = _member(alias, None, (), self._item)
+        source = f"jsonb_array_elements(CAST({{0}} as jsonb)) AS {alias}(data)"
+        return Condition(f"({exists} (SELECT 1 FROM {source} WHERE {where}))", self.whole(), condition(item))
+
+
+class Entries:
+    """A dictionary in a document."""
+
+    def __init__(self, alias: str, path: _Path, annotation: Any) -> None:  # noqa: ANN401
+        self._alias = alias
+        self._path = path
+        self.annotation = annotation
+
+    def __getitem__(self, key: str) -> Any:  # noqa: ANN401
+        return _member(self._alias, None, (*self._path, _Step(key)), get_args(self.annotation)[1])
+
+    def has_key(self, key: str) -> Condition:
+        """Whether the dictionary has this key."""
+        return Condition("jsonb_exists(CAST({} as jsonb), {})", self.whole(), sa.literal(key, sa.Text()))
+
+    def whole(self) -> Field:
+        return Field(self._alias, None, self._path, str, big=False)
+
+
+class Fields:
+    """The fields of a model, as attributes. Compare it to `None` to test whether there is an object at all."""
+
+    __slots__ = ("_alias", "_model", "_path", "_root")
+
+    def __init__(self, alias: str, root: type[BaseModel] | None, path: _Path, model: type[BaseModel]) -> None:
+        self._alias = alias
+        self._root = root
+        self._path = path
+        self._model = model
+
+    def __getattr__(self, name: str) -> Any:  # noqa: ANN401
+        if name not in self._model.model_fields:
+            raise AttributeError(f"{self._model.__name__} has no field {name!r}")
+        info = self._model.model_fields[name]
+        return _member(self._alias, self._root, (*self._path, _Step(name, self._model)), info.annotation, info.metadata)
+
+    def __eq__(self, other: object) -> Any:  # noqa: ANN401
+        _check_none(other)
+        return whole(self).is_(None)
+
+    def __ne__(self, other: object) -> Any:  # noqa: ANN401
+        _check_none(other)
+        return whole(self).is_not(None)
+
+    __hash__ = object.__hash__
+
+
+def _check_none(value: object) -> None:
+    if value is not None:
+        raise TypeError("a nested object can only be compared to None; compare its fields instead")
+
+
+def whole(value: Fields | Items | Entries) -> Field:
+    """The JSON of an object, list or dictionary."""
+    if isinstance(value, Fields):
+        return Field(value._alias, None, value._path, str, big=False)
+    return value.whole()
+
+
+def annotation_of(value: Fields | Items | Entries) -> Any:  # noqa: ANN401
+    return value._model if isinstance(value, Fields) else value.annotation
+
+
+def _member(
+    alias: str,
+    root: type[BaseModel] | None,
+    path: _Path,
+    annotation: Any,  # noqa: ANN401
+    metadata: Iterable[Any] = (),
+) -> Field | Items | Entries | Fields:
+    python_type, big = unwrap(annotation, metadata)
+    origin, args = get_origin(python_type), get_args(python_type)
+    if isinstance(python_type, type) and issubclass(python_type, BaseModel):
+        return Fields(alias, root, path, python_type)
+    if origin in (list, tuple, set, frozenset) and args:
+        return Items(alias, path, args[0])
+    if origin is dict:
+        return Entries(alias, path, python_type)
+    return Field(alias, root, path, python_type, big=big)
+
+
+def fields(model: type[BaseModel]) -> Any:  # noqa: ANN401
+    """The fields of a document type, for use in queries."""
+    return Fields(DOCUMENT, model, (), model)

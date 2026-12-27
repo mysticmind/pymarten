@@ -5,7 +5,18 @@
 #
 # Move a suite's name to `ported` once every test in it has a Python counterpart. From then on, the test run
 # fails if any of those counterparts goes missing.
-ported = ["EventAppendCompliance", "LiveAggregationCompliance", "StreamReadCompliance"]
+ported = [
+    "DocumentDeleteCompliance",
+    "DocumentIdentityAssignmentCompliance",
+    "DocumentQueryCompliance",
+    "DocumentSessionCompliance",
+    "EventAppendCompliance",
+    "GuidOptimisticConcurrencyCompliance",
+    "LiveAggregationCompliance",
+    "NumericRevisionCompliance",
+    "SoftDeleteCompliance",
+    "StreamReadCompliance",
+]
 
 [phases]
 2 = [ # Event store

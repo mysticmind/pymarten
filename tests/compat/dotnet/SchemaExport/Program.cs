@@ -1,6 +1,6 @@
 // Writes what PyMarten must reproduce exactly: the event store schema, one SQL file per configuration, and the names
 // Marten gives to event and aggregate types.
-// Usage: dotnet run -- <output directory>
+// Usage: dotnet run -- <src/pymarten/schema/sql> <tests/compat/schema>
 
 using System.Text.Json;
 using JasperFx.Events;
@@ -8,7 +8,7 @@ using JasperFx.MultiTenancy;
 using Marten;
 using Marten.Storage;
 
-var output = Directory.CreateDirectory(args.Single()).FullName;
+var (output, facts) = (args[0], args[1]);
 
 foreach (var identity in new[] { StreamIdentity.AsGuid, StreamIdentity.AsString })
 foreach (var tenancy in new[] { TenancyStyle.Single, TenancyStyle.Conjoined })
@@ -46,7 +46,7 @@ using (var store = DocumentStore.For("Host=localhost;Database=unused"))
         aggregate = ((IEventRegistry)store.Options.Events).AggregateAliasFor(t)
     });
     var json = JsonSerializer.Serialize(names, new JsonSerializerOptions { WriteIndented = true, Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping });
-    await File.WriteAllTextAsync(Path.Combine(output, "type_names.json"), json + "\n");
+    await File.WriteAllTextAsync(Path.Combine(facts, "type_names.json"), json + "\n");
 }
 
 public record Placeholder;

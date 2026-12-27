@@ -128,6 +128,7 @@ class QueryEventStore:
             tenant=sql.SQL(" and tenant_id = %(tenant)s" if self._context.conjoined else ""),
             lock=sql.SQL(" for update" if lock else ""),
         )
+        await self._context.prepare()
         async with self._connection() as connection, connection.cursor(row_factory=dict_row) as cursor:
             await cursor.execute(query, {"id": stream_id, "tenant": self._tenant_id})
             return await cursor.fetchone()
@@ -139,6 +140,7 @@ class QueryEventStore:
         query = sql.SQL("select *, data::text as json from {table} where {conditions} order by version").format(
             table=self._context.table("mt_events"), conditions=sql.SQL(" and ").join(conditions)
         )
+        await self._context.prepare()
         async with self._connection() as connection, connection.cursor(row_factory=dict_row) as cursor:
             await cursor.execute(query, {**values, "tenant": self._tenant_id})
             return await cursor.fetchall()
@@ -272,6 +274,7 @@ class EventStore(QueryEventStore):
 
         Fails with `StreamLockedError` if another session keeps the stream locked for too long.
         """
+        await self._context.prepare()
         await self._connection.begin()
         return await self._fetch_for_writing(aggregate_type, stream_id, None, lock=True)
 
@@ -307,6 +310,11 @@ class EventStore(QueryEventStore):
                 return stream
         self._pending.append(stream := PendingStream(id=stream_id))
         return stream
+
+    async def prepare(self) -> None:
+        """Do what cannot be done within the transaction of a save."""
+        if self._pending:
+            await self._context.prepare()
 
     async def flush(self, connection: AsyncConnection[Any], drawn: list[int]) -> None:
         """Write the pending events in the caller's transaction.

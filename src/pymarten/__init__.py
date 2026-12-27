@@ -1,11 +1,19 @@
 """Marten for Python: a document database and event store on PostgreSQL."""
 
+from pymarten.documents.expressions import fields
+from pymarten.documents.mapping import Concurrency, Index, Int64
+from pymarten.documents.query import DocumentMetadata, Page, Query
 from pymarten.errors import (
     ArchivedStreamError,
     ConcurrencyError,
     ConfigurationError,
+    DocumentAlreadyExistsError,
+    DocumentNotFoundError,
+    DocumentVersionError,
     EmptyEventStreamError,
     MartenError,
+    MultipleDocumentsError,
+    NoDocumentError,
     SchemaMismatchError,
     SerializationError,
     StreamAlreadyExistsError,
@@ -18,6 +26,7 @@ from pymarten.events.model import Event, NewEvent, StreamState
 from pymarten.events.operations import EventStream
 from pymarten.options import (
     DEFAULT_TENANT,
+    AutoCreate,
     Casing,
     EnumStorage,
     JsonOptions,
@@ -31,18 +40,30 @@ from pymarten.store import DocumentStore
 __all__ = [
     "DEFAULT_TENANT",
     "ArchivedStreamError",
+    "AutoCreate",
     "Casing",
+    "Concurrency",
     "ConcurrencyError",
     "ConfigurationError",
+    "DocumentAlreadyExistsError",
+    "DocumentMetadata",
+    "DocumentNotFoundError",
     "DocumentSession",
     "DocumentStore",
+    "DocumentVersionError",
     "EmptyEventStreamError",
     "EnumStorage",
     "Event",
     "EventStream",
+    "Index",
+    "Int64",
     "JsonOptions",
     "MartenError",
+    "MultipleDocumentsError",
     "NewEvent",
+    "NoDocumentError",
+    "Page",
+    "Query",
     "QuerySession",
     "SchemaMismatchError",
     "SerializationError",
@@ -55,4 +76,5 @@ __all__ = [
     "TenancyStyle",
     "UnknownEventTypeError",
     "applies",
+    "fields",
 ]
