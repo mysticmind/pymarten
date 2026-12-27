@@ -284,6 +284,7 @@ class DocumentSession(QuerySession):
                 await self._changes.flush(connection)
                 if (events := await self._events.flush(connection, drawn)) and self._context.projections.inline:
                     await self._project(connection, events)
+                await self._events.finish(connection)
             await self._connection.commit()
         except BaseException:  # A cancelled save leaves gaps too.
             await self._connection.rollback()
@@ -303,6 +304,7 @@ class DocumentSession(QuerySession):
         )
         for projection in self._context.projections.inline:
             await session.project(connection, projection, events, inline=True)
+        await session.finish(connection)
 
     def eject_all_pending_changes(self) -> None:
         """Forget every change that has not been saved."""
@@ -359,11 +361,15 @@ class ProjectionSession(DocumentSession):
 
     async def flush(self, connection: AsyncConnection[Any]) -> None:
         """Write the pending changes, without ending the transaction."""
-        if self._events.has_changes:
+        if self._events.has_appends:
             raise ConfigurationError("projections and subscriptions cannot append events to the session they are given")
         await self._changes.prepare()
         await self._changes.flush(connection)
         self._changes.saved()
+
+    async def finish(self, connection: AsyncConnection[Any]) -> None:
+        """Archive or delete streams, which has to wait until every projection has read what it needs from them."""
+        await self._events.finish_projections(connection)
 
 
 class SubscriptionSession(ProjectionSession):
@@ -391,5 +397,7 @@ class SubscriptionSession(ProjectionSession):
     @override
     async def flush(self, connection: AsyncConnection[Any]) -> None:
         await super().flush(connection)
+        await self.finish(connection)
         for session in self._tenants.values():
             await session.flush(connection)
+            await session.finish(connection)

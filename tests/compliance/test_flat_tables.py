@@ -197,8 +197,9 @@ async def test_rebuilding(new_store: NewStore, lifecycle: ProjectionLifecycle) -
     daemon = store.projection_daemon()
     await daemon.catch_up()
     assert set(rows(conninfo)) == {archived, replayed}
-    with psycopg.connect(conninfo) as connection:  # as .NET archives a stream
-        connection.execute("update mt_events set is_archived = true where stream_id = %s", (archived,))
+    async with store.lightweight_session() as session:
+        session.events.archive_stream(archived)
+        await session.save_changes()
     await daemon.rebuild(ComplianceFlatTable)
     assert rows(conninfo) == {replayed: row(3, 3, 3, 3, 1, "old", 2)}
 

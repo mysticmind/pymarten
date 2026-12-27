@@ -20,7 +20,7 @@ from pymarten.errors import ConfigurationError
 from pymarten.events.aggregation import Aggregator, aggregator_for, event_option, signature_of
 from pymarten.events.base import Projection
 from pymarten.events.flat_tables import FlatTableProjection
-from pymarten.events.model import Event, SyntheticEvent, without_stream
+from pymarten.events.model import Archived, Event, SyntheticEvent, without_stream
 from pymarten.events.registry import EventRegistry
 from pymarten.events.subscriptions import Subscription
 from pymarten.options import StoreOptions, StreamIdentity
@@ -326,7 +326,11 @@ class AggregateSource[T: BaseModel]:
 
     @property
     def event_types(self) -> list[type]:
-        return [*self.aggregator.event_types, *(self.grouping.event_types if self.grouping else [])]
+        return [*self.aggregator.handled_types, *(self.grouping.event_types if self.grouping else [Archived])]
+
+    def handles(self, event: Event[Any]) -> bool:
+        """Whether an event concerns the document. `Archived` always concerns one that is built from a stream."""
+        return self.aggregator.handles(event) or (self.grouping is None and isinstance(event.data, Archived))
 
     @property
     def can_park(self) -> bool:

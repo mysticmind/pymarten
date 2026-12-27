@@ -3,7 +3,7 @@
 from dataclasses import replace
 from itertools import cycle
 from typing import Any, LiteralString, NamedTuple
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import psycopg
 import pytest
@@ -13,6 +13,7 @@ from pydantic import BaseModel
 
 from pymarten import (
     DEFAULT_TENANT,
+    Archived,
     AutoCreate,
     DocumentStore,
     ParkedOutcome,
@@ -182,3 +183,36 @@ async def test_a_daemon_of_dotnet_answers_requests(
             route = await query.load(model, stream_id)
     assert route is not None
     assert route.carriers == ["a", "x"]
+
+
+@pytest.mark.parametrize("side", ["n", "p"])
+async def test_a_replay_archives_the_stream(
+    dotnet_marten: DotnetMarten, marten_databases: MartenDatabases, monkeypatch: pytest.MonkeyPatch, side: str
+) -> None:
+    options, stream_id = StoreOptions(auto_create=AutoCreate.CREATE_ONLY), uuid4()
+    conninfo = marten_databases.new(options)
+    async with DocumentStore(conninfo, options) as store:
+        store.projections.snapshot(Route, SnapshotLifecycle.ASYNC)
+        daemon = store.projection_daemon()
+
+        async def is_archived() -> bool:
+            async with store.query_session() as session:
+                state = await session.events.fetch_stream_state(stream_id)
+            assert state is not None
+            return state.is_archived
+
+        async with store.lightweight_session() as session:
+            session.events.append(stream_id, OrderShipped(carrier="x"), Archived(reason="done"))
+            await session.save_changes()
+        settings: dict[str, Any] = {"stream": stream_id, "timeoutSeconds": 20}
+        for broken in (True, False):
+            if side == "n":
+                start = "run" if broken else "replay"
+                dotnet_marten("routes", conninfo, options, start=start, broken=broken, **settings)
+            else:
+                monkeypatch.setattr(f"{__name__}._BROKEN", broken)
+                await daemon.catch_up()
+                if not broken:
+                    result = await daemon.replay_parked_identity(Route, stream_id)
+                    assert result.outcome is ParkedOutcome.REPLAYED
+            assert await is_archived() is not broken

@@ -5,7 +5,7 @@ from collections.abc import Iterable
 from pydantic import BaseModel
 
 from pymarten.errors import ConfigurationError, UnknownEventTypeError
-from pymarten.events.model import SyntheticEvent
+from pymarten.events.model import Archived, SyntheticEvent
 from pymarten.naming import type_alias
 
 
@@ -13,6 +13,7 @@ class EventRegistry:
     def __init__(self) -> None:
         self._by_alias: dict[str, type[BaseModel]] = {}
         self._by_type: dict[type[BaseModel], str] = {}
+        self.register(Archived)
 
     def register(self, *types: type[BaseModel]) -> None:
         """Register event types under the names Marten would give them."""

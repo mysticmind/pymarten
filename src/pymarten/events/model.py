@@ -78,6 +78,16 @@ class NewEvent[T: BaseModel]:
     headers: Mapping[str, object] = field(default_factory=dict)
 
 
+class Archived(BaseModel):
+    """Append this event to archive its stream, for instance as the last one of an order that is done.
+
+    A projection that builds a document from the stream does so when it gets to the event. Without one, or before there
+    is a document, it is an event like any other.
+    """
+
+    reason: str | None = None
+
+
 @dataclass(slots=True)
 class PendingStream:
     """Events to append to one stream when the session is saved."""

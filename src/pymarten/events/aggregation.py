@@ -166,6 +166,11 @@ class Aggregator[T: BaseModel]:
         named = {**self._create, **self._apply, **self._delete}
         return [event_type for event_type in named if issubclass(event_type, BaseModel) and event_type is not BaseModel]
 
+    @property
+    def handled_types(self) -> list[type]:
+        """Everything the methods accept, which can be a base class of events."""
+        return list({**self._create, **self._apply, **self._delete})
+
     def handles(self, event: Event[Any]) -> bool:
         """Whether any method of the aggregate receives this event."""
         return any(_find(handlers, event) for handlers in (self._create, self._apply, self._delete))

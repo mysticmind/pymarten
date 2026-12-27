@@ -500,6 +500,7 @@ Document writes also need care. Marten 10 no longer creates `mt_upsert_*` functi
 | Optimistic concurrency without a version field | The session remembers the version | The document remembers it | It also works across sessions |
 | Raw SQL on tenanted types | Sees every tenant | Sees the session's tenant | Safety |
 | Type name, if none is registered | Always written | Left as it was | Python does not know the .NET name |
+| A new stream with the id of a deleted one | Folds its events into the document that the old stream left | Starts a new document | Deleted data must not come back |
 | Conditions on list items | Often `@>` or JSON path | A subquery; only `contains` uses a GIN index | One form that supports every condition |
 
 A flag that is missing counts as not set, as in .NET, and `!=` leaves out missing values, as .NET 10.7.0 does.
@@ -539,6 +540,10 @@ row has not changed, and both use the same advisory locks to divide the work. Th
   columns must be exactly those of the projection, because only an event that changes all of them may add a row.
 - A subscription that starts from the present skips what was appended while no daemon ran, as in .NET. The present is noted
   before `start()` returns, so later events are never missed. A lost connection does not move it.
+- A save archives and un-archives streams before it appends, and deletes streams last, as in .NET. Streams that a
+  projection archives, itself or for an `Archived` event, follow once every projection has read the events.
+- An `Archived` event works only if a projection has a document for the stream, as in .NET. A rebuild that meets the event
+  again archives the stream again, and one that finds the stream archived does not bring its document back.
 - A floor in `mt_event_projection_floors` applies to all versions of a projection or subscription, and wins over the start
   it asks for, except the present. Rebuilds and rewinds respect it too.
 - A rebuild is one transaction. In .NET, readers see missing documents while it runs. For an inline projection, it

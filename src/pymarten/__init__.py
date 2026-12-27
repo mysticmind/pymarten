@@ -26,7 +26,7 @@ from pymarten.errors import (
 from pymarten.events.aggregation import applies
 from pymarten.events.daemon import DaemonMode, DaemonOptions, ProjectionDaemon, ProjectionProgress
 from pymarten.events.flat_tables import FlatTableProjection, RowChanges
-from pymarten.events.model import Event, NewEvent, ProjectionDeleted, StreamState, Updated
+from pymarten.events.model import Archived, Event, NewEvent, ProjectionDeleted, StreamState, Updated
 from pymarten.events.operations import EventStream
 from pymarten.events.parking import ParkedIdentity, ParkedOutcome, ParkedResult
 from pymarten.events.projections import (
@@ -62,6 +62,7 @@ from pymarten.store import DocumentStore
 
 __all__ = [
     "DEFAULT_TENANT",
+    "Archived",
     "ArchivedStreamError",
     "AutoCreate",
     "Casing",

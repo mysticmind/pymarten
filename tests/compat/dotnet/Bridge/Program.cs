@@ -55,7 +55,7 @@ public static class Bridge
                 Documents.Configure(opts, request);
             }
 
-            if (request.Inline)
+            if (request.Inline && request.Command != "archive")
             {
                 opts.Policies.ForAllDocuments(m => m.TenancyStyle = opts.Events.TenancyStyle);
                 opts.Projections.Add(new CarrierProjection(), ProjectionLifecycle.Inline);
@@ -82,6 +82,15 @@ public static class Bridge
                 opts.Policies.ForAllDocuments(m => m.TenancyStyle = opts.Events.TenancyStyle);
                 if (request.StringIds) opts.Projections.Snapshot<KeyedRoute>(SnapshotLifecycle.Async);
                 else opts.Projections.Snapshot<Route>(SnapshotLifecycle.Async);
+            }
+
+            if (request.Command == "archive")
+            {
+                opts.AutoCreateSchemaObjects = AutoCreate.CreateOrUpdate;
+                opts.Policies.ForAllDocuments(m => m.TenancyStyle = opts.Events.TenancyStyle);
+                var lifecycle = request.Inline ? SnapshotLifecycle.Inline : SnapshotLifecycle.Async;
+                if (request.StringIds) opts.Projections.Snapshot<KeyedRoute>(lifecycle);
+                else opts.Projections.Snapshot<Route>(lifecycle);
             }
 
             if (request.Command == "views")
@@ -171,6 +180,9 @@ public static class Bridge
 
                 break;
 
+            case "archive":
+                return await ArchiveAsync(store, session, request);
+
             case "routes":
                 return await RoutesAsync(store, request);
 
@@ -221,6 +233,7 @@ public static class Bridge
         {
             "order_placed" => (object)e.Data.Deserialize<OrderPlaced>()!,
             "order_shipped" => e.Data.Deserialize<OrderShipped>()!,
+            "archived" => e.Data.Deserialize<Archived>()!,
             "order_cancelled" => e.Data.Deserialize<OrderCancelled>()!,
             _ => throw new ArgumentException($"Unknown event type {e.Type}")
         }).ToArray();
@@ -309,6 +322,47 @@ public static class Bridge
         if (result?.Outcome.ToString() == "FailedAgain") await Task.Delay(500);
         await daemon.StopAllAsync();
         return new JsonObject { ["outcome"] = result?.Outcome.ToString() };
+    }
+
+    // Does what `Start` lists: "append", "archive", "unarchive", "tombstone", "save", "daemon", "rebuild", "replay".
+    private static async Task<JsonNode> ArchiveAsync(DocumentStore store, IDocumentSession session, Request request)
+    {
+        CarrierLog.Broken = request.Broken;
+        await store.Storage.ApplyAllConfiguredChangesToDatabaseAsync();
+        var name = request.StringIds ? nameof(KeyedRoute) : nameof(Route);
+        object id = request.StringIds ? request.Stream! : Guid.Parse(request.Stream!);
+        string? outcome = null;
+        using var daemon = await store.BuildProjectionDaemonAsync();
+        foreach (var action in request.Start!.Split(' '))
+        {
+            switch (action)
+            {
+                case "append": Append(session, request); break;
+                case "archive" when id is Guid guid: session.Events.ArchiveStream(guid); break;
+                case "archive": session.Events.ArchiveStream(request.Stream!); break;
+                case "unarchive" when id is Guid guid: session.Events.UnArchiveStream(guid); break;
+                case "unarchive": session.Events.UnArchiveStream(request.Stream!); break;
+                case "tombstone" when id is Guid guid: session.Events.TombstoneStream(guid); break;
+                case "tombstone": session.Events.TombstoneStream(request.Stream!); break;
+                case "save": await session.SaveChangesAsync(); break;
+                case "rebuild": await daemon.RebuildProjectionAsync(name, CancellationToken.None); break;
+                case "daemon":
+                case "replay":
+                    await daemon.StartAllAsync();
+                    await daemon.WaitForNonStaleData(TimeSpan.FromSeconds(request.TimeoutSeconds));
+                    if (action == "replay")
+                    {
+                        outcome = (await daemon.ReplayParkedIdentityAsync(name, request.Tenant, id, CancellationToken.None))
+                            .Outcome.ToString();
+                    }
+
+                    await daemon.StopAllAsync();
+                    break;
+                default: throw new ArgumentException($"Unknown action {action}");
+            }
+        }
+
+        return new JsonObject { ["outcome"] = outcome };
     }
 
     private static async Task<JsonNode> ReadAsync(IDocumentSession session, Request request)
@@ -436,6 +490,8 @@ public class CarrierLog
     public static bool Broken { get; set; }
     public long Version { get; set; }
     public List<string> Carriers { get; set; } = [];
+
+    public bool ShouldDelete(OrderCancelled e) => true;
 
     protected void Add(OrderShipped e)
     {

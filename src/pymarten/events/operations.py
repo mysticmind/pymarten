@@ -36,6 +36,8 @@ _ARCHIVED_STREAM = "MT001"
 _VERSION_MISMATCH = "MT003"
 
 _LOCK_TIMEOUT = "30s"
+_STREAM_IDENTITIES = "mt_streams_identity"
+"""Only there if .NET has `EnableStrictStreamIdentityEnforcement`."""
 
 
 class QueryEventStore:
@@ -230,6 +232,9 @@ class EventStore(QueryEventStore):
         super().__init__(context, connection, reader)
         self._metadata = metadata
         self._pending: list[PendingStream] = []
+        self._archiving: dict[StreamId, bool] = {}
+        """The streams to archive, or with `False` to make active again."""
+        self._doomed: set[StreamId] = set()
 
     def start_stream(
         self,
@@ -263,6 +268,29 @@ class EventStore(QueryEventStore):
         self._check_identity(stream_id)
         if events:
             self._pending_stream(stream_id).events.extend(map(_new_event, events))
+
+    def archive_stream(self, stream_id: StreamId) -> None:
+        """Set a stream aside: its events are kept, but are no longer read or projected, and none can be appended.
+
+        Documents that were built from it stay as they are, until the projection is rebuilt. This happens before
+        events are appended, so a save cannot both append to a stream and archive it. Append an `Archived` event for
+        that.
+        """
+        self._check_identity(stream_id)
+        self._archiving[stream_id] = True
+
+    def unarchive_stream(self, stream_id: StreamId) -> None:
+        """Make an archived stream active again. Async projections do not go back for events they passed by."""
+        self._check_identity(stream_id)
+        self._archiving[stream_id] = False
+
+    def tombstone_stream(self, stream_id: StreamId) -> None:
+        """Delete a stream and all of its events for good, including those that are appended in the same save.
+
+        Documents that were built from it stay; delete them too if they should go.
+        """
+        self._check_identity(stream_id)
+        self._doomed.add(stream_id)
 
     async def fetch_for_writing[T: BaseModel](
         self, aggregate_type: type[T], stream_id: StreamId, *, expected_version: int | None = None
@@ -344,13 +372,14 @@ class EventStore(QueryEventStore):
 
     async def prepare(self) -> None:
         """Do what cannot be done within the transaction of a save."""
-        if self._pending:
+        if self._pending or self._archiving or self._doomed:
             await self._context.prepare()
+        if self._pending:
             for projection in self._context.projections.inline:
                 await open_tables(self._reader.storage, projection)
 
     async def flush(self, connection: AsyncConnection[Any], drawn: list[int]) -> list[Event[Any]]:
-        """Write the pending events in the caller's transaction, and return them as stored.
+        """Archive streams and write the pending events in the caller's transaction. Returns the events as stored.
 
         The sequence numbers they take are added to `drawn` as they are known, because the caller needs them most when
         this fails halfway.
@@ -358,8 +387,9 @@ class EventStore(QueryEventStore):
         streams = [stream for stream in self._pending if stream.events]
         appended: list[Event[Any]] = []
         async with connection.cursor() as cursor:
-            if len({stream.id for stream in streams}) > 1:
-                await self._lock_streams(cursor, [stream.id for stream in streams])
+            if len(ids := {stream.id for stream in streams} | self._archiving.keys() | self._doomed) > 1:
+                await self._lock_streams(cursor, list(ids))
+            await self._write_archiving(cursor)
             for stream in self._pending:
                 if not stream.events:
                     if stream.always_enforce_consistency:
@@ -379,6 +409,41 @@ class EventStore(QueryEventStore):
                 )
         return appended
 
+    async def finish(self, connection: AsyncConnection[Any]) -> None:
+        """Delete streams, once projections have seen what was appended."""
+        async with connection.cursor() as cursor:
+            for stream_id in self._doomed:
+                await self._delete_stream(cursor, stream_id)
+
+    async def finish_projections(self, connection: AsyncConnection[Any]) -> None:
+        """Archive and delete the streams that projections or subscriptions asked for."""
+        async with connection.cursor() as cursor:
+            if len(ids := self._archiving.keys() | self._doomed) > 1:
+                await self._lock_streams(cursor, list(ids))
+            await self._write_archiving(cursor)
+        await self.finish(connection)
+        self.clear()
+
+    async def _write_archiving(self, cursor: AsyncCursor[Any]) -> None:
+        for stream_id, archived in self._archiving.items():
+            query = sql.SQL("select {function}(%(id)s{tenant})").format(
+                function=self._context.table("mt_archive_stream" if archived else "mt_unarchive_stream"),
+                tenant=sql.SQL(", %(tenant)s::varchar" if self._context.conjoined else ""),
+            )
+            await cursor.execute(query, {"id": stream_id, "tenant": self._tenant_id})
+
+    async def _delete_stream(self, cursor: AsyncCursor[Any], stream_id: StreamId) -> None:
+        tables = [("mt_events", "stream_id"), ("mt_streams", "id")]
+        if await self._context.has_table(cursor.connection, _STREAM_IDENTITIES):
+            tables.append((_STREAM_IDENTITIES, "id"))
+        for table, column in tables:
+            query = sql.SQL("delete from {table} where {column} = %(id)s{tenant}").format(
+                table=self._context.table(table),
+                column=sql.Identifier(column),
+                tenant=sql.SQL(" and tenant_id = %(tenant)s" if self._context.conjoined else ""),
+            )
+            await cursor.execute(query, {"id": stream_id, "tenant": self._tenant_id})
+
     def _as_event(self, stream_id: StreamId, event: NewEvent[Any], version: int, sequence: int) -> Event[Any]:
         metadata = self._metadata
         return Event(
@@ -397,13 +462,15 @@ class EventStore(QueryEventStore):
         )
 
     @property
-    def has_changes(self) -> bool:
+    def has_appends(self) -> bool:
         return any(stream.events for stream in self._pending)
 
     def clear(self) -> None:
         for stream in self._pending:
             stream.is_open = False
         self._pending.clear()
+        self._archiving.clear()
+        self._doomed.clear()
 
     async def _check_version(self, cursor: AsyncCursor[Any], stream: PendingStream) -> None:
         query = sql.SQL("select version from {table} where id = %(id)s{tenant}").format(

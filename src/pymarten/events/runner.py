@@ -5,7 +5,7 @@ from dataclasses import replace
 from typing import TYPE_CHECKING, Any, LiteralString
 
 import psycopg
-from psycopg import AsyncConnection
+from psycopg import AsyncConnection, sql
 from pydantic import BaseModel
 
 from pymarten.documents.changes import Change, DeleteDocument, Write, WriteDocument
@@ -14,7 +14,7 @@ from pymarten.documents.storage import DocumentId, DocumentStorage, check_id, kn
 from pymarten.errors import StreamId
 from pymarten.events.aggregation import Aggregator
 from pymarten.events.flat_tables import FlatTableProjection
-from pymarten.events.model import Event, ProjectionDeleted, SyntheticEvent, Updated, without_stream
+from pymarten.events.model import Archived, Event, ProjectionDeleted, SyntheticEvent, Updated, without_stream
 from pymarten.events.parking import Failure
 from pymarten.events.projections import (
     AggregateSource,
@@ -25,6 +25,7 @@ from pymarten.events.projections import (
     members_of,
 )
 from pymarten.events.subscriptions import dead_letter
+from pymarten.options import TenancyStyle
 from pymarten.serialization import JsonSerializer
 
 if TYPE_CHECKING:
@@ -130,14 +131,22 @@ class ProjectionRunner:
         aggregator, streams = source.aggregator, dict[StreamId, list[Event[Any]]]()
         for event in events:
             streams.setdefault(event.stream_id, []).append(event)
-        streams = {stream_id: group for stream_id, group in streams.items() if any(map(aggregator.handles, group))}
+        streams = {stream_id: group for stream_id, group in streams.items() if any(map(source.handles, group))}
         existing = [stream_id for stream_id, group in streams.items() if group[0].version > 1 or not self._inline]
         stored = await self._stored(source.aggregate_type, existing)
+        versions = {
+            stream_id: version_of(self._reader, stored[stream_id]) for stream_id in existing if stream_id in stored
+        }
+        if not self._inline:
+            ahead = [stream_id for stream_id, version in versions.items() if version >= streams[stream_id][0].version]
+            left_over = await self._left_over(source.aggregate_type, ahead) if ahead else set()
+        else:
+            left_over = set()
 
         changes: list[Change] = []
-        for stream_id, group in streams.items():
-            before = stored.get(stream_id)
-            known = version_of(self._reader, before) if before is not None else 0
+        for stream_id, new in streams.items():
+            group, before = new, stored.get(stream_id)
+            start, known = (None, 0) if stream_id in left_over else (before, versions.get(stream_id, 0))
             if not self._inline:
                 # A document that was inline before can be ahead of the daemon.
                 group = [event for event in group if event.version > known]
@@ -148,7 +157,7 @@ class ProjectionRunner:
                 group = await self._session.events.fetch_stream(stream_id, from_version=known + 1)
             started: list[Event[Any]] = []
             try:
-                after = aggregator.fold(_noting(group, started), before)
+                after = aggregator.fold(_noting(group, started), start)
             except Exception as error:
                 if self._failures is None or not is_own_fault(error):
                     raise
@@ -156,6 +165,7 @@ class ProjectionRunner:
                 continue
             if after is not None:
                 remember_version(self._reader.storage.registry.mapping_for(type(after)), after, group[-1].version)
+            self._archive(stream_id, new, before, after)
             changes += self._change(stream_id, before, after)
         return changes
 
@@ -189,8 +199,9 @@ class ProjectionRunner:
         self._session.store(*[dead_letter(source.name, failure.event, failure.error) for failure in failures])
         if after is not None:
             remember_version(self._reader.storage.registry.mapping_for(type(after)), after, applied)
-        stored = await self._stored(source.aggregate_type, [stream_id])
-        return self._change(stream_id, stored.get(stream_id), after)
+        before = (await self._stored(source.aggregate_type, [stream_id])).get(stream_id)
+        self._archive(stream_id, events, before, after)
+        return self._change(stream_id, before, after)
 
     async def _groups[T: BaseModel](
         self, source: AggregateSource[T], grouping: MultiStreamProjection[T], events: list[Event[Any]]
@@ -200,7 +211,7 @@ class ProjectionRunner:
         groups = {
             document_id: group
             for document_id, group in await grouping.group(self._session, events)
-            if any(map(source.aggregator.handles, group))
+            if any(map(source.handles, group))
         }
         for document_id in groups:
             check_id(mapping, document_id)
@@ -223,9 +234,34 @@ class ProjectionRunner:
             changes += self._change(document_id, before, after)
         return changes
 
+    async def _left_over(self, model: type[BaseModel], stream_ids: list[StreamId]) -> set[StreamId]:
+        """Which documents were built from a deleted stream, whose id a new stream has taken."""
+        table = await self._reader.storage.table(model)
+        options = self._reader.storage.options
+        query = sql.SQL(
+            "select s.id from {streams} s join {documents} d on d.id = s.id"
+            " where s.id = any(%(ids)s) and d.mt_last_modified < s.created{stream_tenant}{document_tenant}"
+        ).format(
+            streams=sql.Identifier(options.schema, "mt_streams"),
+            documents=sql.Identifier(options.schema, table.mapping.table),
+            stream_tenant=sql.SQL(" and s.tenant_id = %(tenant)s" if options.tenancy is TenancyStyle.CONJOINED else ""),
+            document_tenant=sql.SQL(" and d.tenant_id = %(tenant)s" if table.mapping.conjoined else ""),
+        )
+        cursor = await self._connection.execute(query, {"ids": stream_ids, "tenant": self._session.tenant_id})
+        return {stream_id for (stream_id,) in await cursor.fetchall()}
+
     async def _stored[T: BaseModel](self, model: type[T], ids: Sequence[DocumentId]) -> dict[DocumentId, T]:
         mapping = self._reader.storage.registry.mapping_for(model)
         return {mapping.id_of(document): document for document in await self._reader.load(model, ids)}
+
+    def _archive(
+        self, stream_id: StreamId, events: Sequence[Event[Any]], before: BaseModel | None, after: BaseModel | None
+    ) -> None:
+        """Archive the stream if an event asks for it, once all projections are done with these events."""
+        # A composite projection shows each stream to all of its members. As in .NET, only one with a document may.
+        has_document = before is not None or after is not None
+        if has_document and any(isinstance(event.data, Archived) for event in events):
+            self._session.events.archive_stream(stream_id)
 
     def _change(self, document_id: DocumentId, before: BaseModel | None, after: BaseModel | None) -> list[Change]:
         if after is not None:

@@ -456,6 +456,7 @@ class ProjectionDaemon:
             discard = action is ParkedAction.DISCARD
             try:
                 await session.refold(connection, source, identity, events, unreadable, discard=discard)
+                await session.finish(connection)
             except Exception as error:
                 if not is_own_fault(error):
                     raise
@@ -789,6 +790,7 @@ class ProjectionDaemon:
                     for member in stage
                 ]
                 told += chain.from_iterable(results)
+            await session.finish(connection)
         if failures:
             await self._park(connection, projection.name, page, failures, len(documents))
 
