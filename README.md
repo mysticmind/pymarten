@@ -516,6 +516,21 @@ same event store must register the same tag types with the same names.
 | List the tags that events have | `await store.fetch_tag_values(CourseId, prefix="ma", limit=100)` |
 | Say which stream gets the events of a boundary | `register_tag(StudentId, "student", stream_identity=True)`, or `aggregate=Student` to start streams of that type |
 
+## Importing events
+
+`store.bulk_insert_streams` starts many streams much faster than a session, and `store.import_events` copies streams and
+events from another store, with their ids, versions, times, metadata and tags:
+
+```python
+async with old_store.query_session() as session:
+    states = await session.events.query_stream_states().to_list()
+    events = await session.events.query_all_raw_events().include_archived().include_tags().to_list()
+await store.import_events(states, events, keep_sequences=True)
+```
+
+Both also take generators, and store everything or nothing. Inline projections do not see these events, so rebuild them
+with a daemon.
+
 ## Testing projections
 
 A `ProjectionScenario` saves events and lets inline and async projections apply them at once. It first deletes **all

@@ -51,6 +51,7 @@ from pymarten.errors import (
 from pymarten.events.aggregation import applies
 from pymarten.events.binary import EventBinarySerializer, binary_event
 from pymarten.events.boundaries import EventBoundary
+from pymarten.events.bulk import NewStream
 from pymarten.events.daemon import DaemonMode, DaemonOptions, ProjectionDaemon, ScanProgress
 from pymarten.events.document_events import DocumentEvents
 from pymarten.events.explicit import ActionType
@@ -209,6 +210,7 @@ __all__ = [
     "MultipleDocumentsError",
     "NaturalKey",
     "NewEvent",
+    "NewStream",
     "NgramIndex",
     "NoDocumentError",
     "Page",

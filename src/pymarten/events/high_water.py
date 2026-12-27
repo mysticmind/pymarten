@@ -255,6 +255,10 @@ class HighWaterDetector:
             mark = await self._scalar(connection, _ADVANCE, mark=seen.ceiling)
             return HighWaterAdvance(AdvanceOutcome.ADVANCED, seen.mark, mark, seen.missing)
 
+    async def advance(self, connection: AsyncConnection[Any], to: int) -> None:
+        """Move the mark at least this far, in the transaction of the caller."""
+        await self._scalar(connection, _ADVANCE, mark=to)
+
     async def _try_to_skip(self, connection: AsyncConnection[Any], gap: _Gap, stored_fence: datetime | None) -> int:
         fences = [moment for moment, allocated in self._readings if allocated <= gap.mark]
         fence = max([*fences, *([stored_fence] if stored_fence else [])], default=None)

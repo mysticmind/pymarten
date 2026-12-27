@@ -14,10 +14,10 @@ from pydantic import BaseModel
 
 from pymarten.connection import Connect
 from pymarten.errors import ConfigurationError, MartenError, SchemaMismatchError, SerializationError
-from pymarten.events.model import Event, StreamState, SyntheticEvent, blame, label
+from pymarten.events.model import Event, NewEvent, StreamState, SyntheticEvent, blame, label
 from pymarten.events.projections import ProjectionRegistry
 from pymarten.events.registry import EventRegistry
-from pymarten.events.tags import Tag, TagTypes, tag_fields
+from pymarten.events.tags import Tag, TagTypes, tag_fields, text_of
 from pymarten.options import StoreOptions, TagStorage, TenancyStyle
 from pymarten.schema.creation import table_exists
 from pymarten.schema.tags import HSTORE_PARAMETER
@@ -132,6 +132,18 @@ class EventStoreContext:
             blame(error, event, f"reading {label(event)}")
             raise
         return self.describe_event(row, data)
+
+    def complete(self, event: NewEvent[Any]) -> NewEvent[Any]:
+        """The event with all of its tags."""
+        new = self.registry.tags.complete(event, self.tag_types)
+        if self.options.tag_storage is TagStorage.HSTORE:
+            for kind in {type(tag) for tag in new.tags}:
+                if len({text_of(tag) for tag in new.tags if type(tag) is kind}) > 1:
+                    raise ConfigurationError(
+                        f"{type(new.data).__name__} has several tags of type {kind.__name__}, which"
+                        " TagStorage.HSTORE cannot store"
+                    )
+        return new
 
     def write_data(self, data: BaseModel) -> tuple[str, bytes | None]:
         """What to store for the data of an event: as JSON, and as bytes if it is binary."""

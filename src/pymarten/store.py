@@ -15,9 +15,10 @@ from psycopg.rows import dict_row
 from psycopg_pool import AsyncConnectionPool
 from pydantic import BaseModel, RootModel
 
+from pymarten.batching import batches
 from pymarten.cleaning import DatabaseCleaner
 from pymarten.connection import SessionConnection
-from pymarten.documents.bulk import BulkInsert, BulkInsertMode, batches
+from pymarten.documents.bulk import BulkInsert, BulkInsertMode
 from pymarten.documents.changes import DocumentChanges
 from pymarten.documents.expressions import Predicate
 from pymarten.documents.index_usage import DocumentIndexUsage, fetch_index_usage
@@ -26,6 +27,7 @@ from pymarten.documents.query import Reader, TenantScope
 from pymarten.documents.storage import DocumentStorage
 from pymarten.errors import ConfigurationError, SchemaMismatchError, StreamId
 from pymarten.events.base import shard_name
+from pymarten.events.bulk import BulkEvents, NewStream
 from pymarten.events.context import EventStoreContext, find_tag_types
 from pymarten.events.daemon import (
     DaemonOptions,
@@ -33,6 +35,7 @@ from pymarten.events.daemon import (
 )
 from pymarten.events.high_water import HighWaterAdvance, HighWaterDetector, HighWaterPreview
 from pymarten.events.insight import AggregateStreamStats, EventStoreUsage, describe, fetch_stream_stats
+from pymarten.events.model import Event, StreamState
 from pymarten.events.progress import (
     EventPosition,
     EventSpan,
@@ -349,17 +352,70 @@ class DocumentStore:
         """
         _, storage, _ = self._require_open()
         own_tenant = self._tenant(tenant)
-        if connection is None:
-            async with await AsyncConnection.connect(self._conninfo) as own:
-                return await self.bulk_insert(documents, mode, tenant=tenant, connection=own)
-        if connection.info.transaction_status is TransactionStatus.IDLE and not connection.autocommit:
-            # Otherwise the block below would be the whole transaction, and be committed.
-            await connection.execute("select")
-        with self._connection(own_tenant) as reads:
-            changes = DocumentChanges(Reader(storage, reads, own_tenant), SessionMetadata())
-            async with connection.transaction():
-                insert = BulkInsert(changes, connection, mode)
+        async with self._bulk_connection(connection) as own:
+            with self._connection(own_tenant) as reads:
+                insert = BulkInsert(DocumentChanges(Reader(storage, reads, own_tenant), SessionMetadata()), own, mode)
                 return sum([await insert.add(batch) async for batch in batches(documents)])
+
+    async def bulk_insert_streams(
+        self,
+        streams: Iterable[NewStream] | AsyncIterable[NewStream],
+        *,
+        tenant: str | None = None,
+        connection: AsyncConnection[Any] | None = None,
+    ) -> int:
+        """Start many streams, much faster than with a session. Returns how many events they have::
+
+            await store.bulk_insert_streams(NewStream(id=order.id, events=[order]) for order in read_orders(file))
+
+        Either all are stored or, if this fails, none. They can come from a generator, and need not fit into memory.
+        **Inline projections do not see these events**, so rebuild them. Async ones do. Listeners are not told.
+        """
+        context, _, _ = self._require_open()
+        await context.prepare()
+        async with self._bulk_connection(connection) as own:
+            return await BulkEvents(context, own, self._tenant(tenant)).insert_streams(streams)
+
+    async def import_events(
+        self,
+        streams: Iterable[StreamState] | AsyncIterable[StreamState],
+        events: Iterable[Event[Any]] | AsyncIterable[Event[Any]],
+        *,
+        tenant: str | None = None,
+        keep_sequences: bool = False,
+        connection: AsyncConnection[Any] | None = None,
+    ) -> int:
+        """Store streams and events that come from another store, in the order that they are given. Returns how many::
+
+            states = await old.events.query_stream_states().include_archived().to_list()
+            events = await old.events.query_all_raw_events().include_archived().include_tags().to_list()
+            await store.import_events(states, events)
+
+        Events keep their ids, versions, times and metadata, and streams keep their state, but all belong to `tenant`.
+        Events get new sequence numbers, unless `keep_sequences` is true. Then their numbers must grow and be free, and
+        new events come after them. Append nothing else meanwhile, because daemons will not wait for missing numbers.
+
+        Either all are stored or, if this fails, none. Both can come from a generator, and need not fit into memory.
+        **Inline projections do not see these events**, so rebuild them. Async ones do. Listeners are not told.
+        """
+        context, _, _ = self._require_open()
+        await context.prepare()
+        async with self._bulk_connection(connection) as own:
+            bulk = BulkEvents(context, own, self._tenant(tenant))
+            return await bulk.import_events(streams, events, keep_sequences=keep_sequences)
+
+    @asynccontextmanager
+    async def _bulk_connection(self, given: AsyncConnection[Any] | None) -> AsyncGenerator[AsyncConnection[Any]]:
+        """A connection within a transaction, or within a part of the caller's transaction that can fail by itself."""
+        if given is None:
+            async with await AsyncConnection.connect(self._conninfo) as own:
+                yield own
+            return
+        if given.info.transaction_status is TransactionStatus.IDLE and not given.autocommit:
+            # Otherwise the block below would be the whole transaction, and be committed.
+            await given.execute("select")
+        async with given.transaction():
+            yield given
 
     async def populate_initial_data(self) -> None:
         """Call the functions in `StoreOptions.initial_data`, for example when the application starts."""

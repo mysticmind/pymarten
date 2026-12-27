@@ -352,6 +352,24 @@ class TagStore:
                     await self._add(cursor, tag, event.sequence)
                 seen.add(type(tag))
 
+    async def add_all(self, cursor: AsyncCursor[Any], events: Iterable[Event[Any]]) -> None:
+        """Write the tags of events that did not go through the append function."""
+        if self._hstore:
+            return
+        found: dict[TagType, tuple[list[str], list[int]]] = {}
+        for event in events:
+            for tag in event.tags or ():
+                texts, sequences = found.setdefault(self._context.tag_types.of(tag), ([], []))
+                texts.append(text_of(tag))
+                sequences.append(event.sequence)
+        columns, values = self._tenant_columns()
+        for tag_type, (texts, sequences) in found.items():
+            query = sql.SQL(
+                "insert into {} (value{}, seq_id) select t.value::{}{}, t.seq_id"
+                " from unnest(%(values)s::text[], %(sequences)s::bigint[]) as t (value, seq_id) on conflict do nothing"
+            ).format(self._context.table(tag_type.table), columns, sql.SQL(tag_type.column_type), values)
+            await cursor.execute(query, {"values": texts, "sequences": sequences, "tenant": self._tenant})
+
     async def _add(self, cursor: AsyncCursor[Any], tag: Tag, sequence: int) -> None:
         columns, values = self._tenant_columns()
         insert = sql.SQL("insert into {} (value{}, seq_id) values (%(tag)s{}, %(sequence)s) on conflict do nothing")

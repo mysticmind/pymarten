@@ -286,8 +286,8 @@ class DocumentTable[T: Any]:
         if self.mapping.concurrency is Concurrency.NONE:
             return self.merge_all
         changes = self._changes(excluded=True).replace("%(revision)s", "0")
-        tenant = "s.tenant_id = excluded.tenant_id and " if self.mapping.conjoined else ""
-        expected = f"select s.mt_expected_version from {{staging}} s where {tenant}s.id = excluded.id"
+        # The documents in there are all of the same tenant.
+        expected = "select s.mt_expected_version from {staging} s where s.id = excluded.id"
         return self._merge(f"update set {changes} where {self.name}.mt_version = ({expected})")
 
     @cached_property

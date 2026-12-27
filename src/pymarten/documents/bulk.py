@@ -1,6 +1,6 @@
 """Stores many documents at once, with `COPY`."""
 
-from collections.abc import AsyncIterable, AsyncIterator, Iterable
+from collections.abc import Iterable
 from enum import Enum, auto
 from itertools import groupby
 from typing import Any
@@ -13,8 +13,6 @@ from pymarten.documents.changes import DocumentChanges, Write, WriteDocument
 from pymarten.documents.mapping import Concurrency
 from pymarten.documents.table import DocumentTable
 from pymarten.errors import DocumentAlreadyExistsError
-
-_BATCH = 1000
 
 
 class BulkInsertMode(Enum):
@@ -30,24 +28,6 @@ class BulkInsertMode(Enum):
 
     A type without versions is always overwritten.
     """
-
-
-async def batches[T](items: Iterable[T] | AsyncIterable[T], size: int = _BATCH) -> AsyncIterator[list[T]]:
-    batch: list[T] = []
-    if isinstance(items, AsyncIterable):
-        async for item in items:
-            batch.append(item)
-            if len(batch) == size:
-                yield batch
-                batch = []
-    else:
-        for item in items:
-            batch.append(item)
-            if len(batch) == size:
-                yield batch
-                batch = []
-    if batch:
-        yield batch
 
 
 class BulkInsert:

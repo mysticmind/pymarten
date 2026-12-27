@@ -1,0 +1,240 @@
+"""Stores many events at once, with `COPY`: those of an import, or to test with."""
+
+from collections.abc import AsyncIterable, Iterable, Sequence
+from contextlib import AbstractAsyncContextManager
+from dataclasses import dataclass, field, replace
+from datetime import datetime, timedelta
+from typing import Any
+from uuid import UUID, uuid7
+
+from psycopg import AsyncConnection, sql
+from psycopg.errors import UniqueViolation
+from psycopg.rows import scalar_row
+from pydantic import BaseModel
+
+from pymarten.batching import batches
+from pymarten.errors import ConfigurationError, EmptyEventStreamError, StreamAlreadyExistsError, StreamId
+from pymarten.events.context import EventStoreContext
+from pymarten.events.high_water import HighWaterDetector
+from pymarten.events.model import Event, NewEvent, StreamState
+from pymarten.events.tag_storage import TagStore, hstore_text
+from pymarten.events.tags import text_of
+from pymarten.naming import type_alias
+from pymarten.options import StreamIdentity, TagStorage
+
+_METADATA = {
+    "causation_ids": "causation_id",
+    "correlation_ids": "correlation_id",
+    "headers": "headers",
+    "user_names": "user_name",
+}
+"""The optional columns, by the parameters of the append function that are for them."""
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class NewStream:
+    """A stream for `DocumentStore.bulk_insert_streams`."""
+
+    events: Sequence[BaseModel | NewEvent[Any]]
+    id: StreamId | None = None
+    """One is generated without this."""
+    aggregate: type[BaseModel] | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class _Header:
+    id: StreamId
+    version: int
+    aggregate_type: str | None = None
+    is_archived: bool = False
+    compacted_version: int = 0
+    created: datetime | None = None
+    last_timestamp: datetime | None = None
+
+
+@dataclass(slots=True)
+class BulkEvents:
+    """Writes streams and events for one tenant, in the transaction of its connection."""
+
+    context: EventStoreContext
+    connection: AsyncConnection[Any]
+    tenant: str
+    _now: datetime | None = field(default=None, init=False)
+
+    async def insert_streams(self, streams: Iterable[NewStream] | AsyncIterable[NewStream]) -> int:
+        self.context.check_can_append()
+        guids = self.context.options.stream_identity is StreamIdentity.GUID
+        count = 0
+        async for batch in batches(streams, 200):
+            headers, events = [], []
+            for stream in batch:
+                stream_id = stream.id if stream.id is not None else (uuid7() if guids else str(uuid7()))
+                if not stream.events:
+                    raise EmptyEventStreamError(stream_id)
+                self._check_id(stream_id)
+                aggregate = type_alias(stream.aggregate.__name__) if stream.aggregate else None
+                headers.append(_Header(stream_id, len(stream.events), aggregate))
+                for version, event in enumerate(stream.events, 1):
+                    new = event if isinstance(event, NewEvent) else NewEvent(event)
+                    events.append(self._event(new, stream_id, version))
+            await self._write_streams(headers)
+            for start in range(0, len(events), 1000):
+                await self._write_events(await self._number(events[start : start + 1000]))
+            count += len(events)
+        return count
+
+    async def import_events(
+        self,
+        streams: Iterable[StreamState] | AsyncIterable[StreamState],
+        events: Iterable[Event[Any]] | AsyncIterable[Event[Any]],
+        *,
+        keep_sequences: bool,
+    ) -> int:
+        self.context.check_can_append()
+        async for states in batches(streams):
+            for state in states:
+                self._check_id(state.id)
+            await self._write_streams(
+                [
+                    _Header(
+                        state.id,
+                        state.version,
+                        state.aggregate_type,
+                        state.is_archived,
+                        state.compacted_version,
+                        state.created,
+                        state.last_timestamp,
+                    )
+                    for state in states
+                ]
+            )
+        count = last = 0
+        async for batch in batches(events):
+            own = [self._own(event) for event in batch]
+            if keep_sequences:
+                for event in own:
+                    if event.sequence <= last:
+                        raise ValueError(
+                            f"to keep their sequence numbers, the events must be in that order, but {event.sequence}"
+                            f" comes after {last}"
+                        )
+                    last = event.sequence
+            else:
+                own = await self._number(own)
+            await self._write_events(own)
+            count += len(own)
+        if keep_sequences and count:
+            await self._go_on_after(last)
+        return count
+
+    def _check_id(self, stream_id: StreamId) -> None:
+        expected = UUID if self.context.options.stream_identity is StreamIdentity.GUID else str
+        if not isinstance(stream_id, expected):
+            raise ConfigurationError(f"{stream_id!r} is no stream id of this store, which uses {expected.__name__}")
+
+    def _event(self, new: NewEvent[Any], stream_id: StreamId, version: int) -> Event[Any]:
+        return Event(
+            id=new.id,
+            sequence=0,
+            version=version,
+            stream_id=stream_id,
+            type_name=self.context.registry.alias_for(type(new.data)),
+            data=new.data,
+            timestamp=new.timestamp,
+            tenant_id=self.tenant,
+            correlation_id=new.correlation_id,
+            causation_id=new.causation_id,
+            user_name=new.user_name,
+            headers=new.headers or None,
+            tags=self._tags_of(new),
+        )
+
+    def _own(self, event: Event[Any]) -> Event[Any]:
+        """An event of another store as one of this store, with the type and the tags that it has here."""
+        self._check_id(event.stream_id)
+        return replace(
+            event,
+            type_name=self.context.registry.alias_for(type(event.data)),
+            tags=self._tags_of(NewEvent(event.data, tags=event.tags or ())),
+        )
+
+    def _tags_of(self, new: NewEvent[Any]) -> tuple[Any, ...]:
+        tags = {(type(tag), text_of(tag)): tag for tag in self.context.complete(new).tags}
+        return tuple(tags.values())
+
+    async def _number(self, events: list[Event[Any]]) -> list[Event[Any]]:
+        query = sql.SQL("select nextval({}) from generate_series(1, %s)").format(
+            sql.Literal(f"{self.context.options.schema}.mt_events_sequence")
+        )
+        async with self.connection.cursor(row_factory=scalar_row) as cursor:
+            await cursor.execute(query, (len(events),))
+            numbers = await cursor.fetchall()
+        return [replace(event, sequence=number) for event, number in zip(events, numbers, strict=True)]
+
+    async def _write_streams(self, streams: Sequence[_Header]) -> None:
+        if self._now is None:
+            async with self.connection.cursor(row_factory=scalar_row) as cursor:
+                await cursor.execute("select now()")
+                self._now = await cursor.fetchone()
+        columns = ("tenant_id", "id", "type", "version", "is_archived", "compacted_version", "created", "timestamp")
+        try:
+            async with self._copy("mt_streams", columns) as copy:
+                for each in streams:
+                    times = (each.created or self._now, each.last_timestamp or self._now)
+                    state = (each.version, each.is_archived, each.compacted_version, *times)
+                    await copy.write_row((self.tenant, each.id, each.aggregate_type, *state))
+            if await self.context.has_table(self.connection, "mt_streams_identity"):
+                # .NET with strict stream ids needs these.
+                own = ("tenant_id", "id") if self.context.conjoined else ("id",)
+                async with self._copy("mt_streams_identity", own) as copy:
+                    for each in streams:
+                        await copy.write_row((self.tenant, each.id) if self.context.conjoined else (each.id,))
+        except UniqueViolation as error:
+            # The error only tells which one it was in the language of the server.
+            detail = error.diag.message_detail or ""
+            taken = [each.id for each in streams if f"{each.id})" in detail]
+            raise StreamAlreadyExistsError(taken[0] if taken else streams[0].id) from error
+
+    def _copy(self, table: str, columns: Sequence[str]) -> AbstractAsyncContextManager[Any]:
+        names = sql.SQL(", ").join(map(sql.Identifier, columns))
+        query = sql.SQL("copy {} ({}) from stdin").format(self.context.table(table), names)
+        return self.connection.cursor().copy(query)
+
+    async def _write_events(self, events: Sequence[Event[Any]]) -> None:
+        optional = [name for name in _METADATA if name in self.context.schema.append_parameters]
+        hstore = self.context.options.tag_storage is TagStorage.HSTORE and bool(self.context.tag_types)
+        columns = [
+            *("seq_id", "id", "stream_id", "version", "data", "bdata", "type", "timestamp", "tenant_id"),
+            *("is_archived", "is_skipped"),
+            *(_METADATA[name] for name in optional),
+            *(["tags"] if hstore else []),
+        ]
+        dumps = self.context.serializer.dumps
+        async with self._copy("mt_events", columns) as copy:
+            for event in events:
+                place = (event.sequence, event.id, event.stream_id, event.version)
+                about = (event.type_name, event.timestamp, self.tenant, event.is_archived, event.is_skipped)
+                metadata = {
+                    "causation_ids": event.causation_id,
+                    "correlation_ids": event.correlation_id,
+                    "headers": dumps(event.headers) if event.headers is not None else None,
+                    "user_names": event.user_name,
+                }
+                row = [*place, *self.context.write_data(event.data), *about, *(metadata[name] for name in optional)]
+                if hstore:
+                    types = self.context.tag_types
+                    row.append(hstore_text({types.of(tag).suffix: text_of(tag) for tag in event.tags or ()}) or None)
+                await copy.write_row(row)
+        if self.context.tag_types:
+            tags = TagStore(self.context, self.tenant)
+            async with self.connection.cursor() as cursor:
+                await tags.add_all(cursor, events)
+                await tags.move(cursor, tags.moves_for(events))
+
+    async def _go_on_after(self, last: int) -> None:
+        """Number new events after those that kept their numbers, and do not wait for those that are missing."""
+        sequence = self.context.table("mt_events_sequence")
+        name = sql.Literal(f"{self.context.options.schema}.mt_events_sequence")
+        query = sql.SQL("select setval({}, %(last)s) from {} where last_value <= %(last)s").format(name, sequence)
+        await self.connection.execute(query, {"last": last})
+        await HighWaterDetector(self.context, timedelta(0), []).advance(self.connection, last)

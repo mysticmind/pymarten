@@ -835,18 +835,7 @@ class EventStore(QueryEventStore):
         self._assignments.append((tag, conditions))
 
     def _new_event(self, event: BaseModel | NewEvent[Any]) -> NewEvent[Any]:
-        """The event with all of its tags."""
-        new = self._context.registry.tags.complete(
-            event if isinstance(event, NewEvent) else NewEvent(event), self._context.tag_types
-        )
-        if self._context.options.tag_storage is TagStorage.HSTORE:
-            for kind in {type(tag) for tag in new.tags}:
-                if len({text_of(tag) for tag in new.tags if type(tag) is kind}) > 1:
-                    raise ConfigurationError(
-                        f"{type(new.data).__name__} has several tags of type {kind.__name__}, which"
-                        " TagStorage.HSTORE cannot store"
-                    )
-        return new
+        return self._context.complete(event if isinstance(event, NewEvent) else NewEvent(event))
 
     def _pending_stream(self, stream_id: StreamId) -> PendingStream:
         for stream in self._pending:

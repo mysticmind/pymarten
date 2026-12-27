@@ -284,6 +284,9 @@ public static class Bridge
                         request.Schema!, new ShardName(request.Taken!), 4444)
                 };
 
+            case "bulk_events":
+                await PrepareAsync(store, request);
+                return await BulkEvents.RunAsync(store, request);
             case "compact":
                 return await Compacting.HandleAsync(session, request);
 
