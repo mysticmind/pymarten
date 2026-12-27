@@ -7,12 +7,19 @@ from typing import Any
 from psycopg import AsyncConnection, sql
 
 from pymarten.documents.expressions import DOCUMENT, column_type, field_sql, value_sql
-from pymarten.documents.mapping import ROOT_TYPE, Concurrency, DocumentMapping
-from pymarten.errors import SchemaMismatchError
+from pymarten.documents.mapping import (
+    ROOT_TYPE,
+    CascadeAction,
+    Concurrency,
+    DocumentMapping,
+    DocumentRegistry,
+    ForeignKey,
+)
+from pymarten.errors import ConfigurationError, SchemaMismatchError
 from pymarten.naming import shorten
 from pymarten.options import AutoCreate, StoreOptions
 from pymarten.schema.creation import document_functions, numeric_ids, table_exists
-from pymarten.schema.migration import SchemaPart, bring_up_to_date
+from pymarten.schema.migration import Reference, SchemaPart, bring_up_to_date
 from pymarten.schema.snapshot import TEMPORARY
 from pymarten.serialization import JsonSerializer
 
@@ -33,18 +40,51 @@ _BUILT_IN = {
 
 
 def document_parts(
-    mapping: DocumentMapping[Any], options: StoreOptions, serializer: JsonSerializer
+    registry: DocumentRegistry, mapping: DocumentMapping[Any], options: StoreOptions, serializer: JsonSerializer
 ) -> list[SchemaPart]:
-    """All that a document type needs in the database."""
-    numbered = mapping.id_type in ("integer", "bigint")
+    """All that a document type needs in the database, including the tables that it has foreign keys to."""
+    tables = {mapping.table: mapping}
+    waiting = [mapping]
+    while waiting:
+        for found in registry.referenced_by(waiting.pop()):
+            if found.table not in tables:
+                tables[found.table] = found
+                waiting.append(found)
+    numbered = any(found.id_type in ("integer", "bigint") for found in tables.values())
     return [
         document_functions(options),
         *([numeric_ids()] if numbered else []),
-        document_table(mapping, serializer),
+        *(document_table(registry, found, serializer) for found in tables.values()),
     ]
 
 
-def document_table(mapping: DocumentMapping[Any], serializer: JsonSerializer) -> SchemaPart:
+def _reference(
+    registry: DocumentRegistry, mapping: DocumentMapping[Any], key: ForeignKey, serializer: JsonSerializer
+) -> Reference:
+    column = "id" if key.field == mapping.id_field else key.field.replace(".", "_").lower()
+    if isinstance(key.references, str):
+        *target, linked = key.references.split(".")
+        columns, links = [column], [linked]
+    else:
+        other = registry.table_of(key.references)
+        both = f"{mapping.model.__name__}.{key.field} cannot refer to {key.references.__name__}"
+        own_type = mapping.id_type if column == "id" else column_type(mapping, key.field, serializer)
+        if own_type != other.id_type and not {own_type, other.id_type} <= {"integer", "bigint"}:
+            raise ConfigurationError(f"{both}, whose ids are of type {other.id_type}, not {own_type}")
+        if other.conjoined and not mapping.conjoined:
+            raise ConfigurationError(f"{both}, which is multi-tenant, so its ids are not unique")
+        tenant = ["tenant_id"] if other.conjoined else []
+        target, columns, links = [other.table], [*tenant, column], [*tenant, "id"]
+    actions = [
+        f" on {event} {action.value}".upper()
+        for event, action in (("update", key.on_update), ("delete", key.on_delete))
+        if action is not CascadeAction.NO_ACTION
+    ]
+    name = key.name or shorten(f"{mapping.table}_{'_'.join(columns)}_fkey")
+    return Reference(name, tuple(columns), tuple(target), tuple(links), "".join(actions))
+
+
+def document_table(registry: DocumentRegistry, mapping: DocumentMapping[Any], serializer: JsonSerializer) -> SchemaPart:
     """The table and its indexes, equivalent to those of .NET Marten."""
     table = f"{TEMPORARY}.{mapping.table}"
     key = ("tenant_id", "id") if mapping.conjoined else ("id",)
@@ -74,8 +114,11 @@ def document_table(mapping: DocumentMapping[Any], serializer: JsonSerializer) ->
 
     indexes = [
         f"create index {shorten(f'{mapping.table}_idx_{column}')} on {table} ({column})"
-        for column in mapping.duplicated_columns
+        for column, path in mapping.duplicated_columns.items()
+        if path not in mapping.not_indexed
     ]
+    if any(key.field == mapping.id_field and not isinstance(key.references, str) for key in mapping.foreign_keys):
+        indexes.append(f"create index {mapping.table}_idx_id on {table} (id)")
     for index in mapping.indexes:
         kind = "uidx" if index.unique else "idx"
         name = index.name or f"{mapping.table}_{kind}_{''.join(field.replace('.', '_') for field in index.fields)}"
@@ -87,6 +130,9 @@ def document_table(mapping: DocumentMapping[Any], serializer: JsonSerializer) ->
         indexes.append(f"create index {mapping.table}_idx_mt_doc_type on {table} (mt_doc_type)")
     if mapping.soft_deleted:
         indexes.append(f"create index {mapping.table}_idx_mt_deleted on {table} (mt_deleted)")
+    references = tuple(_reference(registry, mapping, key, serializer) for key in mapping.foreign_keys)
+    if len({reference.name for reference in references}) < len(references):
+        raise ConfigurationError(f"two foreign keys of {mapping.model.__name__} have the same name; give one another")
     return SchemaPart(
         (f"create table {table} ({body}, {primary_key})", *indexes),
         table=mapping.table,
@@ -95,17 +141,22 @@ def document_table(mapping: DocumentMapping[Any], serializer: JsonSerializer) ->
             for column, path in mapping.duplicated_columns.items()
         },
         ignored_indexes=mapping.ignored_indexes,
+        references=references,
     )
 
 
 async def open_table[T: Any](
-    connection: AsyncConnection[Any], mapping: DocumentMapping[T], options: StoreOptions, serializer: JsonSerializer
+    connection: AsyncConnection[Any],
+    registry: DocumentRegistry,
+    mapping: DocumentMapping[T],
+    options: StoreOptions,
+    serializer: JsonSerializer,
 ) -> DocumentTable[T]:
     """Find the table, create or update it if the options allow, and check that it fits the mapping."""
     if options.auto_create is not AutoCreate.CREATE_ONLY or not await table_exists(
         connection, options.schema, mapping.table
     ):
-        parts = document_parts(mapping, options, serializer)
+        parts = document_parts(registry, mapping, options, serializer)
         await bring_up_to_date(connection, options.schema, parts, options.auto_create)
 
     query = """

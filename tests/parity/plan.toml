@@ -12,6 +12,7 @@ ported = [
     "DaemonErrorHandlingCompliance",
     "DocumentCommitListenerCompliance",
     "DocumentDeleteCompliance",
+    "DocumentForeignKeyCompliance",
     "DocumentHierarchyCompliance",
     "DocumentIdentityAssignmentCompliance",
     "DocumentLoadAndStoreCompliance",

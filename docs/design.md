@@ -515,6 +515,10 @@ sources at most, and refuses some conditions after an outer join; PyMarten has n
 the document available. In .NET, operators after `Take` work on that page. SQLAlchemy does not agree, so PyMarten
 refuses them unless `from_self()` comes first. A second `order_by()` adds to the first, also as in SQLAlchemy.
 
+With foreign keys, `save_changes` writes a document after those it refers to, and deletes it before them. Changes to one
+document always keep their order. .NET puts all deletes first, so it cannot delete an author in the same session that
+moves the last book to another one. Python can.
+
 `session.patch(Order, id)` and `patch_where(Order, *conditions)` change parts of documents with Marten's own SQL
 functions, and then refresh the duplicated columns. The methods are those of .NET, except that `where=`, `key=` and
 `every=` replace overloads, and `remove_where` and `remove_key` have names of their own.

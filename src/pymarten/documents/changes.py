@@ -1,9 +1,11 @@
 """Changes to documents that wait for `save_changes`."""
 
+from collections import defaultdict
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import date
 from enum import Enum, auto
+from heapq import heapify, heappop, heappush
 from itertools import groupby
 from typing import Any
 from uuid import UUID, uuid7
@@ -14,7 +16,7 @@ from psycopg.errors import UniqueViolation
 from psycopg.rows import tuple_row
 from pydantic import BaseModel
 
-from pymarten.documents.mapping import Concurrency, DocumentMapping, plain
+from pymarten.documents.mapping import Concurrency, DocumentMapping, DocumentRegistry, plain
 from pymarten.documents.patching import Patch
 from pymarten.documents.query import Query, Reader, table_clause
 from pymarten.documents.storage import DocumentId, has_numeric_id, known_version, remember_version, set_id
@@ -132,7 +134,7 @@ class DocumentChanges:
         self._given.clear()
         async with connection.cursor(row_factory=tuple_row) as cursor:
             # Neighbours that use the same SQL are sent together.
-            for (kind, model), group in groupby(self._pending, key=_kind):
+            for (kind, model), group in groupby(self._in_order(), key=_kind):
                 if kind == "where":
                     for change in group:
                         if isinstance(change, DeleteWhere):
@@ -150,6 +152,42 @@ class DocumentChanges:
                     query = table.hard_delete if deletes[0].hard else table.delete
                     values = [{"id": change.id, "tenant": self._reader.tenant_id} for change in deletes]
                     await cursor.executemany(query, values)
+
+    def _in_order(self) -> Sequence[Change]:
+        """The changes in an order that foreign keys allow, and otherwise that in which they were made."""
+        registry = self._reader.storage.registry
+        roots = {model: registry.mapping_for(model).root for model in {_model(change) for change in self._pending}}
+        present = set(roots.values())
+        needs = {root: _needs(registry, root) & present for root in present}
+        if not any(needs.values()):
+            return self._pending
+        order = _Order(len(self._pending))
+        last: dict[tuple[type[BaseModel], object], int] = {}
+        since: dict[type[BaseModel], list[int]] = defaultdict(list)
+        for i, change in enumerate(self._pending):
+            root = roots[_model(change)]
+            deletes = _deletes(change)
+            # Changes to the same document stay in order, and those with conditions can be about any document.
+            document_id = None
+            if isinstance(change, WriteDocument):
+                document_id = self.id_of(change.document)
+            elif isinstance(change, DeleteDocument):
+                document_id = plain(change.id)
+            before = since[root] if document_id is None else [last.get((root, key), i) for key in (document_id, None)]
+            for other in before:
+                order.add(other, i)
+            if document_id is None:
+                since[root] = []
+            last[root, document_id] = i
+            since[root].append(i)
+            # What it needs is written first, and deleted last.
+            for other_type in needs[root]:
+                if not deletes:
+                    order.add(("written", other_type), i)
+                order.add(i, ("done", root, other_type))
+                order.add(("done", root, other_type), ("deletable", other_type))
+            order.add(("deletable", root), i) if deletes else order.add(i, ("written", root))
+        return [self._pending[i] for i in order.sorted()]
 
     def saved(self) -> None:
         """Tell the documents their new versions, now that the transaction is committed."""
@@ -273,6 +311,66 @@ class DocumentChanges:
                     "tenant": self._reader.tenant_id,
                 },
             )
+
+
+def _model(change: Change) -> type[BaseModel]:
+    return type(change.document) if isinstance(change, WriteDocument) else change.model
+
+
+def _deletes(change: Change) -> bool:
+    if isinstance(change, DeleteWhere):
+        return change.deletion is not Deletion.UNDO_DELETE
+    return isinstance(change, DeleteDocument)
+
+
+def _needs(registry: DocumentRegistry, model: type[BaseModel]) -> set[type[BaseModel]]:
+    """The types that a type refers to, directly or not. Those that also refer to it do not help to find an order."""
+
+    def reachable(start: type[BaseModel]) -> set[type[BaseModel]]:
+        found: set[type[BaseModel]] = set()
+        waiting = [start]
+        while waiting:
+            for mapping in registry.referenced_by(registry.mapping_for(waiting.pop())):
+                if mapping.model not in found:
+                    found.add(mapping.model)
+                    waiting.append(mapping.model)
+        return found
+
+    return {other for other in reachable(model) if model not in reachable(other)}
+
+
+class _Order:
+    """Sorts numbers by what must come before what, keeping them in their own order wherever that allows it."""
+
+    def __init__(self, count: int) -> None:
+        self._count = count
+        self._after: dict[object, list[object]] = defaultdict(list)
+        self._waiting: dict[object, int] = dict.fromkeys(range(count), 0)
+
+    def add(self, first: object, then: object) -> None:
+        if first != then:
+            self._after[first].append(then)
+            self._waiting.setdefault(first, 0)
+            self._waiting[then] = self._waiting.get(then, 0) + 1
+
+    def sorted(self) -> list[int]:
+        result: list[int] = []
+        ready = [i for i in range(self._count) if not self._waiting[i]]
+        heapify(ready)
+        others = [node for node, waiting in self._waiting.items() if not waiting and not isinstance(node, int)]
+        while ready or others:
+            node = others.pop() if others else heappop(ready)
+            if isinstance(node, int):
+                result.append(node)
+            for then in self._after[node]:
+                self._waiting[then] -= 1
+                if not self._waiting[then]:
+                    if isinstance(then, int):
+                        heappush(ready, then)
+                    else:
+                        others.append(then)
+        # Nothing fits if the changes depend on each other, so then the caller's order has to do.
+        return result if len(result) == self._count else list(range(self._count))
 
 
 def _kind(change: Change) -> tuple[object, type[BaseModel]]:

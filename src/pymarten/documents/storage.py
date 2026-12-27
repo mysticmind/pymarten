@@ -83,7 +83,9 @@ class DocumentStorage:
             if model not in self._tables:
                 # Not from the pool, because every connection in it may belong to a session that waits for this.
                 async with await AsyncConnection.connect(self._conninfo) as connection:
-                    self._tables[model] = await open_table(connection, mapping, self.options, self.serializer)
+                    self._tables[model] = await open_table(
+                        connection, self.registry, mapping, self.options, self.serializer
+                    )
         return self._tables[model]
 
     def forget_tables(self) -> None:

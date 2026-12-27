@@ -131,7 +131,9 @@ class MartenStorage:
             if model is not DeadLetterEvent:
                 mapping = self._documents.mapping_for(model)
                 # Several documents need the same functions.
-                parts += [part for part in document_parts(mapping, options, serializer) if part not in parts]
+                parts += [
+                    part for part in document_parts(self._documents, mapping, options, serializer) if part not in parts
+                ]
         schemas = {options.schema: parts}
         for runnable in (*self._projections.inline, *self._projections.asynchronous):
             if isinstance(runnable, Subscription):

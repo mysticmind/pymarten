@@ -74,6 +74,8 @@ class Table:
     indexes: Mapping[str, TableIndex]
     source: tuple[str, ...] | None = field(default=None, compare=False)
     """The statements to create it with, if not derived from the rest."""
+    references: frozenset[str] = field(default=frozenset(), compare=False)
+    """The foreign keys that these statements leave out."""
 
     @property
     def primary_key(self) -> Constraint | None:

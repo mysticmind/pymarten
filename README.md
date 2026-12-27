@@ -126,6 +126,13 @@ store.documents.register(
 )
 ```
 
+A foreign key makes the database check that another document exists. `save_changes` then puts everything in an order that
+this allows:
+
+```python
+store.documents.register(Invoice, foreign_keys=[ForeignKey("customer_id", Customer, on_delete=CascadeAction.CASCADE)])
+```
+
 `subclasses=[Company, Person]` stores those in the same table. `session.query(Customer)` then finds all of them, each as
 its own class, and `session.query(Person)` only that class.
 

@@ -33,6 +33,19 @@ _NEVER_DROPPED = {
 
 
 @dataclass(frozen=True, slots=True)
+class Reference:
+    """A foreign key. There is no statement for it, because a temporary table can only refer to temporary ones."""
+
+    name: str
+    columns: tuple[str, ...]
+    table: tuple[str, ...]
+    """With its schema, unless that is the one of the referring table."""
+    linked: tuple[str, ...]
+    actions: str = ""
+    """As PostgreSQL writes them."""
+
+
+@dataclass(frozen=True, slots=True)
 class SchemaPart:
     """Objects that belong together, as statements that create them in the schema `pg_temp`."""
 
@@ -42,6 +55,7 @@ class SchemaPart:
     refills: Mapping[str, str] = field(default_factory=dict)
     """For columns that hold a copy of other data: the SQL expression for it."""
     ignored_indexes: frozenset[str] = frozenset()
+    references: tuple[Reference, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -106,6 +120,7 @@ async def plan(
                 )
             ).fetchall()
             wanted = await take_snapshot(connection, temporary, move_to=quoted)
+            references = await _describe_references(connection, schema, parts)
             missing = from_nothing or oid is None
             actual = Snapshot() if missing else await take_snapshot(connection, oid, move_to=quoted, like=wanted)
             pairs = "select format_type(castsource, null), format_type(casttarget, null) from pg_cast"
@@ -117,7 +132,10 @@ async def plan(
 
     _check_supported(schema, wanted, actual)
     wanted = _tolerate(
-        _with_sources(wanted, parts, quoted), actual, parts, creates_only=auto_create is AutoCreate.CREATE_ONLY
+        _with_sources(wanted, parts, quoted, references),
+        actual,
+        parts,
+        creates_only=auto_create is AutoCreate.CREATE_ONLY,
     )
     obstacles = {
         name: reasons
@@ -189,7 +207,37 @@ def _check_supported(schema: str, wanted: Snapshot, actual: Snapshot) -> None:
         raise SchemaMismatchError(f"schema {schema!r} cannot be used as it is: {'; '.join(problems)}")
 
 
-def _with_sources(wanted: Snapshot, parts: Sequence[SchemaPart], schema: str) -> Snapshot:
+async def _describe_references(
+    connection: AsyncConnection[Any], schema: str, parts: Sequence[SchemaPart]
+) -> dict[str, dict[str, Constraint]]:
+    """The foreign keys of each table, as PostgreSQL would describe them."""
+    names = {
+        name
+        for part in parts
+        for reference in part.references
+        for name in (schema, reference.name, *reference.table, *reference.columns, *reference.linked)
+    }
+    if not names:
+        return {}
+    cursor = await connection.execute("select name, quote_ident(name) from unnest(%s::text[]) name", (list(names),))
+    quoted: dict[str, str] = dict(await cursor.fetchall())
+
+    def describe(reference: Reference) -> Constraint:
+        target = ".".join(quoted[name] for name in (schema, *reference.table)[-2:])
+        columns, linked = (", ".join(quoted[name] for name in names) for names in (reference.columns, reference.linked))
+        definition = f"FOREIGN KEY ({columns}) REFERENCES {target}({linked}){reference.actions}"
+        return Constraint(quoted[reference.name], "f", definition, frozenset(reference.columns))
+
+    return {
+        part.table: {reference.name: describe(reference) for reference in part.references}
+        for part in parts
+        if part.table is not None
+    }
+
+
+def _with_sources(
+    wanted: Snapshot, parts: Sequence[SchemaPart], schema: str, references: Mapping[str, Mapping[str, Constraint]]
+) -> Snapshot:
     """Add what PostgreSQL does not know about the tables."""
     tables = dict(wanted.tables)
     for part in parts:
@@ -200,7 +248,9 @@ def _with_sources(wanted: Snapshot, parts: Sequence[SchemaPart], schema: str) ->
         tables[part.table] = replace(
             table,
             columns={name: replace(column, refill=refills.get(name)) for name, column in table.columns.items()},
+            constraints={**table.constraints, **references.get(part.table, {})},
             source=tuple(rename_schema(statement, schema) for statement in part.statements),
+            references=frozenset(references.get(part.table, ())),
         )
     return replace(wanted, tables=tables)
 
@@ -350,8 +400,8 @@ class _Changes:
         return [
             f"alter table {self._table(table)} add constraint {constraint.name} {constraint.definition}"
             for name, table in self._new.tables.items()
-            if not (name in made and table.source)
             for key, constraint in table.constraints.items()
+            if not (name in made and table.source and key not in table.references)
             if constraint.kind == "f" and not (name in self._altered and self._keeps(name, key, constraint))
         ]
 

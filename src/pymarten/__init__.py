@@ -1,6 +1,6 @@
 """Marten for Python: a document database and event store on PostgreSQL."""
 
-from pymarten.documents.mapping import Concurrency, Index, Int64
+from pymarten.documents.mapping import CascadeAction, Concurrency, ForeignKey, Index, Int64
 from pymarten.documents.patching import Patch
 from pymarten.documents.query import DocumentMetadata, Page, Query
 from pymarten.errors import (
@@ -72,6 +72,7 @@ __all__ = [
     "Archived",
     "ArchivedStreamError",
     "AutoCreate",
+    "CascadeAction",
     "Casing",
     "ChangeListener",
     "ChangeSet",
@@ -99,6 +100,7 @@ __all__ = [
     "EventSlice",
     "EventStream",
     "FlatTableProjection",
+    "ForeignKey",
     "Index",
     "Int64",
     "JsonOptions",

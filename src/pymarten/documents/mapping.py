@@ -55,6 +55,40 @@ class Index:
         object.__setattr__(self, "name", name)
 
 
+class CascadeAction(Enum):
+    """What happens to a document when the one it refers to is deleted, or gets another id."""
+
+    NO_ACTION = "no action"
+    """The database refuses the change."""
+    RESTRICT = "restrict"
+    CASCADE = "cascade"
+    """The document is deleted too, or its column changes too."""
+    SET_NULL = "set null"
+    """The column is emptied. The field in the JSON is not, so only use this if it does not matter there."""
+    SET_DEFAULT = "set default"
+
+
+@dataclass(frozen=True, slots=True)
+class ForeignKey:
+    """A field that must hold the id of an existing document, or be `None`::
+
+        store.documents.register(Issue, foreign_keys=[ForeignKey("assignee_id", User)])
+
+    It can also refer to a table that Marten does not know: ``ForeignKey("bug_id", "bugtracker.bugs.id")``.
+    """
+
+    field: str
+    references: type[BaseModel] | str
+    """A document type, or a column as ``schema.table.column``. The schema is the store's if it is left out."""
+    on_delete: CascadeAction = CascadeAction.NO_ACTION
+    on_update: CascadeAction = CascadeAction.NO_ACTION
+    name: str | None = None
+
+    def __post_init__(self) -> None:
+        if isinstance(self.references, str) and self.references.count(".") not in (1, 2):
+            raise ConfigurationError(f"{self.references!r} is not a column; write it as schema.table.column")
+
+
 def unwrap(annotation: Any, metadata: Iterable[Any] = ()) -> tuple[Any, bool]:  # noqa: ANN401
     """The type inside `Annotated`, aliases, `| None` and value types, and whether it is marked as `Int64`."""
     big = any(item is type_is_bigint for item in metadata)
@@ -142,6 +176,9 @@ class DocumentMapping[T: BaseModel]:
     """Whether a projection writes these documents, with the version of the stream as their revision."""
     hierarchy: tuple[tuple[type[BaseModel], str], ...] | None = None
     """The classes that share the table, starting with the base class, and what their rows are marked with."""
+    foreign_keys: tuple[ForeignKey, ...] = ()
+    not_indexed: frozenset[str] = frozenset()
+    """Those of the duplicated fields that have no index."""
 
     @property
     def root(self) -> type[BaseModel]:
@@ -247,6 +284,15 @@ class DocumentRegistry:
         self._projected: dict[type[BaseModel], int] = {}
         """The documents that projections write, with the version of the projection."""
 
+    def referenced_by(self, mapping: DocumentMapping[Any]) -> list[DocumentMapping[Any]]:
+        """The document types that a type has foreign keys to, each with the settings of its table."""
+        models = dict.fromkeys(key.references for key in mapping.foreign_keys if not isinstance(key.references, str))
+        return list({found.table: found for found in map(self.table_of, models)}.values())
+
+    def table_of(self, model: type[BaseModel]) -> DocumentMapping[Any]:
+        """The settings of the table that a class is in, which are those of its base class."""
+        return self.mapping_for(self.mapping_for(model).root)
+
     @property
     def has_tenants(self) -> bool:
         return any(mapping.conjoined for mapping in self._mappings.values())
@@ -284,6 +330,7 @@ class DocumentRegistry:
         dotnet_type: str | None = None,
         ignored_indexes: Iterable[str] = (),
         subclasses: Iterable[type[T]] | Mapping[type[T], str | None] | None = None,
+        foreign_keys: Iterable[ForeignKey] = (),
     ) -> None:
         """Choose how a document type is stored. The settings must match those of any .NET store on the same database.
 
@@ -297,8 +344,9 @@ class DocumentRegistry:
         - `dotnet_type` is the full name of the .NET class, if .NET needs to see it.
         - `ignored_indexes` are the names of indexes that others have added, and that must stay when tables are updated.
         - `subclasses` are stored in the same table. Loading or querying one class also finds its subclasses, each
-          document as what it was stored as. A mapping can give them
-          other names than those .NET would.
+          document as what it was stored as. A mapping can give them other names than those .NET would.
+        - `foreign_keys` are fields that refer to other documents. They are duplicated as well. `save_changes` writes
+          documents after those that they refer to.
         """
         if model in self._mappings or model in self._subclasses:
             raise ConfigurationError(f"{model.__name__} is already registered or in use")
@@ -312,7 +360,12 @@ class DocumentRegistry:
                 raise ConfigurationError(f"{model.__name__} is a snapshot, which cannot have subclasses")
         hierarchy = None if subclasses is None else self._hierarchy(model, subclasses)
         models = [member for member, _ in hierarchy or ()] or [model]
-        indexes, duplicated = tuple(indexes), tuple(duplicated)
+        indexes, duplicated, foreign_keys = tuple(indexes), tuple(duplicated), tuple(foreign_keys)
+        referring = [key.field for key in foreign_keys if key.field != id_field]
+        external = {key.field for key in foreign_keys if isinstance(key.references, str)}
+        internal = {key.field for key in foreign_keys if not isinstance(key.references, str)}
+        not_indexed = external - internal - set(duplicated)
+        duplicated = tuple(dict.fromkeys((*duplicated, *referring)))
         for path in (*duplicated, *(field for index in indexes for field in index.fields)):
             _check_path(_owner_of(models, path), path)
         has_version = concurrency is not Concurrency.NONE and version_field in model.model_fields
@@ -340,6 +393,8 @@ class DocumentRegistry:
             ignored_indexes=frozenset(ignored_indexes),
             projected=model in self._projected,
             hierarchy=hierarchy,
+            foreign_keys=foreign_keys,
+            not_indexed=frozenset(not_indexed),
         )
         if len(mapping.table) > MAX_IDENTIFIER:
             raise ConfigurationError(f"{mapping.table} is too long for a table name; give {model.__name__} an alias")
