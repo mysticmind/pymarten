@@ -55,6 +55,7 @@ ported = [
     "StrongTypedDocumentIdCompliance",
     "StrongTypedIdentityCompliance",
     "SubscriptionCompliance",
+    "UpcastingCompliance",
 ]
 
 [phases]

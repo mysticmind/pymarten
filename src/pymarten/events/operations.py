@@ -79,7 +79,7 @@ class QueryEventStore:
         rows = await self._fetch_events(
             conditions, {"id": stream_id, "version": version, "timestamp": timestamp, "from_version": from_version}
         )
-        return [self._context.read_event(row) for row in rows]
+        return [await self._context.read_event(row) for row in rows]
 
     async def fetch_stream_state(self, stream_id: StreamId) -> StreamState | None:
         """A summary of the stream, or `None` if there is no such stream."""
@@ -101,7 +101,8 @@ class QueryEventStore:
     def query_raw_event_data_only[E: BaseModel](self, event_type: type[E]) -> EventQuery[E]:
         """Search the events of one type by their data, and get only that data.
 
-        Conditions can use the fields of the event type, and those of `Event`.
+        Conditions can use the fields of the event type, and those of `Event`. Older events that are read as this type
+        because of an `upcast` are not found, because the database does not have these fields for them.
         """
         return EventQuery(self._reader, self._context, self._session, event_type)
 
@@ -116,7 +117,7 @@ class QueryEventStore:
     async def load(self, event_id: UUID, event_type: type[BaseModel] = BaseModel) -> Event[Any] | None:
         """One event by its own id, or `None` if there is no such event of that type."""
         for row in await self._fetch_events([sql.SQL("id = %(id)s")], {"id": event_id}):
-            event = self._context.read_event(row)
+            event = await self._context.read_event(row)
             if isinstance(event.data, event_type):
                 return event
         return None

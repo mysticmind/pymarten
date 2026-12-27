@@ -325,7 +325,7 @@ class BaseQuery[T]:
         source = await self._open()
         statement = self._ordered()._statement(source, self._columns(source))
         rows = await self._reader.fetch(statement, source.contents, self._settings)
-        return [self._read(source, row) for row in rows]
+        return await self._read_all(source, rows)
 
     async def to_page(self, number: int, size: int) -> Page[T]:
         """One page of the results, starting at 1, and the number of results in total."""
@@ -526,6 +526,9 @@ class BaseQuery[T]:
             if isinstance(argument, Field) and argument.annotation is int:
                 return int(value)  # PostgreSQL adds bigints up to a decimal.
         return value
+
+    async def _read_all(self, source: Source, rows: Sequence[tuple[Any, ...]]) -> list[Any]:
+        return [self._read(source, row) for row in rows]
 
     async def _at_most(self, count: int, columns: list[sa.ColumnElement[Any]] | None = None) -> list[Any]:
         query = self.limit(count if self._limit is None else min(count, self._limit))

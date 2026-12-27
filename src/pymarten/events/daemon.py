@@ -541,7 +541,7 @@ class ProjectionDaemon:
         unreadable: list[Failure] = []
         async with connection.cursor(row_factory=dict_row) as cursor:
             await cursor.execute(sql.SQL(_LOAD_STREAM).format(events=self._context.table("mt_events")), values)
-            return self._read(await cursor.fetchall(), unreadable), unreadable
+            return await self._read(await cursor.fetchall(), unreadable), unreadable
 
     async def _answer_requests(self, connect: _Connect, shard: _Shard) -> None:
         """Do what other processes, or operators of .NET, asked for."""
@@ -837,13 +837,13 @@ class ProjectionDaemon:
         async with connection.cursor(row_factory=dict_row) as cursor:
             await cursor.execute(query, values)
             rows = await cursor.fetchall()
-        return EventRange(after, rows[-1]["seq_id"] if len(rows) == limit else up_to, self._read(rows, failures))
+        return EventRange(after, rows[-1]["seq_id"] if len(rows) == limit else up_to, await self._read(rows, failures))
 
-    def _read(self, rows: list[DictRow], failures: list[Failure] | None) -> list[Event[Any]]:
+    async def _read(self, rows: list[DictRow], failures: list[Failure] | None) -> list[Event[Any]]:
         events = []
         for row in rows:
             try:
-                events.append(self._context.read_event(row))
+                events.append(await self._context.read_event(row))
             except SerializationError as error:
                 if failures is None:
                     raise

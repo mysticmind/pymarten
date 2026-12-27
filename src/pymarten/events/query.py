@@ -1,5 +1,6 @@
 """Queries for events and streams."""
 
+from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any, Self, cast, override
 
 import sqlalchemy as sa
@@ -133,7 +134,7 @@ class EventQuery[T](_RecordQuery[T]):
             table=table,
             contents=RecordSource(self._model, Event, self._unavailable()),
             columns=[sa.literal_column(f"{DOCUMENT}.data::text"), *(table.c[name] for name in _EVENT_COLUMNS)],
-            read=self._read_event,
+            read=lambda row: dict(zip(("json", *_EVENT_COLUMNS), row, strict=True)),
             clauses=clauses,
         )
 
@@ -143,9 +144,13 @@ class EventQuery[T](_RecordQuery[T]):
             reasons |= dict.fromkeys(("correlation_id", "causation_id", "user_name"), _NOT_RECORDED)
         return reasons
 
-    def _read_event(self, row: tuple[Any, ...]) -> Any:  # noqa: ANN401
-        event = self._context.read_event(dict(zip(("json", *_EVENT_COLUMNS), row, strict=True)))
-        return event.data if self._data else event
+    @override
+    async def _read_all(self, source: Source, rows: Sequence[tuple[Any, ...]]) -> list[Any]:
+        found = await super()._read_all(source, rows)
+        if self._selection:
+            return found
+        events = [await self._context.read_event(row) for row in found]
+        return [event.data for event in events] if self._data else events
 
     @override
     def _ordered(self) -> Self:

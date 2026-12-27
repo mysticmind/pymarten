@@ -1,8 +1,11 @@
 """What every session of a store shares about events."""
 
 import asyncio
+import inspect
+import json
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
+from decimal import Decimal
 from typing import Any
 
 from psycopg import AsyncConnection, sql
@@ -10,7 +13,7 @@ from psycopg.rows import DictRow
 from pydantic import BaseModel
 
 from pymarten.connection import Connect
-from pymarten.errors import ConfigurationError, MartenError
+from pymarten.errors import ConfigurationError, MartenError, SerializationError
 from pymarten.events.model import Event, StreamState, label
 from pymarten.events.projections import ProjectionRegistry
 from pymarten.events.registry import EventRegistry
@@ -60,19 +63,33 @@ class EventStoreContext:
             self._tables.add(name)
         return True
 
-    def read_event(self, row: DictRow) -> Event[Any]:
+    async def read_event(self, row: DictRow) -> Event[Any]:
         """An event from its row, which must also have the data as text in a column called ``json``."""
         try:
-            data = self._read_data(row)
+            data = await self._read_data(row)
         except MartenError as error:
             error.add_note(f"while reading {label(self.describe_event(row, None))}")
             raise
         return self.describe_event(row, data)
 
-    def _read_data(self, row: DictRow) -> BaseModel:
+    async def _read_data(self, row: DictRow) -> BaseModel:
         if row["bdata"] is not None:
             raise ConfigurationError(f"event {row['seq_id']} has a binary payload, which is not supported yet")
-        return self.serializer.loads(self.registry.type_for(row["type"]), row["json"])
+        upcaster = self.registry.upcaster_for(row["type"])
+        if upcaster is None:
+            return self.serializer.loads(self.registry.type_for(row["type"]), row["json"])
+        old: Any = json.loads(row["json"], parse_float=Decimal)
+        if upcaster.source is not None:
+            old = self.serializer.loads(upcaster.source, row["json"])
+        try:
+            data = upcaster.transform(old)
+            if inspect.isawaitable(data):
+                data = await data
+        except Exception as error:
+            raise SerializationError(f"the upcast to {upcaster.target.__name__} failed: {error!r}") from error
+        if not isinstance(data, upcaster.target):
+            raise SerializationError(f"the upcast to {upcaster.target.__name__} returned {data!r}")
+        return data
 
     def describe_event(self, row: DictRow, data: BaseModel | None) -> Event[Any]:
         """An event from its row, with data that was read elsewhere, or could not be read."""

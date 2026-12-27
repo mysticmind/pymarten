@@ -315,6 +315,7 @@ elsewhere must bear repetition. `controller.record_dead_letter_event` skips an e
 repeats them.
 
 An application that only reads must name its event types first: `store.events.register(OrderPlaced, OrderShipped)`.
+When an event type has changed, `store.events.upcast(OldOrderPlaced, OrderPlaced, convert)` reads the old events as new ones.
 
 ## Listening to changes
 

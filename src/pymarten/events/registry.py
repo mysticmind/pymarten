@@ -1,6 +1,8 @@
 """The event types a store knows, and their stored names."""
 
-from collections.abc import Iterable
+from collections.abc import Awaitable, Callable, Iterable
+from dataclasses import dataclass
+from typing import Any, overload
 
 from pydantic import BaseModel
 
@@ -9,8 +11,19 @@ from pymarten.events.model import Archived, SyntheticEvent
 from pymarten.naming import type_alias
 
 
+@dataclass(frozen=True, slots=True)
+class Upcaster:
+    """How to read events of an old type as another one."""
+
+    source: type[BaseModel] | None
+    """The class of the old events, unless the function takes their JSON."""
+    target: type[BaseModel]
+    transform: Callable[[Any], BaseModel | Awaitable[BaseModel]]
+
+
 class EventRegistry:
     def __init__(self) -> None:
+        self._upcasters: dict[str, Upcaster] = {}
         self._by_alias: dict[str, type[BaseModel]] = {}
         self._by_type: dict[type[BaseModel], str] = {}
         self.register(Archived)
@@ -29,6 +42,11 @@ class EventRegistry:
         """Register an event type under the name it has in a .NET store."""
         if issubclass(event_type, SyntheticEvent):
             raise ConfigurationError(f"{event_type.__name__} only exists within a composite projection")
+        if alias in self._upcasters and self._upcasters[alias].source is not event_type:
+            raise ConfigurationError(
+                f"stored events of type {alias!r} are the old form of {self._upcasters[alias].target.__name__}, so"
+                f" {event_type.__name__} needs another name; register it with register_as()"
+            )
         if self._by_alias.get(alias, event_type) is not event_type:
             raise ConfigurationError(f"event type {alias!r} is already registered as {self._by_alias[alias].__name__}")
         if self._by_type.get(event_type, alias) != alias:
@@ -36,12 +54,62 @@ class EventRegistry:
         self._by_alias[alias] = event_type
         self._by_type[event_type] = alias
 
+    @overload
+    def upcast[Old: BaseModel, New: BaseModel](
+        self,
+        old: type[Old],
+        new: type[New],
+        transform: Callable[[Old], New | Awaitable[New]],
+        *,
+        alias: str | None = None,
+    ) -> None: ...
+    @overload
+    def upcast[New: BaseModel](
+        self, old: str, new: type[New], transform: Callable[[dict[str, Any]], New | Awaitable[New]]
+    ) -> None: ...
+    def upcast(
+        self,
+        old: type[BaseModel] | str,
+        new: type[BaseModel],
+        transform: Callable[[Any], Any],
+        *,
+        alias: str | None = None,
+    ) -> None:
+        """Read stored events of an old type as a new one::
+
+            store.events.upcast(CartOpened, CartStarted, lambda old: CartStarted(id=old.id, status="open"))
+
+        The old events stay as they are, and nothing else sees them any more. If their class is gone, give the name that
+        they are stored under instead. The function then receives their JSON::
+
+            store.events.upcast("cart_opened", CartStarted, lambda old: CartStarted(id=old["Id"], status="open"))
+
+        The function can be async, but it is called for every event that is read, so it should be fast. If both
+        classes have the same name, store the new one under another: ``register_as("cart_opened_v2", CartOpened)``.
+        The `alias` is the name that the old events are stored under, if that is not the usual one for their class.
+        """
+        source = None if isinstance(old, str) else old
+        name = old if isinstance(old, str) else alias or self._by_type.get(old) or type_alias(old.__name__)
+        if name in self._upcasters:
+            raise ConfigurationError(f"there is already an upcast for event type {name!r}")
+        if self._by_alias.get(name, source) is not source:
+            raise ConfigurationError(
+                f"event type {name!r} is already registered as {self._by_alias[name].__name__}; use register_as() to"
+                " give that another name"
+            )
+        self._upcasters[name] = Upcaster(source, new, transform)
+        self.register_missing([new])
+
+    def upcaster_for(self, alias: str) -> Upcaster | None:
+        return self._upcasters.get(alias)
+
     def register_missing(self, types: Iterable[type[BaseModel]]) -> None:
         """Register the event types an aggregate uses, unless their names are taken."""
         for event_type in types:
             if issubclass(event_type, SyntheticEvent):
                 continue
-            if event_type not in self._by_type and type_alias(event_type.__name__) not in self._by_alias:
+            alias = type_alias(event_type.__name__)
+            if event_type not in self._by_type and alias not in self._by_alias and alias not in self._upcasters:
                 self.register(event_type)
 
     def alias_for(self, event_type: type[BaseModel]) -> str:
@@ -51,8 +119,9 @@ class EventRegistry:
         return self._by_type[event_type]
 
     def aliases_of(self, types: tuple[type, ...]) -> list[str]:
-        """The stored names of all registered event types that derive from any of these."""
-        return [alias for alias, event_type in self._by_alias.items() if issubclass(event_type, types)]
+        """The stored names of all event types that are read as one that derives from any of these."""
+        known = self._by_alias | {alias: upcaster.target for alias, upcaster in self._upcasters.items()}
+        return [alias for alias, event_type in known.items() if issubclass(event_type, types)]
 
     def type_for(self, alias: str) -> type[BaseModel]:
         try:
