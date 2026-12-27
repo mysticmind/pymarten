@@ -24,6 +24,7 @@ from pymarten.errors import (
     DocumentAlreadyExistsError,
     DocumentNotFoundError,
     DocumentVersionError,
+    DuplicateNaturalKeyError,
     EmptyEventStreamError,
     EventNotFoundError,
     MartenError,
@@ -45,6 +46,7 @@ from pymarten.events.binary import EventBinarySerializer, binary_event
 from pymarten.events.daemon import DaemonMode, DaemonOptions, ProjectionDaemon, ProjectionProgress
 from pymarten.events.flat_tables import FlatTableProjection, RowChanges
 from pymarten.events.model import Archived, Compacted, Event, NewEvent, ProjectionDeleted, StreamState, Updated
+from pymarten.events.natural_keys import MappedNaturalKey, NaturalKey, natural_key_source
 from pymarten.events.operations import EventStream
 from pymarten.events.parking import ParkedIdentity, ParkedOutcome, ParkedResult
 from pymarten.events.projections import (
@@ -112,6 +114,7 @@ __all__ = [
     "DocumentSession",
     "DocumentStore",
     "DocumentVersionError",
+    "DuplicateNaturalKeyError",
     "Embedder",
     "EmptyEventStreamError",
     "EnumStorage",
@@ -134,6 +137,7 @@ __all__ = [
     "IndexMethod",
     "Int64",
     "JsonOptions",
+    "MappedNaturalKey",
     "MartenError",
     "MartenStorage",
     "MessageBatch",
@@ -143,6 +147,7 @@ __all__ = [
     "Migration",
     "MultiStreamProjection",
     "MultipleDocumentsError",
+    "NaturalKey",
     "NewEvent",
     "NgramIndex",
     "NoDocumentError",
@@ -195,6 +200,7 @@ __all__ = [
     "binary_event",
     "each",
     "fields",
+    "natural_key_source",
     "projects",
     "text_search",
 ]

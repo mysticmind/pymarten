@@ -45,6 +45,10 @@ def applies[F: Callable[..., Any]](method: F) -> F:
     return method
 
 
+def is_applier(method: object) -> bool:
+    return hasattr(method, _APPLIES)
+
+
 @dataclass(frozen=True, slots=True)
 class _Handler:
     call: Callable[..., Any]
@@ -84,20 +88,22 @@ class Signature:
     returns: Any
 
 
-def signature_of(function: Callable[..., Any], owner: type, extra: tuple[int, ...] = (0,), then: str = "") -> Signature:
-    """Read the signature of a method whose first parameter after `self` or `cls` is an event."""
+def signature_of(
+    function: Callable[..., Any], owner: type, extra: tuple[int, ...] = (0,), then: str = "", *, bound: bool = True
+) -> Signature:
+    """Read the signature of a method whose first parameter is an event, after `self` or `cls` if it is bound."""
     where = f"{owner.__name__}.{function.__name__}"
-    parameters = list(inspect.signature(function).parameters)
+    parameters = list(inspect.signature(function).parameters)[1 if bound else 0 :]
     hints = get_type_hints(function)
-    if len(parameters) - 2 not in extra or parameters[1] not in hints:
+    if len(parameters) - 1 not in extra or parameters[0] not in hints:
         raise ConfigurationError(f"{where} must take one event, with a type annotation{then}")
     event_types = []
-    for option in _options(hints[parameters[1]]):
+    for option in _options(hints[parameters[0]]):
         event_type, wants_metadata = event_option(option)
         if not isinstance(event_type, type):
             raise ConfigurationError(f"{where} has an event parameter of type {option}, which is not a class")
         event_types.append((event_type, wants_metadata))
-    return Signature(event_types, len(parameters) - 2, hints.get("return", NoneType))
+    return Signature(event_types, len(parameters) - 1, hints.get("return", NoneType))
 
 
 def _register(handlers: _Handlers, signature: Signature, call: Callable[..., Any], owner: type) -> None:
@@ -145,7 +151,7 @@ class Aggregator[T: BaseModel]:
                 _register(self._create, signature_of(create, owner), partial(create, owner), owner)
             elif name == "should_delete" and inspect.isfunction(member):
                 _register(self._delete, signature_of(member, owner), member, owner)
-            elif hasattr(member, _APPLIES):
+            elif is_applier(member):
                 _register(self._apply, signature_of(member, owner), member, owner)
 
     def _read_projection(self, projection: object) -> None:
@@ -159,7 +165,7 @@ class Aggregator[T: BaseModel]:
             elif name == "should_delete" and inspect.isfunction(member):
                 signature = signature_of(member, owner, (0, 1), then)
                 _register(self._delete, signature, _swapped(member, projection, signature.extra), owner)
-            elif hasattr(member, _APPLIES):
+            elif is_applier(member):
                 signature = signature_of(member, owner, (1,), then)
                 _register(self._apply, signature, _swapped(member, projection, 1), owner)
 
@@ -182,6 +188,25 @@ class Aggregator[T: BaseModel]:
         return isinstance(event.data, self.compacted) or any(
             _find(handlers, event) for handlers in (self._create, self._apply, self._delete)
         )
+
+    @property
+    def required_fields(self) -> set[str]:
+        """The fields that an aggregate cannot be without."""
+        return {name for name, info in self._type.model_fields.items() if info.is_required()}
+
+    def attempt(self, event_type: type, *, creates: bool) -> Callable[[Event[Any]], T | None]:
+        """What the method for this event type makes of an empty aggregate, or creates."""
+        handler = (self._create if creates else self._apply)[event_type]
+
+        def attempt(event: Event[Any]) -> T | None:
+            argument = handler.argument(event)
+            if creates:
+                return handler.call(argument)  # type: ignore[no-any-return]
+            aggregate = self._type.model_construct(id=event.stream_id)
+            result = handler.call(aggregate, argument)
+            return result if handler.returns_aggregate else aggregate
+
+        return attempt
 
     def fold_as(self, identity: object, events: Iterable[Event[Any]], start: T | None = None) -> T | None:
         """Apply events of any streams to the aggregate with this id."""

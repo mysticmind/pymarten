@@ -9,9 +9,10 @@ from uuid import UUID, uuid7
 from psycopg import AsyncConnection, AsyncCursor, sql
 from psycopg.errors import DatabaseError, LockNotAvailable, UniqueViolation
 from psycopg.rows import DictRow, dict_row
-from pydantic import BaseModel
+from pydantic import BaseModel, RootModel
 
 from pymarten.connection import SessionConnection
+from pymarten.documents.mapping import plain
 from pymarten.documents.query import Reader
 from pymarten.errors import (
     ArchivedStreamError,
@@ -25,6 +26,7 @@ from pymarten.errors import (
 from pymarten.events.aggregation import Aggregator
 from pymarten.events.compacting import Compaction, check_progress, write_compaction
 from pymarten.events.context import EventStoreContext
+from pymarten.events.key_lookup import KeyLookup, open_lookups
 from pymarten.events.model import Event, NewEvent, PendingStream, StreamState
 from pymarten.events.projections import AggregateSource, ProjectionLifecycle
 from pymarten.events.query import EventQuery, StreamQuery
@@ -40,6 +42,9 @@ _VERSION_MISMATCH = "MT003"
 
 if TYPE_CHECKING:
     from pymarten.session import DocumentSession, QuerySession
+
+type StreamReference = StreamId | int | RootModel[Any]
+"""The id of a stream, or a natural key of the aggregate."""
 
 _LOCK_TIMEOUT = "30s"
 _STREAM_IDENTITIES = "mt_streams_identity"
@@ -143,14 +148,25 @@ class QueryEventStore:
         aggregator = self._aggregator(aggregate_type)
         return aggregator.fold_to_last_known(await self.fetch_stream(stream_id))
 
-    async def fetch_latest[T: BaseModel](self, aggregate_type: type[T], stream_id: StreamId) -> T | None:
-        """The current state of an aggregate, for reading only.
+    async def fetch_latest[T: BaseModel](self, aggregate_type: type[T], stream_id: StreamReference) -> T | None:
+        """The current state of an aggregate, for reading only. The stream can be given by a `NaturalKey` too.
 
         This is the stored document if the aggregate has an inline snapshot. An async one is completed with the events
         that it does not reflect yet.
         """
-        self._check_identity(stream_id)
-        return await self._current(aggregate_type, stream_id, None)
+        found = await self._find_stream(aggregate_type, stream_id)
+        return await self._current(aggregate_type, found, None) if found is not None else None
+
+    async def _find_stream(self, aggregate_type: type[BaseModel], reference: StreamReference) -> StreamId | None:
+        """The stream with a natural key, if there is one. An id stands for itself."""
+        # First, because this checks the type.
+        key = self._source(aggregate_type).natural_keys.lookups.get(type(reference))
+        if key is None:
+            return self._check_identity(reference)
+        await self._context.prepare()
+        await open_lookups(self._context, self._reader.storage)
+        async with self._connection() as connection:
+            return await KeyLookup(self._context, key).find(connection, self._tenant_id, plain(reference))
 
     async def _current[T: BaseModel](
         self, aggregate_type: type[T], stream_id: StreamId, stream_version: int | None
@@ -197,13 +213,14 @@ class QueryEventStore:
             await cursor.execute(query, {**values, "tenant": self._tenant_id})
             return await cursor.fetchall()
 
-    def _check_identity(self, stream_id: StreamId) -> None:
+    def _check_identity(self, stream_id: StreamReference) -> StreamId:
         identity = self._context.options.stream_identity
         expected = UUID if identity is StreamIdentity.GUID else str
         if not isinstance(stream_id, expected):
             raise ConfigurationError(
                 f"this store has {identity.name} stream ids, so {stream_id!r} must be a {expected.__name__}"
             )
+        return stream_id
 
 
 class EventStream[T: BaseModel]:
@@ -278,8 +295,7 @@ class EventStore(QueryEventStore):
         Saving fails with `StreamAlreadyExistsError` if the id is in use.
         """
         if stream_id is None:
-            guid = uuid7()
-            stream_id = guid if self._context.options.stream_identity is StreamIdentity.GUID else str(guid)
+            stream_id = self._new_stream_id()
         self._check_identity(stream_id)
         if not events:
             raise EmptyEventStreamError(stream_id)
@@ -293,6 +309,10 @@ class EventStore(QueryEventStore):
             )
         )
         return stream_id
+
+    def _new_stream_id(self) -> StreamId:
+        guid = uuid7()
+        return guid if self._context.options.stream_identity is StreamIdentity.GUID else str(guid)
 
     def append(self, stream_id: StreamId, *events: BaseModel | NewEvent[Any]) -> None:
         """Append events, starting the stream if it does not exist."""
@@ -382,9 +402,11 @@ class EventStore(QueryEventStore):
         return True
 
     async def fetch_for_writing[T: BaseModel](
-        self, aggregate_type: type[T], stream_id: StreamId, *, expected_version: int | None = None
+        self, aggregate_type: type[T], stream_id: StreamReference, *, expected_version: int | None = None
     ) -> EventStream[T]:
-        """Load an aggregate in order to append to its stream.
+        """Load an aggregate in order to append to its stream, which can be given by a `NaturalKey` too.
+
+        If there is no such stream, this starts one. With a natural key, the first event must set that.
 
         Saving fails with `ConcurrencyError` if the stream has changed in the meantime. If the caller already knows
         which version it means to change, `expected_version` makes this fail at once when that is not the current one.
@@ -392,12 +414,12 @@ class EventStore(QueryEventStore):
         return await self._fetch_for_writing(aggregate_type, stream_id, expected_version, lock=False)
 
     async def fetch_many_for_writing[T: BaseModel](
-        self, aggregate_type: type[T], stream_ids: Iterable[StreamId]
+        self, aggregate_type: type[T], stream_ids: Iterable[StreamReference]
     ) -> list[EventStream[T]]:
         """Like `fetch_for_writing` for several streams, in the order of their ids. Each keeps its own version."""
         ids = list(stream_ids)
-        if len(set(ids)) < len(ids):
-            raise ValueError("a stream can only be fetched once")
+        if len({plain(stream_id) for stream_id in ids}) < len(ids):
+            raise ValueError("a stream cannot be fetched more than once")
         return [await self.fetch_for_writing(aggregate_type, stream_id) for stream_id in ids]
 
     async def project_latest[T: BaseModel](self, aggregate_type: type[T], stream_id: StreamId) -> T | None:
@@ -416,7 +438,7 @@ class EventStore(QueryEventStore):
         return self._aggregator(aggregate_type).fold(events, current)
 
     async def fetch_for_exclusive_writing[T: BaseModel](
-        self, aggregate_type: type[T], stream_id: StreamId
+        self, aggregate_type: type[T], stream_id: StreamReference
     ) -> EventStream[T]:
         """Like `fetch_for_writing`, but make other writers of this stream wait until this session is done.
 
@@ -428,7 +450,7 @@ class EventStore(QueryEventStore):
 
     @asynccontextmanager
     async def write_to_aggregate[T: BaseModel](
-        self, aggregate_type: type[T], stream_id: StreamId, *, expected_version: int | None = None
+        self, aggregate_type: type[T], stream_id: StreamReference, *, expected_version: int | None = None
     ) -> AsyncGenerator[EventStream[T]]:
         """Fetch a stream for writing, and save the whole session at the end of the block, unless that fails::
 
@@ -441,29 +463,33 @@ class EventStore(QueryEventStore):
 
     @asynccontextmanager
     async def write_exclusively_to_aggregate[T: BaseModel](
-        self, aggregate_type: type[T], stream_id: StreamId
+        self, aggregate_type: type[T], stream_id: StreamReference
     ) -> AsyncGenerator[EventStream[T]]:
         """Like `write_to_aggregate`, but other writers of the stream wait. See `fetch_for_exclusive_writing`."""
         yield await self.fetch_for_exclusive_writing(aggregate_type, stream_id)
         await self._save()
 
     async def _fetch_for_writing[T: BaseModel](
-        self, aggregate_type: type[T], stream_id: StreamId, expected_version: int | None, *, lock: bool
+        self, aggregate_type: type[T], reference: StreamReference, expected_version: int | None, *, lock: bool
     ) -> EventStream[T]:
-        self._check_identity(stream_id)
-        self._aggregator(aggregate_type)  # fails now if the type is not an aggregate
+        found = await self._find_stream(aggregate_type, reference)
+        stream_id = found if found is not None else self._new_stream_id()
         try:
             if lock:
                 async with self._connection() as connection:
                     await connection.execute(sql.SQL("set local lock_timeout = {}").format(_LOCK_TIMEOUT))
             # The version first: if events arrive in between, the save is refused rather than based on old state.
             row = await self._fetch_stream_row(stream_id, lock=lock)
+            # The stream may have lost its natural key while this waited for the lock.
+            while lock and (now := await self._find_stream(aggregate_type, reference)) != found:
+                found, stream_id = now, now if now is not None else self._new_stream_id()
+                row = await self._fetch_stream_row(stream_id, lock=True)
         except LockNotAvailable as error:
             await self._connection.rollback()
             raise StreamLockedError(stream_id) from error
         version = row["version"] if row else 0
         if expected_version is not None and expected_version != version:
-            raise StreamVersionError(stream_id)
+            raise StreamVersionError(plain(reference))
         aggregate = await self._current(aggregate_type, stream_id, version) if row else None
 
         pending = self._pending_stream(stream_id)
@@ -485,6 +511,7 @@ class EventStore(QueryEventStore):
         if self.is_pending:
             await self._context.prepare()
         if self._pending:
+            await open_lookups(self._context, self._reader.storage)
             for projection in self._context.projections.inline:
                 await open_tables(self._reader.storage, projection)
 
@@ -531,6 +558,8 @@ class EventStore(QueryEventStore):
                 self._as_event(stream.id, event, first + i, sequence)
                 for i, (event, sequence) in enumerate(zip(stream.events, sequences, strict=True))
             )
+        for key in self._context.projections.natural_keys:
+            await KeyLookup(self._context, key).claim(cursor, appended)
         return appended
 
     async def finish(self, connection: AsyncConnection[Any]) -> None:

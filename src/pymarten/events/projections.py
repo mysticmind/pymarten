@@ -6,7 +6,7 @@ see `ProjectionRegistry.snapshot`.
 
 import inspect
 from collections.abc import Awaitable, Callable, Iterable, Iterator, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from enum import Enum, auto
 from types import get_original_bases
 from typing import TYPE_CHECKING, Any, get_args, get_origin, override
@@ -21,6 +21,7 @@ from pymarten.events.aggregation import Aggregator, aggregator_for, event_option
 from pymarten.events.base import Projection
 from pymarten.events.flat_tables import TableProjection
 from pymarten.events.model import Archived, Event, SyntheticEvent, without_stream
+from pymarten.events.natural_keys import LookupKey, NaturalKeys, read_natural_keys
 from pymarten.events.registry import EventRegistry
 from pymarten.events.side_effects import EventSlice
 from pymarten.events.subscriptions import Subscription
@@ -342,6 +343,7 @@ class AggregateSource[T: BaseModel]:
     raise_side_effects: Callable[[DocumentSession, EventSlice[T]], Awaitable[None]] | None = None
     version: int = 1
     gate_side_effects_behind_prior_version: bool = True
+    natural_keys: NaturalKeys = field(default_factory=NaturalKeys)
 
     @property
     def event_types(self) -> list[type]:
@@ -383,7 +385,7 @@ class CompositeProjection(Projection):
     def snapshot(self, aggregate: type[BaseModel], *, stage: int = 1) -> None:
         """Keep an aggregate as a document. See `ProjectionRegistry.snapshot`."""
         source = self._registry.snapshot_source(aggregate, ProjectionLifecycle.ASYNC, self.version)
-        self._stages.setdefault(stage, []).append(source)
+        self._add_member(source, stage)
 
     def add(self, projection: Projection, *, stage: int = 1) -> None:
         """Add any kind of projection. It has the version of the composite projection."""
@@ -392,7 +394,15 @@ class CompositeProjection(Projection):
         runnable = self._registry.prepare(
             projection, ProjectionLifecycle.ASYNC, version=self.version, synthetic=stage > 1
         )
-        self._stages.setdefault(stage, []).append(runnable)
+        self._add_member(runnable, stage)
+
+    def _add_member(self, member: SingleProjection, stage: int) -> None:
+        if isinstance(member, AggregateSource) and member.natural_keys.own:
+            raise ConfigurationError(
+                f"{member.aggregate_type.__name__} has a natural key, so its projection cannot be a part of"
+                f" {self.name}; register it on its own, or use a MappedNaturalKey"
+            )
+        self._stages.setdefault(stage, []).append(member)
 
     @property
     def stages(self) -> list[list[SingleProjection]]:
@@ -463,7 +473,7 @@ class ProjectionRegistry:
     ) -> AggregateSource[Any]:
         """Register an aggregate, without deciding what runs it."""
         source = AggregateSource(aggregate.__name__, aggregate, aggregator_for(aggregate), lifecycle, version=version)
-        return self._add_aggregate(source, synthetic=False)
+        return self._add_aggregate(source, None, synthetic=False)
 
     def prepare(
         self, projection: Projection, lifecycle: ProjectionLifecycle, *, version: int, synthetic: bool = False
@@ -505,7 +515,7 @@ class ProjectionRegistry:
                     version,
                     projection.gate_side_effects_behind_prior_version,
                 )
-                return self._add_aggregate(source, synthetic=synthetic and grouping is not None)
+                return self._add_aggregate(source, projection, synthetic=synthetic and grouping is not None)
             case _:
                 raise ConfigurationError(f"{projection.name} must derive from one of the projection classes")
 
@@ -515,7 +525,9 @@ class ProjectionRegistry:
         self._events.register_missing(kind for kind in subscription.event_types if _is_event(kind))
         self.asynchronous.append(subscription)
 
-    def _add_aggregate(self, source: AggregateSource[Any], *, synthetic: bool) -> AggregateSource[Any]:
+    def _add_aggregate(
+        self, source: AggregateSource[Any], projection: Projection | None, *, synthetic: bool
+    ) -> AggregateSource[Any]:
         model = source.aggregate_type
         _check_version(source.name, source.version)
         _check_synthetic(source.name, source.event_types, synthetic=synthetic)
@@ -525,12 +537,42 @@ class ProjectionRegistry:
                 raise ConfigurationError(f"{model.__name__}.id must be a {expected.__name__}, as stream ids are")
         if model in self._aggregates:
             raise ConfigurationError(f"{model.__name__} already has a projection")
+        keys = read_natural_keys(source.aggregator, model, projection, self._owned_key)
+        self._check_natural_keys(source, keys)
+        source = replace(source, natural_keys=keys)
         self._claim(source.name)
         if source.lifecycle is not ProjectionLifecycle.LIVE:
             self._documents.project(model, source.version)
         self._aggregates[model] = source
         self._events.register_missing(source.aggregator.event_types)
         return source
+
+    def _owned_key(self, owner: type) -> LookupKey:
+        for source in self._aggregates.values():
+            if owner in (source.aggregate_type, source.projection_type):
+                if source.natural_keys.own is None:
+                    raise ConfigurationError(f"{owner.__name__} has no NaturalKey, so none can be mapped to it")
+                return source.natural_keys.own
+        raise ConfigurationError(f"register the projection of {owner.__name__} before those that map its natural key")
+
+    def _check_natural_keys(self, source: AggregateSource[Any], keys: NaturalKeys) -> None:
+        name = source.aggregate_type.__name__
+        if keys.lookups and source.grouping is not None:
+            raise ConfigurationError(f"{name} is built from many streams, so it cannot have a natural key")
+        if str in keys.lookups and self._options.stream_identity is StreamIdentity.STRING:
+            raise ConfigurationError(
+                f"the natural key of {name} cannot be told from a stream id: both are a str; make it a RootModel"
+            )
+        for other in self.natural_keys:
+            if keys.own and keys.own.table == other.table:
+                raise ConfigurationError(
+                    f"{name} and {other.aggregate_type.__qualname__} would keep their natural keys in the same table"
+                )
+
+    @property
+    def natural_keys(self) -> list[LookupKey]:
+        """Those that have a table."""
+        return [source.natural_keys.own for source in self._aggregates.values() if source.natural_keys.own]
 
     def _schedule(self, projection: SingleProjection, lifecycle: ProjectionLifecycle | SnapshotLifecycle) -> None:
         if lifecycle in (ProjectionLifecycle.INLINE, SnapshotLifecycle.INLINE):

@@ -192,6 +192,7 @@ Ids are UUIDs, strings, integers or dates. `class CustomerId(RootModel[UUID], fr
 | Find streams | `query_stream_states().where(s.version > 100)`, where `s = fields(StreamState)` |
 | Set a stream aside | `archive_stream(id)`, `unarchive_stream(id)`, or append `Archived(reason="...")` as its last event |
 | Leave out events that were a mistake | `store.mark_events_as_skipped([4711])`, then repair what was built from them with `store.rebuild_single_stream(Order, id)` |
+| Use a business name as id | `fetch_latest(Order, OrderNumber("A-17"))`, and the same for `fetch_for_writing`; see below |
 | Shorten a long stream | `await compact_stream(Order, id, version=1000)` replaces its events up to there by one with a snapshot. If .NET reads the stream, it needs `opts.Events.AddEventType<Compacted<Order>>()` |
 | Delete a stream for good | `tombstone_stream(id)`; documents built from it stay, unless you delete them too |
 | Read | `fetch_stream(id)`, `aggregate_stream(Order, id, version=3)`, `fetch_stream_state(id)` |
@@ -202,6 +203,27 @@ date in the same transaction as its events:
 ```python
 store.projections.snapshot(Order, SnapshotLifecycle.INLINE)
 ```
+
+An aggregate can have a natural key, such as an order number, to find its stream by. Mark the field, and the methods that
+set it:
+
+```python
+class OrderNumber(RootModel[str], frozen=True):
+    pass
+
+
+class Order(BaseModel):
+    id: UUID
+    number: Annotated[OrderNumber, NaturalKey()]
+
+    @natural_key_source
+    @classmethod
+    def create(cls, event: Event[OrderPlaced]) -> Order:
+        return cls(id=event.stream_id, number=event.data.number)
+```
+
+Two streams cannot have the same key: saving then fails with `DuplicateNaturalKeyError`. Another aggregate of the same
+stream can use the key too, with `Annotated[OrderNumber, MappedNaturalKey(Order)]`.
 
 Projections can also be classes. Register them with `store.projections.add(..., ProjectionLifecycle.INLINE)`:
 

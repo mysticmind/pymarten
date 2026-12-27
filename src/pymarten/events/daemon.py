@@ -30,7 +30,9 @@ from pymarten.events.base import shard_name
 from pymarten.events.context import EventStoreContext
 from pymarten.events.flat_tables import TableProjection
 from pymarten.events.high_water import HighWaterDetector
+from pymarten.events.key_lookup import KeyLookup, open_lookups
 from pymarten.events.model import Event
+from pymarten.events.natural_keys import LookupKey
 from pymarten.events.parking import Failure, ParkedAction, ParkedIdentity, ParkedOutcome, ParkedResult, ParkingLot
 from pymarten.events.projections import AggregateSource, CompositeProjection, Runnable, SingleProjection, members_of
 from pymarten.events.runner import is_own_fault, open_tables
@@ -350,6 +352,24 @@ class ProjectionDaemon:
                 position = page.sequence_ceiling
             if not inline:
                 await self._record(connection, runnable, position)
+            if isinstance(runnable, AggregateSource) and runnable.natural_keys.own:
+                await self._rebuild_keys(connection, runnable, runnable.natural_keys.own)
+
+    async def _rebuild_keys(
+        self, connection: AsyncConnection[Any], source: AggregateSource[Any], key: LookupKey
+    ) -> None:
+        """Find the natural keys again.
+
+        Every save updates them, so this needs all events, not only those that the projection has reached. It comes
+        last, because saves that change these keys wait from now on.
+        """
+        lookup = KeyLookup(self._context, key)
+        await lookup.clear(connection)
+        position, last = 0, await _last_event(self._context, connection)
+        while position < last:
+            page = await self._load(connection, source, position, last, types=key.event_types)
+            await lookup.replay(connection, page.events)
+            position = page.sequence_ceiling
 
     async def _tear_down(self, connection: AsyncConnection[Any], projection: SingleProjection, version: int) -> None:
         tables = [await self._storage.table(model) for model in projection.teardown_documents()]
@@ -693,6 +713,7 @@ class ProjectionDaemon:
     async def _prepare(self, projection: Runnable | Subscription) -> None:
         """Do what cannot be done within the transaction."""
         await self._context.prepare()
+        await open_lookups(self._context, self._storage)
         written = [] if isinstance(projection, Subscription) else [projection]
         # Events can be appended, too.
         for each in (*written, *self._context.projections.inline):
@@ -809,12 +830,16 @@ class ProjectionDaemon:
         after: int,
         up_to: int,
         failures: list[Failure] | None = None,
+        types: tuple[type, ...] = (),
     ) -> EventRange:
-        """The next events, at most as many as fit in one batch. With a list for failures, unreadable ones go there."""
+        """The next events, at most as many as fit in one batch. With a list for failures, unreadable ones go there.
+
+        These are what the projection needs, or only some `types`.
+        """
         subscription = projection if isinstance(projection, Subscription) else None
         limit = (subscription and subscription.batch_size) or self._options.batch_size
         stream_type = subscription and subscription.stream_type
-        types = tuple(projection.event_types) or (BaseModel,)
+        types = types or tuple(projection.event_types) or (BaseModel,)
         values = {
             "after": after,
             "up_to": up_to,

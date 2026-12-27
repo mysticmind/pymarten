@@ -18,6 +18,7 @@ from pymarten.documents.table import DocumentTable, open_table
 from pymarten.errors import ConfigurationError
 from pymarten.options import StoreOptions
 from pymarten.schema.flat_tables import open_flat_table
+from pymarten.schema.natural_keys import open_key_table
 from pymarten.serialization import JsonSerializer
 
 type DocumentId = UUID | str | int | date | RootModel[Any]
@@ -68,6 +69,7 @@ class DocumentStorage:
         self._lock = asyncio.Lock()
         self._tables: dict[type[BaseModel], DocumentTable[Any]] = {}
         self._flat_tables: set[sa.Table] = set()
+        self._key_tables: set[str] = set()
         self._sequences: dict[str, _Sequence] = {}
 
     async def table[T: BaseModel](self, model: type[T]) -> DocumentTable[T]:
@@ -92,6 +94,7 @@ class DocumentStorage:
         """Look at every table again when it is next used."""
         self._tables.clear()
         self._flat_tables.clear()
+        self._key_tables.clear()
 
     async def flat_table(self, table: sa.Table) -> None:
         """Create or check the table of a projection, when it is first needed."""
@@ -100,6 +103,16 @@ class DocumentStorage:
                 async with await AsyncConnection.connect(self._conninfo) as connection:
                     await open_flat_table(connection, table, self.options)
                 self._flat_tables.add(table)
+
+    async def key_table(self, name: str, column_type: str) -> None:
+        """Create or check the table of a natural key, when it is first needed."""
+        if name in self._key_tables:
+            return
+        async with self._lock:
+            if name not in self._key_tables:
+                async with await AsyncConnection.connect(self._conninfo) as connection:
+                    await open_key_table(connection, name, column_type, self.options)
+                self._key_tables.add(name)
 
     async def next_id(self, mapping: DocumentMapping[Any]) -> int:
         entity = mapping.root.__name__

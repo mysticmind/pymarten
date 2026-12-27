@@ -64,9 +64,9 @@ class ConcurrencyError(MartenError):
 
 
 class StreamVersionError(ConcurrencyError):
-    """A stream was not at the version an append needed."""
+    """A stream was not at the version an append needed. The id can be a natural key, if that was used to find it."""
 
-    def __init__(self, stream_id: StreamId) -> None:
+    def __init__(self, stream_id: StreamId | int) -> None:
         super().__init__(f"Another save changed stream {str(stream_id)!r} first.")
         self.stream_id = stream_id
 
@@ -85,6 +85,23 @@ class ArchivedStreamError(MartenError):
     def __init__(self, stream_id: StreamId) -> None:
         super().__init__(f"Stream {str(stream_id)!r} is archived.")
         self.stream_id = stream_id
+
+
+class DuplicateNaturalKeyError(MartenError):
+    """An event gives a stream a natural key that another active stream has. Nothing was saved."""
+
+    def __init__(
+        self, aggregate_type: type[BaseModel], key: object, existing_stream_id: StreamId, claiming_stream_id: StreamId
+    ) -> None:
+        super().__init__(
+            f"Stream {str(claiming_stream_id)!r} cannot have the natural key {key!r} of {aggregate_type.__name__},"
+            f" because stream {str(existing_stream_id)!r} has it."
+        )
+        self.aggregate_type = aggregate_type
+        self.key = key
+        """The plain value, even if the key has a type of its own."""
+        self.existing_stream_id = existing_stream_id
+        self.claiming_stream_id = claiming_stream_id
 
 
 class ProjectionsBehindError(MartenError, TimeoutError):

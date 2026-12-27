@@ -18,6 +18,7 @@ from pymarten.options import AutoCreate, StoreOptions
 from pymarten.schema.creation import event_store
 from pymarten.schema.flat_tables import flat_table
 from pymarten.schema.migration import Migration, SchemaPart, apply, bring_up_to_date, lock_schema, plan
+from pymarten.schema.natural_keys import key_table
 from pymarten.schema.validation import check_can_update
 from pymarten.serialization import JsonSerializer
 
@@ -126,6 +127,7 @@ class MartenStorage:
         """What each schema should have."""
         options, serializer = self._options, JsonSerializer(self._options.json)
         parts: list[SchemaPart] = [event_store(options)] if self._has_events else []
+        parts += [key_table(key.table, key.column_type, options) for key in self._projections.natural_keys]
         for model in self._documents.models:
             # Its table is a part of the event store.
             if model is not DeadLetterEvent:

@@ -204,6 +204,9 @@ Multi-stream projections lock each document they change, with an advisory lock, 
 simultaneous saves can overwrite each other's changes to such documents. Between Python writers they cannot. .NET does
 not take these locks, so a multi-stream projection that both sides run inline still has that risk.
 
+**Natural keys** have the same weakness. The table that finds a stream by its key is updated by whoever appends the
+event. If Python appends events that set or change such a key, the aggregate must be registered in Python too.
+
 The database does not reveal which projections are inline, so PyMarten cannot detect a mistake. As a safeguard, a
 stream type must be explicitly declared safe before Python can append to it:
 
@@ -555,6 +558,9 @@ see it.
 | Binary documents | `BinaryData` of an `IBinaryDocument`; selecting only that fails | Any field of type `BinaryData` | Fields have Python names, and types can say how they are stored |
 | Bytes of a document type inside an event or another document | Lost | Text in the JSON, as for other bytes | Data must not get lost |
 | Conditions on the data of binary events | Find nothing | Refused | The database cannot look into the data |
+| Natural keys of a plain `string` or `int` | Read from the only property of that type that the event has, even if the method does something else | The method is called | The only string of an event may be something else |
+| `NaturalKeyFor()` | Sets the key when a projection is registered | A method with `@natural_key_source` that returns the key | One way to say it |
+| Mapped natural keys | Checked when the store is built | The owner must be registered first | Mistakes show at the line that makes them |
 | Overwriting an event that does not exist | Does nothing | `EventNotFoundError` | A correction must not get lost |
 | Vector searches | Methods for documents with and without the distance; a wrong length is an error of its own | `vector_search` always returns matches with their `distance` | One way to search |
 | Vector projections | A class with a provider; `MapFromAggregate` must be async | `VectorProjection` with a function that calls the model; may be inline too | Inline projections see the events that are being saved |
