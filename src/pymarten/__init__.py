@@ -95,6 +95,7 @@ from pymarten.events.subscriptions import (
 )
 from pymarten.events.tags import EventTag, TagQuery
 from pymarten.events.vectors import Embedder, VectorProjection, VectorTextMatch
+from pymarten.events.write_cache import AggregateKey, AggregateWriteCache, CachedAggregate, RecentlyUsedAggregates
 from pymarten.expressions import each, fields
 from pymarten.listeners import ChangeListener, ChangeSet, DeletedDocument, SessionListener
 from pymarten.metadata import Metadata
@@ -116,12 +117,15 @@ from pymarten.store import DocumentStore, EventStoreStatistics
 
 __all__ = [
     "DEFAULT_TENANT",
+    "AggregateKey",
     "AggregateStreamStats",
+    "AggregateWriteCache",
     "AmbiguousTagError",
     "Archived",
     "ArchivedStreamError",
     "AutoCreate",
     "BinaryData",
+    "CachedAggregate",
     "CascadeAction",
     "Casing",
     "ChangeListener",
@@ -204,6 +208,7 @@ __all__ = [
     "ProjectionsBehindError",
     "Query",
     "QuerySession",
+    "RecentlyUsedAggregates",
     "RewriteCursor",
     "RewriteProgress",
     "RowChanges",

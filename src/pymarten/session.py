@@ -431,6 +431,8 @@ class DocumentSession(QuerySession):
                 break
         else:
             effects = await self._save_once()
+        for session in self._all:
+            session._events.remember(self._log)
         changes = self._log.change_set()
         await effects.after_commit()
         for listener in listeners:

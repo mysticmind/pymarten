@@ -2,6 +2,7 @@
 
 from collections.abc import AsyncGenerator, Awaitable, Callable, Iterable, Sequence
 from contextlib import asynccontextmanager
+from copy import deepcopy
 from dataclasses import replace
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, overload
@@ -38,6 +39,8 @@ from pymarten.events.rewriting import EventChange, write_change
 from pymarten.events.runner import fold_onto, open_tables, version_of
 from pymarten.events.tag_storage import NEVER, BoundaryRead, Captured, TagStore, VersionKey, hstore_text
 from pymarten.events.tags import Tag, TagQuery, text_of
+from pymarten.events.write_cache import AggregateKey, CachedAggregate
+from pymarten.listeners import ChangeLog
 from pymarten.naming import type_alias
 from pymarten.options import StreamIdentity, TagStorage
 from pymarten.schema.tags import HSTORE_PARAMETER
@@ -348,6 +351,9 @@ class EventStore(QueryEventStore):
         """What `fetch_for_writing_by_tags` depends on."""
         self._reads: list[BoundaryRead] = []
         self._assignments: list[tuple[Tag, tuple[Predicate, ...]]] = []
+        self._fetched: dict[AggregateKey, CachedAggregate] = {}
+        """What goes into the cache once this is saved."""
+        self._has_rewritten = False
 
     def start_stream(
         self,
@@ -556,7 +562,7 @@ class EventStore(QueryEventStore):
         version = row["version"] if row else 0
         if expected_version is not None and expected_version != version:
             raise StreamVersionError(plain(reference))
-        aggregate = await self._current(aggregate_type, stream_id, version) if row else None
+        aggregate = await self._load_for_writing(aggregate_type, stream_id, row)
 
         pending = self._pending_stream(stream_id)
         if pending.expected_version is None:
@@ -564,6 +570,71 @@ class EventStore(QueryEventStore):
         if pending.aggregate_type is None and version == 0:
             pending.aggregate_type = type_alias(aggregate_type.__name__)
         return EventStream(pending, aggregate, version, self._new_event)
+
+    async def _load_for_writing[T: BaseModel](
+        self, aggregate_type: type[T], stream_id: StreamId, row: DictRow | None
+    ) -> T | None:
+        """The aggregate of a stream, from the cache if possible."""
+        version = row["version"] if row else 0
+        if aggregate_type not in self._context.registry.cached_for_writing:
+            return await self._current(aggregate_type, stream_id, version) if row else None
+        key = AggregateKey(aggregate_type, self._context.name, self._tenant_id, stream_id)
+        # Even if there is no stream, or an entry could outlive it and be taken for that of a new one with this id.
+        cached = self._context.options.aggregate_write_cache.take(key)
+        self._fetched.pop(key, None)
+        if row is None:
+            return None
+        if row["is_archived"]:
+            return await self._current(aggregate_type, stream_id, version)
+        source = self._source(aggregate_type)
+        aggregate = await self._continue(source, stream_id, cached, version) if cached is not None else None
+        if source.lifecycle is ProjectionLifecycle.LIVE:
+            if aggregate is None:
+                aggregate = source.aggregator.fold(await self.fetch_stream(stream_id, version=version))
+            is_current = aggregate is not None
+        else:
+            if aggregate is None:
+                aggregate = await self._current(aggregate_type, stream_id, version)
+            # A snapshot that was patched has another version, which says nothing about its stream.
+            is_current = aggregate is not None and version_of(self._reader, aggregate) == version
+        if is_current:
+            # A copy, because the caller can change the aggregate.
+            self._fetched[key] = CachedAggregate(deepcopy(aggregate), version)
+        return aggregate
+
+    async def _continue[T: BaseModel](
+        self, source: AggregateSource[T], stream_id: StreamId, cached: CachedAggregate, version: int
+    ) -> T | None:
+        """Bring an aggregate from the cache up to date, or return `None` if it has to be loaded."""
+        aggregate: T = cached.aggregate
+        if cached.version == version:
+            return aggregate
+        if source.lifecycle is ProjectionLifecycle.INLINE:
+            return None  # The stored one is up to date, and loading that takes no longer than loading events.
+        events = await self.fetch_stream(stream_id, from_version=cached.version + 1, version=version)
+        if not events:
+            return None  # The stream was deleted, or restored to an earlier state.
+        if source.lifecycle is ProjectionLifecycle.LIVE:
+            return source.aggregator.fold(events, aggregate)
+        return fold_onto(self._reader, source.aggregator, aggregate, events)
+
+    def remember(self, log: ChangeLog) -> None:
+        """Put the aggregates that were fetched into the cache, now that this is saved."""
+        cache, fetched = self._context.options.aggregate_write_cache, self._fetched
+        self._fetched = {}
+        if self._has_rewritten:
+            self._has_rewritten = False
+            cache.clear()
+            return
+        for key, cached in fetched.items():
+            if self._source(key.aggregate_type).lifecycle is ProjectionLifecycle.INLINE:
+                place = (key.tenant_id, key.aggregate_type, key.stream_id)
+                if key.aggregate_type in log.altered or (document := log.last.get(place, cached.aggregate)) is None:
+                    continue
+                if document is not cached.aggregate:  # The projection has written a newer one.
+                    cache.store(key, CachedAggregate(deepcopy(document), version_of(self._reader, document)))
+                    continue
+            cache.store(key, cached)
 
     async def fetch_for_writing_by_tags[T: BaseModel](
         self, aggregate_type: type[T], query: TagQuery
@@ -666,6 +737,7 @@ class EventStore(QueryEventStore):
             return appended
 
     async def _write_changes(self, cursor: AsyncCursor[Any]) -> None:
+        self._has_rewritten |= bool(self._changes)
         for change in self._changes:
             await write_change(cursor, self._context, self._tenant_id, change)
         for compaction in self._compactions:

@@ -600,6 +600,7 @@ see it.
 | Patches that rename or duplicate a property that a document lacks | The save fails | The document stays as it is | Fixed in .NET after 10.7.0 |
 | Patches with a field of another type, a value the model would not accept, or the id | Written | Refused | The document could not be read afterwards |
 | Patches inside a dictionary, under a key with a dot | Change nothing | Refused | Fixed in .NET after 10.7.0, with a newer SQL function |
+| Cache for writing | Keeps the very aggregate that the caller got | Keeps a copy, and forgets everything when events are rewritten, projections rebuilt or data deleted through the same process | A caller that changes the aggregate would otherwise change what the next one gets |
 
 A flag that is missing counts as not set, as in .NET, and `!=` leaves out missing values, as .NET 10.7.0 does.
 

@@ -244,6 +244,9 @@ It can also `catch_up()` once and return, or `rebuild(Order)` all documents of a
 PyMarten record progress and take locks in the same way, so either can run a projection that both have registered under
 the same name. Until a daemon has caught up, `fetch_latest` and `fetch_for_writing` add the events that are missing.
 
+If many commands follow each other on the same streams, call `store.events.cache_for_writing(Order)`. This process then
+remembers orders, and `fetch_for_writing` only reads what has happened since. Conflicts are found as before.
+
 If a single-stream projection fails for one stream, the daemon parks that document and goes on with the others. Once the
 projection is fixed, replay it, or give up the events that still fail:
 

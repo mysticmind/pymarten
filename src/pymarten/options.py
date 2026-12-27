@@ -6,6 +6,7 @@ from enum import Enum, auto
 from typing import TYPE_CHECKING
 
 from pymarten.errors import ConfigurationError
+from pymarten.events.write_cache import AggregateWriteCache, RecentlyUsedAggregates
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -114,6 +115,10 @@ class StoreOptions:
     tag_storage: TagStorage = TagStorage.TABLES
     auto_discover_tag_types: bool = True
     """Whether typed ids of aggregates, and types of fields marked with `EventTag`, are tag types too."""
+    aggregate_write_cache: AggregateWriteCache = field(
+        default_factory=RecentlyUsedAggregates, compare=False, repr=False
+    )
+    """Where `store.events.cache_for_writing` keeps aggregates. By default, these are the 1000 last used ones."""
     initial_data: tuple[Callable[[DocumentStore], Awaitable[None]], ...] = ()
     """What `DocumentStore.populate_initial_data` calls. These functions must not mind data that is already there."""
 

@@ -349,6 +349,7 @@ class ProjectionDaemon:
                 await self._record(connection, runnable, position)
             if isinstance(runnable, AggregateSource) and runnable.natural_keys.own:
                 await self._rebuild_keys(connection, runnable, runnable.natural_keys.own)
+        self._context.options.aggregate_write_cache.clear()
 
     @asynccontextmanager
     async def _rebuild_of(self, projection: Runnable) -> AsyncGenerator[None]:
@@ -425,6 +426,7 @@ class ProjectionDaemon:
             if unreadable:
                 raise unreadable[0].error
             await self._session(held, tenant, None).rebuild(connection, runnable, stream_id, events)
+        self._context.options.aggregate_write_cache.clear()
 
     async def _rebuild_tag(
         self, source: AggregateSource[Any], grouping: MultiStreamProjection[Any], tag: RootModel[Any], tenant: str

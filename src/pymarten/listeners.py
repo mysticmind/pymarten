@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel
 
-from pymarten.documents.changes import Change, DeleteDocument, DeleteWhere, Deletion, Write, WriteDocument
+from pymarten.documents.changes import Change, DeleteDocument, DeleteWhere, Deletion, PatchWhere, Write, WriteDocument
 from pymarten.documents.storage import DocumentId
 from pymarten.events.model import Event
 
@@ -89,6 +89,10 @@ class ChangeLog:
     updated: list[BaseModel] = field(default_factory=list)
     deleted: list[DeletedDocument] = field(default_factory=list)
     events: list[Event[Any]] = field(default_factory=list)
+    last: dict[tuple[str, type[BaseModel], DocumentId | None], BaseModel | None] = field(default_factory=dict)
+    """Each document as it was left, or `None` if it was deleted."""
+    altered: set[type[BaseModel]] = field(default_factory=set)
+    """The types of which any number of documents were changed at once."""
 
     def record(self, changes: Sequence[Change], identify: Callable[[BaseModel], DocumentId | None]) -> None:
         """Add changes that were just written."""
@@ -111,8 +115,14 @@ class ChangeLog:
             match change:
                 case DeleteDocument():
                     self.deleted.append(DeletedDocument(change.model, change.id))
+                    self.last[change.tenant, change.model, change.id] = None
+                case WriteDocument(document):
+                    self.last[change.tenant, type(document), identify(document)] = document
                 case DeleteWhere() if change.deletion is not Deletion.UNDO_DELETE:
                     self.deleted.append(DeletedDocument(change.model, None))
+                    self.altered.add(change.model)
+                case DeleteWhere() | PatchWhere():
+                    self.altered.add(change.model)
                 case _:
                     pass
         for write in reversed(written):

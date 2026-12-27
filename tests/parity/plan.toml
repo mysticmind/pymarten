@@ -9,6 +9,7 @@ ported = [
     "AggregateStreamStatsCompliance",
     "AggregateToLinqOperatorCompliance",
     "AggregateToManyCompliance",
+    "AggregateWriteCacheCompliance",
     "AssignTagWhereCompliance",
     "BinaryDocumentCompliance",
     "BinaryEventSerializationCompliance",

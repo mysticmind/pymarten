@@ -33,6 +33,7 @@ class EventRegistry:
         self._by_alias: dict[str, type[BaseModel]] = {}
         self._by_type: dict[type[BaseModel], str] = {}
         self.tags = TagRegistry()
+        self.cached_for_writing: set[type[BaseModel]] = set()
         self.register(Archived)
 
     def register_tag(
@@ -66,6 +67,20 @@ class EventRegistry:
         Use `BaseModel` for a function that knows about all events.
         """
         self.tags.add_rule(event_type, rule)
+
+    def cache_for_writing(self, *aggregate_types: type[BaseModel]) -> None:
+        """Remember aggregates of these types in this process, for the next time they are fetched for writing::
+
+            store.events.cache_for_writing(Order)
+
+        This makes it faster to append to the same streams again and again. The version of the stream and newer events
+        still come from the database, so conflicts are found as without this. An inline snapshot is only used from
+        memory if it is that of the current version. Do not use this for snapshots that something else than its
+        projection changes.
+
+        `StoreOptions.aggregate_write_cache` says how many are kept.
+        """
+        self.cached_for_writing.update(aggregate_types)
 
     @property
     def types(self) -> list[type[BaseModel]]:

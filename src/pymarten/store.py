@@ -9,6 +9,7 @@ from typing import Any, Self
 from weakref import WeakSet
 
 from psycopg import AsyncConnection, sql
+from psycopg.conninfo import conninfo_to_dict
 from psycopg.rows import dict_row
 from psycopg_pool import AsyncConnectionPool
 from pydantic import BaseModel, RootModel
@@ -118,6 +119,7 @@ class DocumentStore:
             connect=self._pool.connection,
             open_schema=self._open_event_store,
             found=found,
+            name=_name(self._conninfo, self.options.schema),
         )
         self._storage = DocumentStorage(self._conninfo, self.options, self.documents, serializer)
         self._tombstones = TombstoneWriter(self._context)
@@ -481,6 +483,7 @@ class DocumentStore:
             raise ConfigurationError("stop the daemon of this store first")
         if self._tombstones is not None:
             await self._tombstones.drain()
+        self.options.aggregate_write_cache.clear()
 
     async def _forget_schema(self) -> None:
         """Look again at a database that has changed."""
@@ -497,3 +500,8 @@ class DocumentStore:
 
     def _tenant(self, tenant: str | None) -> str:
         return self.documents.session_tenant(tenant)
+
+
+def _name(conninfo: str, schema: str) -> str:
+    settings = conninfo_to_dict(conninfo)
+    return "/".join(str(settings.get(key, "")) for key in ("host", "port", "dbname")) + f"/{schema}"
