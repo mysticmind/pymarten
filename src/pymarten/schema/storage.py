@@ -10,7 +10,7 @@ from psycopg import AsyncConnection
 from pymarten.documents.mapping import DocumentRegistry
 from pymarten.documents.table import document_parts
 from pymarten.errors import SchemaMigrationError, SchemaMismatchError
-from pymarten.events.flat_tables import FlatTableProjection
+from pymarten.events.flat_tables import TableProjection
 from pymarten.events.projections import ProjectionRegistry, members_of
 from pymarten.events.registry import EventRegistry
 from pymarten.events.subscriptions import DeadLetterEvent, Subscription
@@ -139,6 +139,6 @@ class MartenStorage:
             if isinstance(runnable, Subscription):
                 continue
             for member in members_of(runnable):
-                if isinstance(member, FlatTableProjection):
+                if isinstance(member, TableProjection):
                     schemas.setdefault(member.table.schema or options.schema, []).append(flat_table(member.table))
         return schemas

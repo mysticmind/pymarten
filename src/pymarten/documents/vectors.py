@@ -40,7 +40,7 @@ class DistanceTo(Expression):
 
     def __init__(self, stored: Field, vector: Sequence[float], distance: VectorDistance) -> None:
         self._stored = stored
-        self._vector = sa.literal(f"[{','.join(map(repr, vector))}]", sa.Text())
+        self._vector = sa.literal(vector_text(vector), sa.Text())
         self._size = len(vector)
         self._distance = distance
 
@@ -49,6 +49,11 @@ class DistanceTo(Expression):
         stored, vector = (compiler.process(part, **kw) for part in (self._stored, self._vector))
         # Exactly as in the index, or PostgreSQL would not use that.
         return f"(CAST({stored} as vector({self._size})) {self._distance.value} CAST({vector} as vector({self._size})))"
+
+
+def vector_text(vector: Iterable[float]) -> str:
+    """A vector as pgvector reads it."""
+    return f"[{','.join(repr(float(number)) for number in vector)}]"
 
 
 def distance_to(

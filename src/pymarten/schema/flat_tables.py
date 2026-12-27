@@ -10,7 +10,7 @@ from sqlalchemy.schema import CreateIndex, CreateTable
 from pymarten.errors import SchemaMismatchError
 from pymarten.options import AutoCreate, StoreOptions
 from pymarten.schema.creation import table_exists
-from pymarten.schema.migration import SchemaPart, bring_up_to_date
+from pymarten.schema.migration import SchemaPart, bring_up_to_date, extension_object
 from pymarten.schema.snapshot import TEMPORARY
 
 _COLUMNS = """
@@ -19,6 +19,18 @@ from pg_attribute a join pg_class c on c.oid = a.attrelid join pg_namespace n on
     left join pg_index i on i.indrelid = c.oid and i.indisprimary
 where n.nspname = %s and c.relname = %s and c.relkind in ('r', 'p') and a.attnum > 0 and not a.attisdropped
 """
+
+
+class Vector(sa.types.UserDefinedType[Any]):
+    """The type of a column with vectors."""
+
+    cache_ok = True
+
+    def __init__(self, dimensions: int) -> None:
+        self.dimensions = dimensions
+
+    def get_col_spec(self, **_: object) -> str:
+        return f"{extension_object('vector', 'vector')}({self.dimensions:d})"
 
 
 def flat_table(table: sa.Table) -> SchemaPart:
@@ -30,7 +42,11 @@ def flat_table(table: sa.Table) -> SchemaPart:
     dialect = postgresql.dialect(paramstyle="named")  # type: ignore[no-untyped-call]
     indexes = sorted(table.indexes, key=lambda index: str(index.name))
     statements: list[sa.DDLElement] = [CreateTable(table), *map(CreateIndex, indexes)]
-    return SchemaPart(tuple(str(statement.compile(dialect=dialect)) for statement in statements), table=table.name)
+    return SchemaPart(
+        tuple(str(statement.compile(dialect=dialect)) for statement in statements),
+        table=table.name,
+        extensions=frozenset({"vector"} if any(isinstance(column.type, Vector) for column in table.columns) else ()),
+    )
 
 
 async def open_flat_table(connection: AsyncConnection[Any], table: sa.Table, options: StoreOptions) -> None:

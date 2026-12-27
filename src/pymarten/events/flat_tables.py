@@ -4,7 +4,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from enum import Enum, auto
 from itertools import groupby
-from typing import Any, ClassVar, LiteralString, Self
+from typing import TYPE_CHECKING, Any, LiteralString, Self, override
 
 import sqlalchemy as sa
 from psycopg import AsyncConnection, sql
@@ -15,7 +15,11 @@ from pymarten.errors import ConfigurationError
 from pymarten.events.aggregation import event_option
 from pymarten.events.base import Projection
 from pymarten.events.model import Event, SyntheticEvent
+from pymarten.options import StoreOptions
 from pymarten.serialization import JsonSerializer
+
+if TYPE_CHECKING:
+    from pymarten.session import ProjectionSession
 
 type Source[E] = str | Callable[[E], object]
 """Where a value comes from: the name of a field, or a function of the event."""
@@ -34,10 +38,10 @@ class _Assignment:
     """Finds the value. Without this, the column changes by one."""
 
 
-class _Handler[E]:
+class Handler[E]:
     """What events of one type do."""
 
-    def __init__(self, table: sa.Table, event_type: type[E], key: Source[E] | None) -> None:
+    def __init__(self, event_type: type[E], key: Source[E] | None) -> None:
         self.event_type, self._wants_metadata = event_option(event_type)
         name = getattr(self.event_type, "__name__", str(self.event_type))
         # As in .NET, there are no rules for base classes.
@@ -47,10 +51,9 @@ class _Handler[E]:
             raise ConfigurationError(f"{name} is not an event type")
         if key is None and issubclass(self.event_type, SyntheticEvent):
             raise ConfigurationError(f"{name} belongs to no stream, so it needs a key")
-        self._table = table
-        self.key: Callable[[Event[Any]], object] = (lambda event: event.stream_id) if key is None else self._reader(key)
+        self.key: Callable[[Event[Any]], object] = (lambda event: event.stream_id) if key is None else self.reader(key)
 
-    def _reader(self, source: Source[E]) -> Callable[[Event[Any]], object]:
+    def reader(self, source: Source[E]) -> Callable[[Event[Any]], object]:
         if isinstance(source, str):
             if source not in self.event_type.model_fields:
                 raise ConfigurationError(f"{self.event_type.__name__} has no field {source}")
@@ -60,21 +63,22 @@ class _Handler[E]:
         return lambda event: source(event.data)
 
 
-class RowDeletion[E](_Handler[E]):
+class RowDeletion[E](Handler[E]):
     """Deletes the row."""
 
 
-class RowChanges[E](_Handler[E]):
+class RowChanges[E](Handler[E]):
     """Decides what events of one type do to their row. The methods can be chained."""
 
     def __init__(self, table: sa.Table, event_type: type[E], key: Source[E] | None) -> None:
-        super().__init__(table, event_type, key)
+        super().__init__(event_type, key)
+        self._table = table
         self.assignments: dict[str, _Assignment] = {}
 
     def map(self, column: str, source: Source[E] | None = None) -> Self:
         """Set a column from the event: from the field of the same name, unless there is a source."""
         self._check(column)
-        return self._assign(column, _Change.SET, self._reader(column if source is None else source))
+        return self._assign(column, _Change.SET, self.reader(column if source is None else source))
 
     def set(self, column: str, value: object) -> Self:
         """Set a column to a fixed value."""
@@ -82,7 +86,7 @@ class RowChanges[E](_Handler[E]):
 
     def increment(self, column: str, by: Source[E] | None = None) -> Self:
         """Add one to a column, or a value from the event."""
-        return self._assign(column, _Change.INCREMENT, None if by is None else self._reader(by))
+        return self._assign(column, _Change.INCREMENT, None if by is None else self.reader(by))
 
     def decrement(self, column: str, by: Source[E] | None = None) -> Self:
         """Subtract one from a column, or a value from the event.
@@ -90,7 +94,7 @@ class RowChanges[E](_Handler[E]):
         As in .NET, an event that adds the row starts the column at zero if it subtracts one, but at the negative value
         if it subtracts a value.
         """
-        return self._assign(column, _Change.DECREMENT, None if by is None else self._reader(by))
+        return self._assign(column, _Change.DECREMENT, None if by is None else self.reader(by))
 
     def _assign(self, column: str, change: _Change, read: Callable[[Event[Any]], object] | None) -> Self:
         self._check(column)
@@ -107,7 +111,39 @@ class RowChanges[E](_Handler[E]):
             raise ConfigurationError(f"{self.event_type.__name__} already changes column {column}")
 
 
-class FlatTableProjection(Projection):
+class TableProjection(Projection):
+    """Writes to a table that is not one of documents."""
+
+    table: sa.Table
+
+    def prepare(self, options: StoreOptions) -> None:
+        """Make the table fit the store, and find mistakes that show when everything is declared."""
+        raise NotImplementedError
+
+    @property
+    def event_types(self) -> list[type]:
+        raise NotImplementedError
+
+    def teardown_documents(self) -> list[type[BaseModel]]:
+        return []
+
+    def location(self, schema: str) -> sql.Identifier:
+        """The table, given the schema of the store."""
+        return sql.Identifier(self.table.schema or schema, self.table.name)
+
+    async def apply(
+        self,
+        session: ProjectionSession,
+        connection: AsyncConnection[Any],
+        events: Sequence[Event[Any]],
+        serializer: JsonSerializer,
+        schema: str,
+    ) -> None:
+        """Apply events in order, in the transaction of the caller."""
+        raise NotImplementedError
+
+
+class FlatTableProjection(TableProjection):
     """Keeps one row for each stream, or for each value of a key, in a table with columns of your choice::
 
         class ImportHistory(FlatTableProjection):
@@ -132,8 +168,6 @@ class FlatTableProjection(Projection):
     The table is in the schema of the store, unless it names one.
     """
 
-    table: ClassVar[sa.Table]
-
     def __init__(self) -> None:
         if not isinstance(getattr(self, "table", None), sa.Table):
             raise ConfigurationError(f"{type(self).__name__} needs a class attribute `table`, a SQLAlchemy Table")
@@ -151,7 +185,7 @@ class FlatTableProjection(Projection):
 
     def delete[E](self, event_type: type[E], *, key: Source[E] | None = None) -> None:
         """Let events of this type delete their row."""
-        self._handle(RowDeletion(self.table, event_type, key))
+        self._handle(RowDeletion(event_type, key))
 
     def _handle[H: RowChanges[Any] | RowDeletion[Any]](self, handler: H) -> H:
         if handler.event_type in self._handlers:
@@ -159,31 +193,26 @@ class FlatTableProjection(Projection):
         self._handlers[handler.event_type] = handler
         return handler
 
-    def check(self) -> None:
-        """Find mistakes that show when everything is declared."""
+    @override
+    def prepare(self, options: StoreOptions) -> None:
         changes = [handler for handler in self._handlers.values() if isinstance(handler, RowChanges)]
         if not self._handlers or not all(handler.assignments for handler in changes):
             raise ConfigurationError(f"{type(self).__name__} has nothing to do, or nothing for one of its event types")
 
     @property
+    @override
     def event_types(self) -> list[type]:
         return list(self._handlers)
 
-    def teardown_documents(self) -> list[type[BaseModel]]:
-        return []
-
-    def location(self, schema: str) -> sql.Identifier:
-        """The table, given the schema of the store."""
-        return sql.Identifier(self.table.schema or schema, self.table.name)
-
+    @override
     async def apply(
         self,
+        session: ProjectionSession,
         connection: AsyncConnection[Any],
         events: Sequence[Event[Any]],
         serializer: JsonSerializer,
         schema: str,
     ) -> None:
-        """Apply events in order, in the transaction of the caller."""
         async with connection.cursor() as cursor:
             for event_type, group in groupby(events, key=lambda event: type(event.data)):
                 handler = self._handlers.get(event_type)

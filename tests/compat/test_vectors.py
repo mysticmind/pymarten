@@ -2,6 +2,7 @@
 
 from typing import Any
 
+import psycopg
 import pytest
 from pydantic import BaseModel
 
@@ -9,9 +10,13 @@ from pymarten import (
     AutoCreate,
     DocumentStore,
     FullTextIndex,
+    ProjectionLifecycle,
     StoreOptions,
+    StreamIdentity,
+    TenancyStyle,
     VectorDistance,
     VectorIndex,
+    VectorProjection,
     fields,
     text_search,
 )
@@ -35,6 +40,9 @@ async def test_vectors(dotnet_marten: DotnetMarten, vector_databases: MartenData
         settings: Any = {"start": step} if step else {}
         return dotnet_marten("vectors", schemas.conninfo, options, schema=schema, **settings)
 
+    with psycopg.connect(schemas.conninfo) as connection:
+        # .NET creates it too, but not always before the indexes that need it.
+        connection.execute("create extension if not exists vector")
     if dotnet_first:
         dotnet(schemas.ours, "store")
     async with DocumentStore(schemas.conninfo, options) as store:
@@ -78,3 +86,73 @@ async def test_vectors(dotnet_marten: DotnetMarten, vector_databases: MartenData
         await store.storage.assert_database_matches_configuration()
     dotnet(schemas.theirs, "store")
     assert schemas.describe(schemas.ours) == schemas.describe(schemas.theirs)
+
+
+class TaleTold(BaseModel):
+    title: str
+    body: str
+
+
+class TaleRetitled(BaseModel):
+    title: str
+
+
+class TaleForgotten(BaseModel):
+    reason: str
+
+
+class TaleVectors(VectorProjection):
+    table_name = "tale_vectors"
+
+    def __init__(self) -> None:
+        self.embedded: list[str] = []
+        super().__init__(self.count_characters, dimensions=3)
+        self.map(TaleTold, lambda tale: f"{tale.title} {tale.body}")
+        self.map(TaleRetitled, "title")
+        self.delete(TaleForgotten)
+
+    async def count_characters(self, texts: list[str]) -> list[list[float]]:
+        self.embedded += texts
+        return [[len(text), text.count("e"), text.count("o")] for text in texts]
+
+
+@pytest.mark.parametrize("tenancy", TenancyStyle)
+async def test_a_projection(
+    dotnet_marten: DotnetMarten, vector_databases: MartenDatabases, tenancy: TenancyStyle
+) -> None:
+    schemas = Schemas(dotnet_marten, vector_databases.empty())
+    options = StoreOptions(
+        schema=schemas.ours,
+        auto_create=AutoCreate.CREATE_OR_UPDATE,
+        stream_identity=StreamIdentity.STRING,
+        tenancy=tenancy,
+    )
+    tenant = "acme" if tenancy is TenancyStyle.CONJOINED else None
+
+    def dotnet(schema: str, **step: Any) -> Any:  # noqa: ANN401
+        return dotnet_marten("vector-projection", schemas.conninfo, options, schema=schema, tenant=tenant, **step)
+
+    projection = TaleVectors()
+    async with DocumentStore(schemas.conninfo, options) as store:
+        store.projections.add(projection, ProjectionLifecycle.INLINE)
+        async with store.lightweight_session(tenant=tenant) as session:
+            session.events.append("python", TaleTold(title="The hare", body="on the moon"))
+            await session.save_changes()
+            theirs = dotnet(schemas.ours, start="append")
+            assert [match["Id"] for match in theirs] == ["dotnet", "python"]
+            found = await session.vector_projection_search(TaleVectors, [1, 0, 1], distance=VectorDistance.L2)
+            assert [(match.id, match.text) for match in found] == [
+                (match["Id"], match["ContentText"]) for match in theirs
+            ]
+            distances = [float(match["Distance"]) for match in theirs]
+            assert [match.distance for match in found] == pytest.approx(distances)
+
+            # What .NET has stored is recognized.
+            session.events.append("dotnet", TaleRetitled(title="The snow fox"))
+            await session.save_changes()
+            assert projection.embedded == ["The hare on the moon"]
+        await store.storage.assert_database_matches_configuration()
+    dotnet(schemas.theirs, start="append")
+    tables = ("columns", "constraints", "indexes")
+    ours, theirs = (schemas.describe(schema) for schema in (schemas.ours, schemas.theirs))
+    assert {part: ours[part] for part in tables} == {part: theirs[part] for part in tables}

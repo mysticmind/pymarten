@@ -550,6 +550,7 @@ see it.
 | `QueryEventsAsync(EventQuery)` | Takes the filters as an object | Conditions and `to_page()` | One way to query |
 | Rank of a text search | The search is given a second time, and can differ from the first | `match.rank` | It cannot rank by something else than was searched |
 | Vector searches | Methods for documents with and without the distance; a wrong length is an error of its own | `vector_search` always returns matches with their `distance` | One way to search |
+| Vector projections | A class with a provider; `MapFromAggregate` must be async | `VectorProjection` with a function that calls the model; may be inline too | Inline projections see the events that are being saved |
 | Vector and hybrid searches of a subclass or with conditions | `Search` takes a filter, the extension methods do not | Any query with `where()` | They are queries like others |
 | Conditions on list items | Often `@>` or JSON path | A subquery; only `contains` uses a GIN index | One form that supports every condition |
 | Side effects of a multi-stream projection that append to "its own" stream, when the id is no stream id | Go to a stream with an empty id | Refused | Nobody would find them |

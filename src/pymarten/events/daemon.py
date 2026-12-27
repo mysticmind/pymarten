@@ -28,7 +28,7 @@ from pymarten.errors import (
 )
 from pymarten.events.base import Versioned, versioned_name
 from pymarten.events.context import EventStoreContext
-from pymarten.events.flat_tables import FlatTableProjection
+from pymarten.events.flat_tables import TableProjection
 from pymarten.events.high_water import HighWaterDetector
 from pymarten.events.model import Event
 from pymarten.events.parking import Failure, ParkedAction, ParkedIdentity, ParkedOutcome, ParkedResult, ParkingLot
@@ -359,7 +359,7 @@ class ProjectionDaemon:
     async def _tear_down(self, connection: AsyncConnection[Any], projection: SingleProjection, version: int) -> None:
         tables = [await self._storage.table(model) for model in projection.teardown_documents()]
         names = [sql.Identifier(table.schema, table.mapping.table) for table in tables]
-        if isinstance(projection, FlatTableProjection):
+        if isinstance(projection, TableProjection):
             names.append(projection.location(self._context.options.schema))
         for name in names:
             await connection.execute(sql.SQL("delete from {}").format(name))

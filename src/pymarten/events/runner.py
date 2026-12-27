@@ -14,7 +14,7 @@ from pymarten.documents.query import Reader
 from pymarten.documents.storage import DocumentId, DocumentStorage, known_version, remember_version
 from pymarten.errors import ConfigurationError, StreamId
 from pymarten.events.aggregation import Aggregator
-from pymarten.events.flat_tables import FlatTableProjection
+from pymarten.events.flat_tables import TableProjection
 from pymarten.events.model import Archived, Event, ProjectionDeleted, SyntheticEvent, Updated, label, without_stream
 from pymarten.events.parking import Failure
 from pymarten.events.projections import (
@@ -64,7 +64,7 @@ def fold_onto[T: BaseModel](
 async def open_tables(storage: DocumentStorage, projection: Runnable) -> None:
     """Create or check the tables a projection writes to. This cannot be done within its transaction."""
     for member in members_of(projection):
-        if isinstance(member, FlatTableProjection):
+        if isinstance(member, TableProjection):
             await storage.flat_table(member.table)
         for model in member.teardown_documents():
             await storage.table(model)
@@ -118,9 +118,10 @@ class ProjectionRunner:
                     error.add_note(f"while {projection.name} handled {label(event)}")
                     raise
             return []
-        if isinstance(projection, FlatTableProjection):
+        if isinstance(projection, TableProjection):
             own = [as_stored(event, serializer) for event in events]
-            await projection.apply(self._connection, own, serializer, self._reader.storage.options.schema)
+            schema = self._reader.storage.options.schema
+            await projection.apply(self._session, self._connection, own, serializer, schema)
             return []
         if projection.grouping is None:
             own = [as_stored(event, serializer) for event in events if not isinstance(event.data, SyntheticEvent)]

@@ -19,7 +19,7 @@ from pymarten.documents.storage import DocumentId
 from pymarten.errors import ConfigurationError
 from pymarten.events.aggregation import Aggregator, aggregator_for, event_option, signature_of
 from pymarten.events.base import Projection
-from pymarten.events.flat_tables import FlatTableProjection
+from pymarten.events.flat_tables import TableProjection
 from pymarten.events.model import Archived, Event, SyntheticEvent, without_stream
 from pymarten.events.registry import EventRegistry
 from pymarten.events.side_effects import EventSlice
@@ -405,7 +405,7 @@ class CompositeProjection(Projection):
         return [event_type for stage in self.stages for member in stage for event_type in member.event_types]
 
 
-type SingleProjection = AggregateSource[Any] | EventProjection | FlatTableProjection
+type SingleProjection = AggregateSource[Any] | EventProjection | TableProjection
 type Runnable = SingleProjection | CompositeProjection
 """A projection that stores something."""
 
@@ -471,10 +471,10 @@ class ProjectionRegistry:
         """Register a projection, without deciding what runs it. Only some can receive synthetic events."""
         _check_version(projection.name, version)
         match projection:
-            case FlatTableProjection():
+            case TableProjection():
                 if lifecycle is ProjectionLifecycle.LIVE:
                     raise ConfigurationError(f"{projection.name} cannot be live, because it builds no aggregate")
-                projection.check()
+                projection.prepare(self._options)
                 _check_synthetic(projection.name, projection.event_types, synthetic=synthetic)
                 self._claim(projection.name)
                 self._events.register_missing(projection.event_types)
@@ -549,6 +549,15 @@ class ProjectionRegistry:
                 for member in members_of(runnable):
                     if _is_named(member, projection):
                         raise ConfigurationError(f"{member.name} is a part of {runnable.name}; name that instead")
+        raise ConfigurationError(f"there is no inline or async projection for {projection!r}")
+
+    def find_member(self, projection: str | type) -> SingleProjection:
+        """Like `find`, but also a part of a composite projection."""
+        for runnable in (*self.inline, *self.asynchronous):
+            if not isinstance(runnable, Subscription):
+                for member in members_of(runnable):
+                    if _is_named(member, projection):
+                        return member
         raise ConfigurationError(f"there is no inline or async projection for {projection!r}")
 
     def find_subscription(self, subscription: str | type) -> Subscription:

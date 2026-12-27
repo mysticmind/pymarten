@@ -26,6 +26,7 @@ from pymarten.documents.changes import (
     writes,
 )
 from pymarten.documents.expressions import Predicate
+from pymarten.documents.indexes import VectorDistance
 from pymarten.documents.mapping import Concurrency
 from pymarten.documents.patching import Patch
 from pymarten.documents.query import DocumentMetadata, Query, Reader
@@ -39,6 +40,7 @@ from pymarten.events.projections import AggregateSource, SingleProjection
 from pymarten.events.runner import ProjectionRunner, outcomes
 from pymarten.events.side_effects import MessageMetadata, SideEffects
 from pymarten.events.tombstones import TombstoneWriter
+from pymarten.events.vectors import VectorProjection, VectorTextMatch
 from pymarten.listeners import ChangeLog, SessionListener
 from pymarten.metadata import SessionMetadata
 
@@ -176,6 +178,23 @@ class QuerySession:
         async with self._connection() as connection, connection.cursor(row_factory=tuple_row) as cursor:
             await cursor.execute(t"select {columns:q} from {source:q} as d {clauses:q}")
             return [self._reader.read(table, row) for row in await cursor.fetchall()]
+
+    async def vector_projection_search(
+        self,
+        projection: str | type[VectorProjection],
+        vector: Iterable[float],
+        *,
+        limit: int = 10,
+        distance: VectorDistance = VectorDistance.COSINE,
+    ) -> list[VectorTextMatch]:
+        """The texts of a `VectorProjection` that are the closest to a vector, the closest first."""
+        found = self._context.projections.find_member(projection)
+        if not isinstance(found, VectorProjection):
+            raise ConfigurationError(f"{found.name} is no VectorProjection")
+        await self._reader.storage.flat_table(found.table)
+        schema = self._reader.storage.options.schema
+        async with self._connection() as connection:
+            return await found.search(connection, schema, self._tenant_id, vector, limit, distance)
 
     async def metadata_for(self, document: BaseModel) -> DocumentMetadata | None:
         """What Marten recorded about a document, or `None` if it is not stored."""

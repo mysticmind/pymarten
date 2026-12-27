@@ -147,6 +147,8 @@ for match in await session.query(Article).vector_search(article.embedding, vecto
 await session.query(Article).hybrid_search(text_search(article, "winter"), article.embedding, vector)
 ```
 
+A `VectorProjection` makes such vectors from events, and calls the model only for texts that have changed.
+
 A foreign key makes the database check that another document exists. `save_changes` then puts everything in an order that
 this allows:
 

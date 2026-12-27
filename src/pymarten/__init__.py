@@ -63,6 +63,7 @@ from pymarten.events.subscriptions import (
     Subscription,
     SubscriptionController,
 )
+from pymarten.events.vectors import Embedder, VectorProjection, VectorTextMatch
 from pymarten.expressions import each, fields
 from pymarten.listeners import ChangeListener, ChangeSet, DeletedDocument, SessionListener
 from pymarten.metadata import Metadata
@@ -104,6 +105,7 @@ __all__ = [
     "DocumentSession",
     "DocumentStore",
     "DocumentVersionError",
+    "Embedder",
     "EmptyEventStreamError",
     "EnumStorage",
     "Event",
@@ -176,6 +178,8 @@ __all__ = [
     "VectorDistance",
     "VectorIndex",
     "VectorMatch",
+    "VectorProjection",
+    "VectorTextMatch",
     "applies",
     "each",
     "fields",
