@@ -1,6 +1,7 @@
-"""Ports most of ``EventMetadataCompliance``."""
+"""Ports ``EventMetadataCompliance``."""
 
-from uuid import uuid4
+from datetime import UTC, datetime, timedelta
+from uuid import UUID, uuid4
 
 import pytest
 from pydantic import BaseModel
@@ -119,3 +120,60 @@ async def test_an_event_id_can_be_chosen(store: DocumentStore) -> None:
     async with store.lightweight_session() as session:
         _, event = await save_and_fetch(session, BOOKED, NewEvent(BOOKED, id=event_id))
     assert event.id == event_id
+
+
+@pytest.mark.compliance(f"{SUITE}.the_envelope_is_fully_populated_after_a_round_trip")
+@pytest.mark.compliance(f"{SUITE}.the_typed_event_wrapper_exposes_the_same_metadata")
+@pytest.mark.compliance(f"{SUITE}.an_event_without_headers_reports_no_header_rather_than_throwing")
+async def test_an_event_has_all_of_its_metadata(store: DocumentStore) -> None:
+    before = datetime.now(UTC) - timedelta(minutes=1)
+    async with store.lightweight_session() as session:
+        stream_id = session.events.start_stream(None, BOOKED)
+        await session.save_changes()
+        [event] = await session.events.fetch_stream(stream_id)
+        typed = await session.events.load(event.id, ShipmentBooked)
+    assert event.id != UUID(int=0)
+    assert (event.stream_id, event.version, event.data, event.is_archived) == (stream_id, 1, BOOKED, False)
+    assert event.sequence > 0
+    assert event.type_name == "shipment_booked"
+    assert before < event.timestamp < datetime.now(UTC) + timedelta(minutes=1)
+    assert not event.headers
+    assert typed == event
+
+
+@pytest.mark.compliance(f"{SUITE}.timestamps_advance_with_the_stream")
+async def test_later_events_have_later_timestamps(store: DocumentStore) -> None:
+    async with store.lightweight_session() as session:
+        stream_id = session.events.start_stream(None, BOOKED)
+        await session.save_changes()
+        session.events.append(stream_id, BOOKED)
+        await session.save_changes()
+        first, second = await session.events.fetch_stream(stream_id)
+    assert first.timestamp < second.timestamp
+
+
+@pytest.mark.compliance(f"{SUITE}.each_event_keeps_its_own_value_of_a_header")
+@pytest.mark.compliance(f"{SUITE}.a_header_on_an_event_built_from_an_object_typed_body_is_kept_on_append")
+async def test_each_event_has_its_own_headers(metadata_store: DocumentStore) -> None:
+    async with metadata_store.lightweight_session() as session:
+        colors = ["red", "blue", "green", "orange"]
+        *started, appended = [NewEvent(BOOKED, headers={"color": color}) for color in colors]
+        stream_id = session.events.start_stream(None, *started)
+        await session.save_changes()
+        session.events.append(stream_id, appended)
+        await session.save_changes()
+        events = await session.events.fetch_stream(stream_id)
+    assert [event.headers for event in events] == [{"color": color} for color in colors]
+
+
+@pytest.mark.compliance(f"{SUITE}.a_timestamp_set_on_an_event_that_starts_a_stream_is_kept")
+@pytest.mark.compliance(f"{SUITE}.a_timestamp_set_on_an_appended_event_is_kept")
+async def test_a_timestamp_can_be_chosen(store: DocumentStore) -> None:
+    timestamp = datetime(2020, 2, 29, 12, 30, 15, 123456, tzinfo=UTC)
+    async with store.lightweight_session() as session:
+        stream_id = session.events.start_stream(None, NewEvent(BOOKED, timestamp=timestamp), BOOKED)
+        await session.save_changes()
+        session.events.append(stream_id, NewEvent(BOOKED, timestamp=timestamp), BOOKED)
+        await session.save_changes()
+        events = await session.events.fetch_stream(stream_id)
+    assert [event.timestamp == timestamp for event in events] == [True, False, True, False]

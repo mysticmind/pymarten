@@ -577,6 +577,9 @@ see it.
 | Listing the tags of a type | By the name of the class or the suffix | By the class | The result has tags of that class |
 | An unknown tag type | Refused when the session is saved | Refused when the event is appended | Mistakes show at the line that makes them |
 | What conflicts with a boundary | `DcbConflictScope` can include all events with a tag, whatever their types | Only events that the query finds | This is the default, and the recommended one |
+| Query plans | Classes with `IQueryPlan` or `IBatchQueryPlan` | Functions that take a session; `batch` takes what any of them returns | A function is all that it needs |
+| Streams of a session that are not saved yet | `PendingChanges.Streams()`, with actions that can be changed | `pending_streams`, which cannot | Changes go through `events` |
+| Fetching a stream for writing with an empty UUID | Works until something is appended | Refused, like an empty string | Mistakes show at the line that makes them |
 | Overwriting an event that does not exist | Does nothing | `EventNotFoundError` | A correction must not get lost |
 | Vector searches | Methods for documents with and without the distance; a wrong length is an error of its own | `vector_search` always returns matches with their `distance` | One way to search |
 | Vector projections | A class with a provider; `MapFromAggregate` must be async | `VectorProjection` with a function that calls the model; may be inline too | Inline projections see the events that are being saved |

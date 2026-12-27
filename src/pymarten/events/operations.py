@@ -31,7 +31,7 @@ from pymarten.events.boundaries import EventBoundary, route, with_inferred_tags
 from pymarten.events.compacting import Compaction, check_progress, write_compaction
 from pymarten.events.context import EventStoreContext
 from pymarten.events.key_lookup import KeyLookup, open_lookups
-from pymarten.events.model import Event, NewEvent, PendingStream, StreamState
+from pymarten.events.model import Event, NewEvent, PendingAppend, PendingStream, StreamState
 from pymarten.events.projections import AggregateSource, ProjectionLifecycle
 from pymarten.events.query import EventQuery, StreamQuery
 from pymarten.events.rewriting import EventChange, write_change
@@ -54,6 +54,7 @@ type StreamReference = StreamId | int | RootModel[Any]
 """The id of a stream, or a natural key of the aggregate."""
 
 _LOCK_TIMEOUT = "30s"
+_EMPTY = UUID(int=0)
 _STREAM_IDENTITIES = "mt_streams_identity"
 """Only there if .NET has `EnableStrictStreamIdentityEnforcement`."""
 
@@ -268,6 +269,13 @@ class QueryEventStore:
             )
         return stream_id
 
+    def _check_writable(self, stream_id: StreamReference) -> StreamId:
+        """An empty id mostly comes from a variable that was never set, so nothing is stored under it."""
+        checked = self._check_identity(stream_id)
+        if checked in ("", _EMPTY):
+            raise ValueError("a stream cannot have an empty id")
+        return checked
+
 
 class EventStream[T: BaseModel]:
     """A stream fetched for writing: its aggregate, and a guard on its version."""
@@ -353,7 +361,7 @@ class EventStore(QueryEventStore):
         """
         if stream_id is None:
             stream_id = self._new_stream_id()
-        self._check_identity(stream_id)
+        self._check_writable(stream_id)
         if not events:
             raise EmptyEventStreamError(stream_id)
         self._pending.append(
@@ -373,7 +381,7 @@ class EventStore(QueryEventStore):
 
     def append(self, stream_id: StreamId, *events: BaseModel | NewEvent[Any]) -> None:
         """Append events, starting the stream if it does not exist."""
-        self._check_identity(stream_id)
+        self._check_writable(stream_id)
         if events:
             self._pending_stream(stream_id).events.extend([self._new_event(event) for event in events])
 
@@ -442,6 +450,7 @@ class EventStore(QueryEventStore):
         events. Those that only a .NET application knows are not checked. To read the stream, such an application needs
         ``opts.Events.AddEventType<Compacted<Order>>()``.
         """
+        self._check_writable(stream_id)
         aggregator = self._aggregator(aggregate_type)
         events = await self.fetch_stream(stream_id, version=version, timestamp=timestamp)
         if not events or (len(events) == 1 and isinstance(events[0].data, aggregator.compacted)):
@@ -530,7 +539,7 @@ class EventStore(QueryEventStore):
         self, aggregate_type: type[T], reference: StreamReference, expected_version: int | None, *, lock: bool
     ) -> EventStream[T]:
         found = await self._find_stream(aggregate_type, reference)
-        stream_id = found if found is not None else self._new_stream_id()
+        stream_id = self._check_writable(found) if found is not None else self._new_stream_id()
         try:
             if lock:
                 async with self._connection() as connection:
@@ -594,7 +603,7 @@ class EventStore(QueryEventStore):
         new = with_inferred_tags(self._new_event(event), known)
         owner = route(new, known, self._context.options.stream_identity)
         stream_id, aggregate = owner if owner is not None else (self._new_stream_id(), None)
-        stream = self._pending_stream(stream_id)
+        stream = self._pending_stream(self._check_writable(stream_id))
         stream.events.append(new)
         if aggregate is not None and stream.aggregate_type is None:
             stream.aggregate_type = type_alias(aggregate)
@@ -777,6 +786,14 @@ class EventStore(QueryEventStore):
             headers={**metadata.headers, **event.headers} or None,
             tags=tuple(event.tags),
         )
+
+    @property
+    def pending_appends(self) -> list[PendingAppend]:
+        return [
+            PendingAppend(stream.id, tuple(stream.events), is_new=stream.is_new, tenant_id=self._tenant_id)
+            for stream in self._pending
+            if stream.events
+        ]
 
     @property
     def is_pending(self) -> bool:

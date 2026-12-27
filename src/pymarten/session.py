@@ -33,7 +33,7 @@ from pymarten.documents.query import DocumentMetadata, Query, Reader
 from pymarten.documents.storage import DocumentId, DocumentStorage, check_id
 from pymarten.errors import ConfigurationError, StreamId
 from pymarten.events.context import EventStoreContext
-from pymarten.events.model import Event, NewEvent
+from pymarten.events.model import Event, NewEvent, PendingAppend
 from pymarten.events.operations import EventStore, QueryEventStore
 from pymarten.events.parking import Failure
 from pymarten.events.projections import AggregateSource, MultiStreamProjection, SingleProjection
@@ -433,6 +433,14 @@ class DocumentSession(QuerySession):
         await effects.after_commit()
         for listener in listeners:
             await listener.after_commit(self, changes)
+
+    @property
+    def pending_streams(self) -> tuple[PendingAppend, ...]:
+        """The streams that get events when this is saved, including those of `for_tenant`.
+
+        A `SessionListener` can use this in `before_save_changes`. Afterwards there are none.
+        """
+        return tuple(append for session in self._all for append in session._events.pending_appends)
 
     @property
     def _is_pending(self) -> bool:

@@ -117,6 +117,17 @@ class Compacted[T: BaseModel](BaseModel):
     previous_stream_key: str | None = ""
 
 
+@dataclass(frozen=True, slots=True)
+class PendingAppend:
+    """The events that a session will append to one stream when it is saved."""
+
+    stream_id: StreamId
+    events: tuple[NewEvent[Any], ...]
+    is_new: bool = field(kw_only=True)
+    """Whether `start_stream` was called for it. An append starts the stream too if there is none."""
+    tenant_id: str = field(kw_only=True)
+
+
 @dataclass(slots=True)
 class PendingStream:
     """Events to append to one stream when the session is saved."""
