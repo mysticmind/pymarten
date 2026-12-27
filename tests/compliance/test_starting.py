@@ -73,6 +73,8 @@ class Bells(MultiStreamProjection[Bell]):
 
     @applies
     def on_rung(self, _: Rung, bell: Bell) -> None:
+        if bell.id == "cracked":
+            raise ValueError("this one is cracked")
         bell.rings += 1
 
 
@@ -298,3 +300,52 @@ async def test_a_composite(open_store: OpenStore, conninfo: str) -> None:
     async with store.query_session() as session:
         assert await session.load(Tower, stream) == Tower(id=stream, rings=1)
     assert progress(conninfo)["Both:All"] == 3
+
+
+# Rebuilding everything
+
+
+async def test_rebuilding_all(open_store: OpenStore, conninfo: str) -> None:
+    towers, bells = Towers(), Bells()
+
+    def register(store: DocumentStore) -> None:
+        store.projections.add(towers, INLINE)
+        store.projections.add(bells, ASYNC)
+        store.projections.composite("Both").add(Rings())
+
+    store = await open_store(register)
+    await ring(store, stream := uuid4(), 3)
+    daemon = store.projection_daemon()
+    await daemon.catch_up()
+
+    async def current() -> tuple[int, int, list[int]]:
+        async with store.query_session() as session:
+            tower, bell = await session.load(Tower, stream), await session.load(Bell, "small")
+            assert tower is not None
+            assert bell is not None
+            return tower.rings, bell.rings, await rings(store)
+
+    def spoil() -> None:
+        with psycopg.connect(conninfo) as connection:
+            connection.execute("update mt_doc_tower set data = jsonb_set(data, '{rings}', '30')")
+            connection.execute("update mt_doc_bell set data = jsonb_set(data, '{rings}', '30')")
+            connection.execute("delete from mt_doc_ring")
+
+    for at_once in (1, 4):
+        spoil()
+        assert await current() == (30, 30, [])
+        await daemon.rebuild_all(at_once=at_once)
+        assert await current() == (3, 3, [1, 2, 3])
+
+    spoil()
+    async with store.lightweight_session() as session:
+        session.events.append(stream, Rung(bell="cracked"))
+        await session.save_changes()
+    with pytest.raises(ExceptionGroup) as raised:
+        await daemon.rebuild_all()
+    [error] = raised.value.exceptions
+    assert "while rebuilding Bell" in error.__notes__
+    # The others are right again.
+    assert await current() == (4, 30, [1, 2, 3, 4])
+    with pytest.raises(ConfigurationError, match="at least 1"):
+        await daemon.rebuild_all(at_once=0)

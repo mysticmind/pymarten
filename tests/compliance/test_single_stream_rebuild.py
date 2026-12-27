@@ -22,7 +22,6 @@ from pymarten import (
     Event,
     EventSlice,
     MultiStreamProjection,
-    ParkedOutcome,
     ProjectionLifecycle,
     ProjectionRunningElsewhereError,
     SingleStreamProjection,
@@ -327,15 +326,22 @@ async def test_a_failure(new_world: NewWorld) -> None:
     assert counter.sequences == [-1]
 
 
+@pytest.mark.compliance("ParkedIdentityCompliance.a_per_identity_rebuild_of_a_parked_identity_unparks_it")
+@pytest.mark.compliance("ParkedIdentityCompliance.a_batch_that_fails_rolls_back_the_unpark_with_the_document")
 async def test_a_parked_document(new_world: NewWorld) -> None:
     world = await new_world(ASYNC)
     world.projection.poisoned = True
     stream = await world.append(uuid4(), Poisoned())
     await (daemon := world.store.projection_daemon()).catch_up()
-    world.projection.poisoned = False
-    with pytest.raises(ConfigurationError, match="is parked"):
+    with pytest.raises(ValueError, match="poisoned"):
         await world.store.rebuild_single_stream(Counter, stream)
-    assert (await daemon.replay_parked_identity(Counter, stream)).outcome is ParkedOutcome.REPLAYED
+    assert len(await daemon.parked_identities()) == 1
+    world.projection.poisoned = False
+    await world.store.rebuild_single_stream(Counter, stream)
+    assert await daemon.parked_identities() == []
+    await world.append(stream, Ticked())
+    await daemon.catch_up()
+    assert await world.is_right(stream)
 
 
 @identity("a_shard_not_running_here_is_refused")

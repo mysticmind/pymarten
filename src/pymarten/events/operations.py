@@ -17,6 +17,7 @@ from pymarten.connection import SessionConnection
 from pymarten.documents.expressions import Predicate
 from pymarten.documents.mapping import plain
 from pymarten.documents.query import Reader
+from pymarten.documents.storage import DocumentId
 from pymarten.errors import (
     ArchivedStreamError,
     ConfigurationError,
@@ -37,6 +38,7 @@ from pymarten.events.projections import AggregateSource, ProjectionLifecycle
 from pymarten.events.query import EventQuery, StreamQuery
 from pymarten.events.rewriting import EventChange, write_change
 from pymarten.events.runner import find_deleted, fold_onto, open_tables, version_of
+from pymarten.events.stepping import AggregateStep, step_through
 from pymarten.events.tag_storage import NEVER, BoundaryRead, Captured, TagStore, VersionKey, hstore_text
 from pymarten.events.tags import Tag, TagQuery, text_of
 from pymarten.events.write_cache import AggregateKey, CachedAggregate
@@ -199,6 +201,40 @@ class QueryEventStore:
         """Build an aggregate as it was before its events deleted it."""
         aggregator = self._aggregator(aggregate_type)
         return await aggregator.fold_to_last_known(self._session, await self.fetch_stream(stream_id))
+
+    async def step_through[T: BaseModel](
+        self, aggregate_type: type[T], events: Sequence[Event[Any]], *, start: T | None = None
+    ) -> list[AggregateStep[T]]:
+        """Apply events to one aggregate, and return its state before and after each. Nothing is stored::
+
+            for step in await session.events.step_through(Order, await session.events.fetch_stream(order_id)):
+                print(step.event.type_name, step.after)
+
+        This shows which event is to blame for a wrong document. `start` is the state to begin with, and stays as it
+        is. Use `step_through_all` for aggregates that are built from many streams.
+        """
+        source = self._source(aggregate_type)
+        if not events:
+            return []
+        return await step_through(self._session, source, events[-1].stream_id, events, start)
+
+    async def step_through_all[T: BaseModel](
+        self, aggregate_type: type[T], events: Sequence[Event[Any]]
+    ) -> dict[DocumentId, list[AggregateStep[T]]]:
+        """Like `step_through`, but for all aggregates that the events belong to, by their ids."""
+        source = self._context.projections.source_of(aggregate_type, grouped=True)
+        groups: dict[DocumentId, list[Event[Any]]] = {}
+        if source.grouping is not None:
+            groups = dict(await source.grouping.group(self._session, events))
+        else:
+            for event in events:
+                groups.setdefault(event.stream_id, []).append(event)
+        groups = {identity: group for identity, group in groups.items() if any(map(source.handles, group))}
+        await source.aggregator.enrich(self._session, [event for group in groups.values() for event in group])
+        return {
+            identity: await step_through(self._session, source, identity, group, enriched=True)
+            for identity, group in groups.items()
+        }
 
     async def fetch_latest[T: BaseModel](self, aggregate_type: type[T], stream_id: StreamReference) -> T | None:
         """The current state of an aggregate, for reading only. The stream can be given by a `NaturalKey` too.

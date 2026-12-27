@@ -271,6 +271,32 @@ async def test_a_rebuild_has_none(new_world: NewWorld) -> None:
 
 @ports(
     SUITE,
+    "a_shard_started_in_rebuild_mode_follows_the_store_without_side_effects",
+    "a_shard_restarted_in_rebuild_mode_resumes_from_its_own_progress",
+    "a_shard_started_again_in_continuous_mode_continues_from_the_rebuild_mode_progress",
+)
+async def test_a_daemon_can_do_without(new_world: NewWorld) -> None:
+    world = await new_world(Towers())
+    quiet = replace(QUICK, side_effects=False)
+    await world.append(first := uuid4(), Manned(name="Eilenach"), Relieved())
+    async with world.store.projection_daemon(quiet):
+        await world.store.wait_for_non_stale_projection_data(timedelta(seconds=20))
+        await world.append(first, Relieved())
+        await world.store.wait_for_non_stale_projection_data(timedelta(seconds=20))
+    await world.append(first, Relieved())
+    await world.store.projection_daemon(quiet).catch_up()
+    assert (await world.load(first)).reliefs == 3
+    assert (len(await world.events(first)), world.outbox.names) == (4, [])
+
+    await world.append(second := uuid4(), Manned(name="Nardol"), Relieved())
+    await world.catch_up()
+    assert world.outbox.names == ["Nardol"]
+    assert len(await world.events(first)) == 4
+    assert len(await world.events(second)) == 3
+
+
+@ports(
+    SUITE,
     "both_commit_hooks_fire_in_order",
     "the_before_hook_runs_inside_the_transaction_and_the_after_hook_outside_it",
 )
@@ -657,6 +683,19 @@ async def test_replaying_a_parked_document(new_world: NewWorld) -> None:
     await world.daemon().catch_up()
     assert seen == [1, 2, 3, 4, 5]
     assert [event.name for _, event in await world.events(log)] == ["1", "2", "3", "4", "5"]
+
+
+async def test_a_quiet_replay(new_world: NewWorld) -> None:
+    projection = Towers()
+    world = await new_world(projection)
+    projection.poisoned = True
+    await world.append(stream := uuid4(), Manned(name="Amon Din"), Relieved())
+    quiet = world.store.projection_daemon(replace(QUICK, side_effects=False))
+    await quiet.catch_up()
+    projection.poisoned = False
+    assert (await quiet.replay_parked_identity(Tower, stream)).outcome is ParkedOutcome.REPLAYED
+    assert (await world.load(stream)).reliefs == 1
+    assert (len(await world.events(stream)), world.outbox.names) == (2, [])
 
 
 @ports(PARKING, "side_effects_fire_once_for_what_a_discard_applies")

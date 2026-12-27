@@ -19,6 +19,7 @@ from pymarten import (
     DocumentStore,
     Event,
     Index,
+    ProjectionLifecycle,
     SnapshotLifecycle,
     StoreOptions,
     StreamAlreadyExistsError,
@@ -38,8 +39,11 @@ def lifecycle(*names: str) -> pytest.MarkDecorator:
     return pytest.mark.compliance(*(f"{LIFECYCLE}.{name}" for name in names))
 
 
+PREFIXES = [f"{key}{kind}" for key in ("", "StringKeyed") for kind in ("", "Live", "Async")]
+
+
 def ports(suite: str, *names: str) -> pytest.MarkDecorator:
-    return pytest.mark.compliance(*(f"{prefix}{suite}.{name}" for name in names for prefix in ("", "StringKeyed")))
+    return pytest.mark.compliance(*(f"{prefix}{suite}.{name}" for name in names for prefix in PREFIXES))
 
 
 class ParcelShipped(BaseModel):
@@ -167,6 +171,10 @@ class Depot:
         async with self.store.query_session(tenant=self.tenant) as session:
             return await session.load(model, stream_id)
 
+    async def latest(self, stream_id: StreamId) -> Parcel | KeyedParcel | None:
+        async with self.store.query_session(tenant=self.tenant) as session:
+            return await session.events.fetch_latest(self.parcel, stream_id)
+
     async def live[T: BaseModel](self, model: type[T], stream_id: StreamId) -> T | None:
         async with self.store.query_session(tenant=self.tenant) as session:
             return await session.events.aggregate_stream(model, stream_id)
@@ -196,10 +204,29 @@ async def depot(new_store: OpenStore) -> AsyncIterator[Depot]:
 
 
 @pytest.fixture(params=StreamIdentity, ids=lambda identity: identity.name.lower())
-async def any_depot(request: pytest.FixtureRequest, new_store: OpenStore) -> AsyncIterator[Depot]:
-    async with new_store(request.param) as store:
+def identity(request: pytest.FixtureRequest) -> StreamIdentity:
+    found: StreamIdentity = request.param
+    return found
+
+
+@pytest.fixture
+async def any_depot(identity: StreamIdentity, new_store: OpenStore) -> AsyncIterator[Depot]:
+    async with new_store(identity) as store:
         depot = Depot(store)
         store.projections.snapshot(depot.parcel, INLINE)
+        yield depot
+
+
+@pytest.fixture(params=ProjectionLifecycle, ids=lambda lifecycle: lifecycle.name.lower())
+async def shared_depot(
+    identity: StreamIdentity, request: pytest.FixtureRequest, marten_databases: MartenDatabases
+) -> AsyncIterator[Depot]:
+    """With a parcel that is inline, async or live. No daemon runs."""
+    options = StoreOptions(stream_identity=identity, auto_create=AutoCreate.CREATE_ONLY)
+    async with DocumentStore(marten_databases.for_options(options), options) as store:
+        depot = Depot(store)
+        if request.param is not ProjectionLifecycle.LIVE:
+            store.projections.snapshot(depot.parcel, SnapshotLifecycle[request.param.name])
         yield depot
 
 
@@ -303,9 +330,9 @@ async def test_deleting_a_snapshot(depot: Depot) -> None:
     "fetch_latest_after_fetch_for_writing_and_save_is_not_stale",
     "fetch_latest_after_fetch_for_writing_a_new_stream_and_save_is_not_stale",
 )
-async def test_writing_through_handles(any_depot: Depot) -> None:
-    stream_id, model = any_depot.new_id(), any_depot.parcel
-    async with any_depot.store.lightweight_session() as session:
+async def test_writing_through_handles(shared_depot: Depot) -> None:
+    stream_id, model = shared_depot.new_id(), shared_depot.parcel
+    async with shared_depot.store.lightweight_session() as session:
         stream = await session.events.fetch_for_writing(model, stream_id)
         again = await session.events.fetch_for_writing(model, stream_id)
         assert (stream.aggregate, stream.starting_version) == (None, 0)
@@ -334,7 +361,7 @@ async def test_writing_through_handles(any_depot: Depot) -> None:
         session.events.start_stream(stream_id, STORY[0])
         with pytest.raises(StreamAlreadyExistsError):
             await session.save_changes()
-    assert await any_depot.load(model, stream_id) == latest
+    assert await shared_depot.latest(stream_id) == latest
 
 
 @ports(
@@ -342,15 +369,15 @@ async def test_writing_through_handles(any_depot: Depot) -> None:
     "a_write_committed_behind_a_handle_fails_its_save",
     "two_writers_racing_on_the_same_starting_version_lose_the_second_write",
 )
-async def test_a_refused_save_leaves_the_snapshot_alone(any_depot: Depot) -> None:
-    stream_id, model = await any_depot.start(STORY[0]), any_depot.parcel
-    async with any_depot.store.lightweight_session() as session:
+async def test_a_refused_save_leaves_the_snapshot_alone(shared_depot: Depot) -> None:
+    stream_id, model = await shared_depot.start(STORY[0]), shared_depot.parcel
+    async with shared_depot.store.lightweight_session() as session:
         stream = await session.events.fetch_for_writing(model, stream_id)
         stream.append(*scans("loser"))
-        await any_depot.append(stream_id, *scans("winner"))
+        await shared_depot.append(stream_id, *scans("winner"))
         with pytest.raises(ConcurrencyError):
             await session.save_changes()
-    parcel = await any_depot.load(model, stream_id)
+    parcel = await shared_depot.latest(stream_id)
     assert parcel is not None
     assert parcel.scans == ["winner"]
 
@@ -363,10 +390,14 @@ async def test_a_refused_save_leaves_the_snapshot_alone(any_depot: Depot) -> Non
     "fetch_many_for_writing_rejects_a_repeated_id",
     "fetch_many_for_writing_with_no_ids_returns_no_handles",
 )
-async def test_fetching_many_for_writing(any_depot: Depot) -> None:
-    model = any_depot.parcel
-    first, missing, contended = await any_depot.start(STORY[0]), any_depot.new_id(), await any_depot.start(*STORY)
-    async with any_depot.store.lightweight_session() as session:
+async def test_fetching_many_for_writing(shared_depot: Depot) -> None:
+    model = shared_depot.parcel
+    first, missing, contended = (
+        await shared_depot.start(STORY[0]),
+        shared_depot.new_id(),
+        await shared_depot.start(*STORY),
+    )
+    async with shared_depot.store.lightweight_session() as session:
         assert await session.events.fetch_many_for_writing(model, []) == []
         with pytest.raises(ValueError, match="once"):
             await session.events.fetch_many_for_writing(model, [first, first])
@@ -376,15 +407,15 @@ async def test_fetching_many_for_writing(any_depot: Depot) -> None:
         streams[0].append(*scans("Bree"))
         streams[1].append(STORY[0])
         await session.save_changes()
-        assert await any_depot.load(model, missing) is not None
+        assert await shared_depot.latest(missing) is not None
 
         streams = await session.events.fetch_many_for_writing(model, [first, contended])
-        await any_depot.append(contended, *scans("winner"))
+        await shared_depot.append(contended, *scans("winner"))
         for stream in streams:
             stream.append(*scans("loser"))
         with pytest.raises(ConcurrencyError):
             await session.save_changes()
-    untouched = await any_depot.load(model, first)
+    untouched = await shared_depot.latest(first)
     assert untouched is not None
     assert untouched.scans == ["Bree"]
 
@@ -397,25 +428,25 @@ async def test_fetching_many_for_writing(any_depot: Depot) -> None:
     "project_latest_with_no_pending_events_behaves_like_fetch_latest",
     "project_latest_for_an_unknown_stream_with_nothing_pending_is_null",
 )
-async def test_project_latest_includes_pending_events(any_depot: Depot) -> None:
-    stream_id, model = any_depot.new_id(), any_depot.parcel
-    async with any_depot.store.lightweight_session() as session:
+async def test_project_latest_includes_pending_events(shared_depot: Depot) -> None:
+    stream_id, model = shared_depot.new_id(), shared_depot.parcel
+    async with shared_depot.store.lightweight_session() as session:
         assert await session.events.project_latest(model, stream_id) is None
         session.events.start_stream(stream_id, *STORY[:2])
         started = await session.events.project_latest(model, stream_id)
         assert started is not None
         assert started.scans == ["Bree"]
         await session.save_changes()
-        assert await any_depot.load(model, stream_id) == started
+        assert await shared_depot.latest(stream_id) == started
         assert await session.events.project_latest(model, stream_id) == started
 
         session.events.append(stream_id, *STORY[2:])
         merged = await session.events.project_latest(model, stream_id)
         assert merged is not None
         assert (merged.scans, merged.delivered) == (["Bree", "Weathertop"], True)
-        assert await any_depot.load(model, stream_id) == started
+        assert await shared_depot.latest(stream_id) == started
         await session.save_changes()
-    assert await any_depot.load(model, stream_id) == merged
+    assert await shared_depot.latest(stream_id) == merged
 
 
 async def test_simultaneous_appends_lose_nothing(any_depot: Depot) -> None:
@@ -459,6 +490,83 @@ async def test_async_snapshots_are_completed_but_not_written(new_store: OpenStor
         async with store.lightweight_session() as session:
             assert await session.events.fetch_latest(Parcel, stream_id) == expected
             assert (await session.events.fetch_for_writing(Parcel, stream_id)).aggregate == expected
+
+
+@lifecycle(
+    "an_async_snapshot_matches_the_live_fold_once_the_daemon_catches_up",
+    "both_lifecycles_reach_the_same_state_from_the_same_events",
+    "the_version_member_is_stamped_by_the_async_daemon",
+)
+async def test_both_lifecycles_have_the_same_result(marten_databases: MartenDatabases) -> None:
+    options = StoreOptions(auto_create=AutoCreate.CREATE_ONLY)
+    found = []
+    for lifecycle in (INLINE, ASYNC):
+        store = DocumentStore(marten_databases.new(options), options)
+        store.projections.snapshot(Parcel, lifecycle)
+        store.projections.snapshot(ParcelRoute, lifecycle)
+        async with store:
+            depot = Depot(store)
+            stream_id = await depot.start(*STORY)
+            await store.projection_daemon().catch_up()
+            route = await depot.load(ParcelRoute, stream_id)
+            parcel = await depot.load(Parcel, stream_id)
+            assert parcel is not None
+            assert route is not None
+            assert parcel == await depot.live(Parcel, stream_id)
+            # The daemon does not read the last event, which no route handles.
+            assert route.version == (4 if lifecycle is INLINE else 3)
+            found.append((parcel.destination, parcel.scans, parcel.delivered, route.stops))
+    assert found[0] == found[1] == ("Rivendell", ["Bree", "Weathertop"], True, ("Rivendell", "Bree", "Weathertop"))
+
+
+@pytest.mark.compliance(
+    *(
+        f"{prefix}AsyncFetchForWritingCompliance.{name}"
+        for prefix in ("", "StringKeyed")
+        for name in (
+            "fetch_for_writing_an_async_aggregate_the_daemon_has_caught_up",
+            "fetch_for_writing_an_async_aggregate_the_daemon_has_not_caught_up",
+            "an_expected_version_on_an_async_aggregate_is_the_streams_not_the_snapshots",
+            "fetch_for_exclusive_writing_an_async_aggregate_the_daemon_has_not_caught_up",
+        )
+    )
+)
+@pytest.mark.compliance(
+    "StringKeyedAsyncFetchLatestCompliance.fetch_latest_an_async_aggregate_the_daemon_has_caught_up",
+    "StringKeyedAsyncFetchLatestCompliance.fetch_latest_an_async_aggregate_the_daemon_has_not_caught_up",
+    "StringKeyedAsyncFetchLatestCompliance.project_latest_on_an_async_aggregate_the_daemon_has_not_caught_up",
+)
+async def test_writing_to_async_aggregates(marten_databases: MartenDatabases, identity: StreamIdentity) -> None:
+    options = StoreOptions(auto_create=AutoCreate.CREATE_ONLY, stream_identity=identity)
+    store = DocumentStore(marten_databases.new(options), options)
+    depot = Depot(store)
+    store.projections.snapshot(depot.parcel, ASYNC)
+    async with store:
+        stream_id = await depot.start(*STORY[:2])
+        await store.projection_daemon().catch_up()
+        for behind in (False, True):
+            if behind:
+                await depot.append(stream_id, *STORY[2:])
+            stored = await depot.load(depot.parcel, stream_id)
+            live = await depot.live(depot.parcel, stream_id)
+            assert (stored != live) == behind
+            version = 4 if behind else 2
+            async with store.lightweight_session() as session:
+                events = session.events
+                for expected in (None, version):
+                    stream = await events.fetch_for_writing(depot.parcel, stream_id, expected_version=expected)
+                    assert (stream.aggregate, stream.starting_version) == (live, version)
+                stream = await events.fetch_for_exclusive_writing(depot.parcel, stream_id)
+                assert (stream.aggregate, stream.starting_version) == (live, version)
+                assert await events.fetch_latest(depot.parcel, stream_id) == live
+                events.append(stream_id, *scans("pending"))
+                projected = await events.project_latest(depot.parcel, stream_id)
+                assert live is not None
+                assert projected is not None
+                assert projected.scans == [*live.scans, "pending"]
+                if behind:  # Two is the version of the document, but not of the stream.
+                    with pytest.raises(ConcurrencyError):
+                        await events.fetch_for_writing(depot.parcel, stream_id, expected_version=2)
 
 
 async def test_tenants_have_their_own_snapshots(marten_databases: MartenDatabases) -> None:

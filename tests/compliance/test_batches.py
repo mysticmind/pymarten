@@ -141,6 +141,13 @@ async def test_all_kinds_of_reads(store: DocumentStore, proxy: Proxy) -> None:
         for kind in ("", "Live", "Async")
     )
 )
+@pytest.mark.compliance(
+    *(
+        f"{key}AsyncFetchLatestCompliance.a_batched_fetch_latest_on_an_async_aggregate_{place}_in_its_batch"
+        for key in ("", "StringKeyed")
+        for place in ("first", "after_other_items")
+    )
+)
 async def test_aggregates(store: DocumentStore, proxy: Proxy) -> None:
     first, second = await a_tab(store, 4), await a_tab(store, 1, 5)
     await store.projection_daemon().catch_up()
@@ -150,6 +157,18 @@ async def test_aggregates(store: DocumentStore, proxy: Proxy) -> None:
         tabs = await session.batch(*(session.events.fetch_latest(Tab, stream) for stream in (first, uuid4(), second)))
         assert proxy.trips <= 6
     assert tabs == (Tab(id=first, version=1, total=4), None, Tab(id=second, version=2, total=6))
+
+    async with store.lightweight_session() as session:
+        session.events.append(first, Ordered(price=3))  # which the daemon does not know
+        await session.save_changes()
+        for _ in range(2):
+            latest, count, again = await session.batch(
+                session.events.fetch_latest(Tab, first),
+                session.query(Tab).count(),
+                session.events.fetch_latest(Tab, first),
+            )
+            assert latest == again == Tab(id=first, version=2, total=7)
+            assert count == 2
 
 
 async def test_fetching_for_writing(store: DocumentStore) -> None:

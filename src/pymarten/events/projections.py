@@ -841,12 +841,15 @@ class ProjectionRegistry:
             for tag_type in source.grouping.tag_types
         }
 
-    def source_of[T: BaseModel](self, aggregate: type[T]) -> AggregateSource[T]:
-        """How to build an aggregate. One that is not registered is built from its stream whenever it is needed."""
+    def source_of[T: BaseModel](self, aggregate: type[T], *, grouped: bool = False) -> AggregateSource[T]:
+        """How to build an aggregate. One that is not registered is built from its stream whenever it is needed.
+
+        Those that are built from many streams are refused, unless they may be `grouped`.
+        """
         source = self._aggregates.get(aggregate)
         if source is None:
             source = AggregateSource(aggregate.__name__, aggregate, aggregator_for(aggregate), ProjectionLifecycle.LIVE)
-        elif source.grouping is not None:
+        elif source.grouping is not None and not grouped:
             raise ConfigurationError(f"{aggregate.__name__} is built from many streams; load it as a document instead")
         self._events.register_missing(source.aggregator.event_types)
         return source

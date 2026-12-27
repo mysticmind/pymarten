@@ -268,6 +268,7 @@ async def test_queries_find_recent_streams(store: DocumentStore) -> None:
     "usage_flattens_what_a_composite_publishes",
     "usage_reports_nothing_published_by_a_plain_subscription",
 )
+@ports("AsyncDaemon", "registered_shard_names_are_reachable_from_the_non_generic_store")
 @pytest.mark.parametrize("metadata", [False, True])
 async def test_describes_an_event_store(marten_databases: MartenDatabases, metadata: bool) -> None:
     store = DocumentStore(marten_databases.new(StoreOptions(), metadata=metadata), CREATES)

@@ -1,5 +1,6 @@
 """Marten for Python: a document database and event store on PostgreSQL."""
 
+from pymarten.documents.index_usage import DocumentIndexUsage, IndexUsage
 from pymarten.documents.indexes import (
     FullTextIndex,
     GinIndex,
@@ -50,6 +51,7 @@ from pymarten.events.daemon import DaemonMode, DaemonOptions, ProjectionDaemon
 from pymarten.events.explicit import ActionType
 from pymarten.events.expressions import has_tag
 from pymarten.events.flat_tables import FlatTableProjection, RowChanges
+from pymarten.events.high_water import AdvanceOutcome, HighWaterAdvance, HighWaterPreview
 from pymarten.events.insight import AggregateStreamStats, EventStoreUsage, ProjectionUsage, StreamLength
 from pymarten.events.model import (
     Archived,
@@ -88,6 +90,7 @@ from pymarten.events.query import EventQuery, StreamQuery
 from pymarten.events.rewriting import RewriteCursor, RewriteProgress
 from pymarten.events.side_effects import EventSlice, MessageBatch, MessageMetadata, MessageOutbox
 from pymarten.events.starting import StartFrom
+from pymarten.events.stepping import AggregateStep
 from pymarten.events.subscriptions import DeadLetterEvent, EventRange, Subscription, SubscriptionController
 from pymarten.events.tags import EventTag, TagQuery
 from pymarten.events.vectors import Embedder, VectorProjection, VectorTextMatch
@@ -114,7 +117,9 @@ from pymarten.store import DocumentStore, EventStoreStatistics
 __all__ = [
     "DEFAULT_TENANT",
     "ActionType",
+    "AdvanceOutcome",
     "AggregateKey",
+    "AggregateStep",
     "AggregateStreamStats",
     "AggregateWriteCache",
     "AmbiguousTagError",
@@ -138,6 +143,7 @@ __all__ = [
     "DeadLetterEvent",
     "DeletedDocument",
     "DocumentAlreadyExistsError",
+    "DocumentIndexUsage",
     "DocumentMetadata",
     "DocumentNotFoundError",
     "DocumentSession",
@@ -166,10 +172,13 @@ __all__ = [
     "ForeignKey",
     "FullTextIndex",
     "GinIndex",
+    "HighWaterAdvance",
+    "HighWaterPreview",
     "HybridMatch",
     "Index",
     "IndexCasing",
     "IndexMethod",
+    "IndexUsage",
     "Int64",
     "JsonOptions",
     "MappedNaturalKey",

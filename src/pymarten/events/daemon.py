@@ -124,6 +124,8 @@ class DaemonOptions:
     Without this, it is only noted when they start, fail or stop. That is enough unless something watches for processes
     that have crashed.
     """
+    side_effects: bool = True
+    """Whether projections raise side effects. Without them, a new version can get ready before it takes over."""
     heartbeat: timedelta = timedelta(seconds=10)
     """How often to look for requests to replay or discard what is parked."""
 
@@ -356,6 +358,32 @@ class ProjectionDaemon:
                 await self._rebuild_keys(connection, runnable, runnable.natural_keys.own)
         self._context.options.aggregate_write_cache.clear()
 
+    async def rebuild_all(self, *, at_once: int = 4) -> None:
+        """Rebuild every inline and async projection, several of them at the same time.
+
+        One that fails does not keep the others from being rebuilt. All errors are raised together in the end.
+        """
+        if at_once < 1:
+            raise ConfigurationError("at_once must be at least 1")
+        limit = asyncio.Semaphore(at_once)
+
+        async def rebuild(name: str) -> None:
+            async with limit:
+                await self.rebuild(name)
+
+        every = (*self._context.projections.inline, *self._context.projections.asynchronous)
+        names = [each.name for each in every if not isinstance(each, Subscription)]
+        results = await asyncio.gather(*map(rebuild, names), return_exceptions=True)
+        errors = []
+        for name, result in zip(names, results, strict=True):
+            if isinstance(result, Exception):
+                result.add_note(f"while rebuilding {name}")
+                errors.append(result)
+            elif isinstance(result, BaseException):
+                raise result
+        if errors:
+            raise ExceptionGroup("some projections were not rebuilt", errors)
+
     @asynccontextmanager
     async def _rebuild_of(self, projection: Runnable) -> AsyncGenerator[None]:
         name = shard_name(projection)
@@ -400,6 +428,8 @@ class ProjectionDaemon:
         give the tag, or its value. If the events result in no document, it is deleted. There are no side effects, and
         listeners are not told. An async projection goes on after it, but must not run in another process. A daemon of
         .NET in Solo mode cannot be noticed, so stop that first.
+
+        A parked document is released, as by `replay_parked_identity`, but without the side effects that it missed.
         """
         runnable = self._context.projections.find(projection)
         grouping = runnable.grouping if isinstance(runnable, AggregateSource) else None
@@ -425,7 +455,7 @@ class ProjectionDaemon:
                     raise ProjectionRunningElsewhereError(runnable.name)
                 up_to = await self._claim(connection, shard.name)
                 if await self._parking.find(connection, runnable, tenant, stream_id):
-                    raise ConfigurationError(f"{runnable.name} {stream_id} is parked; use replay_parked_identity()")
+                    await self._parking.unpark(connection, runnable, tenant, stream_id)
             # If the projection has not begun, take all events. It will notice that it need not apply them again.
             events, unreadable = await self._load_stream(connection, runnable, stream_id, tenant, up_to or _EVERYTHING)
             if unreadable:
@@ -558,7 +588,7 @@ class ProjectionDaemon:
             if not (parked := await self._parking.find(connection, source, tenant, identity)):
                 return result(ParkedOutcome.NOT_PARKED)
             events, unreadable = await self._load_stream(connection, source, identity, tenant, position)
-            session = self._session(held, tenant, effects, log)
+            session = self._session(held, tenant, effects if self._options.side_effects else None, log)
             discard = action is ParkedAction.DISCARD
             after = max(parked.resume_after, shard.gate if shard.begun else await self._gate(connection, source))
             try:
@@ -749,6 +779,7 @@ class ProjectionDaemon:
             if position >= up_to:
                 return position
             gated = position < shard.gate
+            silent = gated or not self._options.side_effects
             if gated:
                 up_to = min(up_to, shard.gate)
             page = await self._load(connection, projection, position, up_to, failures)
@@ -765,7 +796,14 @@ class ProjectionDaemon:
                         " discard them there, or rebuild the projection here"
                     )
                 await self._project(
-                    held, connection, projection, page, parked, failures, None if gated else effects, log
+                    held,
+                    connection,
+                    projection,
+                    page,
+                    parked,
+                    failures,
+                    None if silent else effects,
+                    log,
                 )
             elif page.events:
                 delivery = await self._deliver(held, connection, projection, page, effects, log)

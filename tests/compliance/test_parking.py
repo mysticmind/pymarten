@@ -20,12 +20,14 @@ from pymarten import (
     DeadLetterEvent,
     DocumentStore,
     Event,
+    MultiStreamProjection,
     ParkedIdentity,
     ParkedLimitReachedError,
     ParkedOutcome,
     ProjectionDaemon,
     ProjectionLifecycle,
     SerializationError,
+    ShardState,
     SingleStreamProjection,
     SnapshotLifecycle,
     StoreOptions,
@@ -35,6 +37,7 @@ from pymarten import (
 )
 from pymarten.errors import StreamId
 from pymarten.events.daemon import lock_id_for
+from pymarten.events.model import blamed_event
 from tests.database import MartenDatabases
 
 SOON = timedelta(seconds=15)
@@ -73,12 +76,15 @@ class KeyedCounter(Counter):
 class Counting[T: Counter](SingleStreamProjection[T]):
     def __init__(self) -> None:
         self.poisoned: set[StreamId] = set()
+        self.error: Exception | None = None
+        self.attempts = 0
 
     @applies
     def on_event(self, event: Event[Ticked] | Event[Poisoned], counter: T) -> None:
+        self.attempts += 1
         counter.ticks += 1  # before it fails, to show that this is not kept
         if isinstance(event.data, Poisoned) and event.stream_id in self.poisoned:
-            raise ValueError(f"{event.stream_id} is poisoned")
+            raise self.error or ValueError(f"{event.stream_id} is poisoned")
         counter.sequences.append(event.sequence)
 
 
@@ -381,7 +387,99 @@ async def test_a_projection_that_fails_for_most(new_world: NewWorld, failing: in
     assert len(await daemon.parked_identities()) == (0 if trips else failing)
 
 
-@ports("a_full_rebuild_clears_the_parked_rows")
+def caused(cause: Exception) -> Exception:
+    error = RuntimeError("cannot look this up")
+    error.__cause__ = cause
+    return error
+
+
+@pytest.mark.compliance("TransientBatchBuildCompliance.a_transient_failure_while_building_a_batch_is_built_again")
+@pytest.mark.compliance(
+    "TransientBatchBuildCompliance.a_transient_failure_that_outlasts_the_pipeline_pauses_the_shard_as_transient",
+    "TransientBatchBuildCompliance.a_permanent_database_error_from_projection_code_pauses_the_shard_naming_the_event",
+)
+@pytest.mark.parametrize(
+    "error",
+    [
+        psycopg.OperationalError("connection lost"),
+        psycopg.errors.UndefinedColumn("no such column"),
+        ConnectionResetError("gone"),
+        TimeoutError(),
+        caused(psycopg.OperationalError("connection lost")),
+        ExceptionGroup("several", [ValueError(), TimeoutError()]),
+    ],
+    ids=["database", "query", "network", "timeout", "cause", "group"],
+)
+async def test_trouble_elsewhere_parks_nothing(new_world: NewWorld, error: Exception) -> None:
+    """It would concern the other documents too, so the projection waits and tries again."""
+    world: World = await new_world()
+    failing, bystander = world.new_id(), world.new_id()
+    world.poisoned.add(failing)
+    world.projection.error = error
+    await world.append(bystander, Ticked())
+    await world.append(failing, Poisoned())
+    async with asyncio.timeout(20), world.store.projection_daemon(QUICK) as daemon:
+        while not daemon.failures:  # noqa: ASYNC110
+            await asyncio.sleep(0.01)
+        assert daemon.failures == {world.projection.name: error}
+        [status] = await world.store.projection_statuses()
+        assert status.state is ShardState.PAUSED
+        blamed = blamed_event(error)
+        assert blamed is not None
+        assert blamed.stream_id == failing
+        world.poisoned.clear()
+        await world.wait()
+        assert daemon.failures == {}
+        assert await daemon.parked_identities() == []
+    assert await world.letters() == []
+    for stream in (failing, bystander):
+        assert (await world.load(stream)).sequences == await world.sequences(stream)
+
+
+class Total(BaseModel):
+    id: str
+    ticks: int = 0
+
+
+class Totals(MultiStreamProjection[Total]):
+    def __init__(self) -> None:
+        super().__init__()
+        self.identity(Ticked, lambda _: "all")
+        self.identity(Poisoned, lambda _: "all")
+
+    @applies
+    def on_event(self, event: Ticked | Poisoned, total: Total) -> None:
+        if isinstance(event, Poisoned):
+            raise ValueError("poisoned")  # noqa: TRY004
+        total.ticks += 1
+
+
+@ports("a_multi_stream_projection_that_cannot_find_one_identity_pauses_instead")
+async def test_a_projection_of_many_streams_waits(marten_databases: MartenDatabases) -> None:
+    options = StoreOptions(auto_create=AutoCreate.CREATE_ONLY)
+    store = DocumentStore(marten_databases.new(options), options)
+    store.projections.add(Totals(), ProjectionLifecycle.ASYNC)
+    async with store, store.lightweight_session() as session:
+        session.events.append(uuid4(), Ticked(), Poisoned())
+        await session.save_changes()
+        daemon = store.projection_daemon(QUICK)
+        with pytest.raises(ValueError, match="poisoned"):
+            await daemon.catch_up()
+        assert await daemon.parked_identities() == []
+        assert await session.query(Total).to_list() == []
+
+
+@pytest.mark.compliance("TransientBatchBuildCompliance.a_failure_that_is_not_transient_is_not_built_again")
+async def test_a_mistake_is_not_repeated(new_world: NewWorld) -> None:
+    world: World = await new_world()
+    world.poisoned.add(stream := world.new_id())
+    await world.append(stream, Poisoned())
+    await (daemon := world.store.projection_daemon(QUICK)).catch_up()
+    assert len(await daemon.parked_identities()) == 1
+    assert world.projection.attempts == 1
+
+
+@ports("a_full_rebuild_clears_the_parked_rows", "a_full_rebuild_never_parks")
 async def test_rebuilding(new_world: NewWorld) -> None:
     world: World = await new_world()
     daemon = world.store.projection_daemon(QUICK)

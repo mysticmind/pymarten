@@ -514,6 +514,7 @@ async def test_a_subscription_from_the_present_that_fails_at_first(open_store: O
     assert feed.received == [last.sequence]
 
 
+@ports("AsyncDaemon", "a_running_shard_beats_at_the_configured_heartbeat_interval")
 async def test_heartbeats(store: DocumentStore) -> None:
     async def heartbeat() -> datetime | None:
         progress = await progress_of(store)

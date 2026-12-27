@@ -239,14 +239,15 @@ async def test_numeric_ids_continue_above_a_floor(store: DocumentStore) -> None:
         await store.reset_hilo_sequence_floor(User, 10)
 
 
-async def test_the_high_water_mark_jumps_over_gaps(store: DocumentStore) -> None:
+async def test_the_high_water_mark_can_be_ahead(store: DocumentStore) -> None:
     await _fill(store)
     async with await psycopg.AsyncConnection.connect(store._conninfo) as connection:
         await connection.execute(f"select setval('{store.options.schema}.mt_events_sequence', 100)")
-    assert await store.advance_high_water_mark_to_latest() == 100
-    assert await store.advance_high_water_mark_to_latest() == 100
+    # Only what is committed counts. A daemon finds out by itself what becomes of the rest.
+    advance = await store.advance_high_water_mark_to_latest()
     [mark] = await store.projection_progress()
-    assert (mark.name, mark.sequence) == ("HighWaterMark", 100)
+    assert (mark.name, mark.sequence) == ("HighWaterMark", advance.mark)
+    assert advance.mark < 100
     async with store.projection_daemon():
         await store.wait_for_non_stale_projection_data(timedelta(seconds=10))
     assert (await _counts(store))[3] == 1

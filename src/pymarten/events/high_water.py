@@ -9,6 +9,7 @@ import logging
 from collections import deque
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from enum import Enum, auto
 from typing import Any
 
 from psycopg import AsyncConnection, sql
@@ -118,6 +119,50 @@ select (
 """
 
 
+# Only what is committed counts: a number after it can still belong to an event that is being saved.
+_PREVIEW = """
+select coalesce((select last_seq_id from {progression} where name = %(mark_name)s), 0) as mark, max(seq_id) as ceiling,
+       count(*) filter (where seq_id > coalesce(
+           (select last_seq_id from {progression} where name = %(mark_name)s), 0)) as present
+from {events}
+"""
+
+_LOCK_MARK = "select last_seq_id from {progression} where name = %(mark_name)s for update"
+
+
+@dataclass(frozen=True, slots=True)
+class HighWaterPreview:
+    """What `DocumentStore.advance_high_water_mark_to_latest` would do."""
+
+    mark: int
+    """The event up to which daemons know every event, or 0."""
+    ceiling: int
+    """The last event in the store, or 0."""
+    missing: int
+    """How many sequence numbers between these belong to no event, at least not yet."""
+
+    @property
+    def would_advance(self) -> bool:
+        return self.ceiling > self.mark
+
+
+class AdvanceOutcome(Enum):
+    ADVANCED = auto()
+    ALREADY_THERE = auto()
+    REFUSED = auto()
+    """The mark was not the expected one."""
+
+
+@dataclass(frozen=True, slots=True)
+class HighWaterAdvance:
+    outcome: AdvanceOutcome
+    previous: int
+    mark: int
+    """Where it is now."""
+    skipped: int
+    """How many sequence numbers it has passed that belong to no event."""
+
+
 @dataclass(frozen=True, slots=True)
 class _Gap:
     """A gap that the mark waits for."""
@@ -179,13 +224,23 @@ class HighWaterDetector:
             return await self._try_to_skip(connection, self._gap, reading["fence"])
         return int(mark)
 
-    async def jump(self, connection: AsyncConnection[Any]) -> int:
-        """Move the mark to the last number that was drawn, whatever may still be missing before it."""
-        [reading] = await self._fetch(connection, _READING)
+    async def preview(self, connection: AsyncConnection[Any]) -> HighWaterPreview:
+        [row] = await self._fetch(connection, _PREVIEW)
+        ceiling = row["ceiling"] or 0
+        return HighWaterPreview(row["mark"], ceiling, max(ceiling - row["mark"] - row["present"], 0))
+
+    async def jump(self, connection: AsyncConnection[Any], expected: int | None) -> HighWaterAdvance:
+        """Move the mark to the last event, whatever may still be missing before it."""
         self._gap = None
-        if reading["allocated"] <= reading["mark"]:
-            return int(reading["mark"])
-        return await self._scalar(connection, _ADVANCE, mark=reading["allocated"])
+        async with connection.transaction():
+            await self._fetch(connection, _LOCK_MARK)
+            seen = await self.preview(connection)
+            if expected is not None and expected != seen.mark:
+                return HighWaterAdvance(AdvanceOutcome.REFUSED, seen.mark, seen.mark, 0)
+            if not seen.would_advance:
+                return HighWaterAdvance(AdvanceOutcome.ALREADY_THERE, seen.mark, seen.mark, 0)
+            mark = await self._scalar(connection, _ADVANCE, mark=seen.ceiling)
+            return HighWaterAdvance(AdvanceOutcome.ADVANCED, seen.mark, mark, seen.missing)
 
     async def _try_to_skip(self, connection: AsyncConnection[Any], gap: _Gap, stored_fence: datetime | None) -> int:
         fences = [moment for moment, allocated in self._readings if allocated <= gap.mark]

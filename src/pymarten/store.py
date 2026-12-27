@@ -17,6 +17,7 @@ from pydantic import BaseModel, RootModel
 from pymarten.cleaning import DatabaseCleaner
 from pymarten.connection import SessionConnection
 from pymarten.documents.expressions import Predicate
+from pymarten.documents.index_usage import DocumentIndexUsage, fetch_index_usage
 from pymarten.documents.mapping import DocumentRegistry
 from pymarten.documents.storage import DocumentStorage
 from pymarten.errors import ConfigurationError, SchemaMismatchError, StreamId
@@ -26,7 +27,7 @@ from pymarten.events.daemon import (
     DaemonOptions,
     ProjectionDaemon,
 )
-from pymarten.events.high_water import HighWaterDetector
+from pymarten.events.high_water import HighWaterAdvance, HighWaterDetector, HighWaterPreview
 from pymarten.events.insight import AggregateStreamStats, EventStoreUsage, describe, fetch_stream_stats
 from pymarten.events.progress import (
     EventPosition,
@@ -355,16 +356,31 @@ class DocumentStore:
         """The event types and projections that are registered, and what is stored with events."""
         return await describe(self._require_open()[0])
 
-    async def advance_high_water_mark_to_latest(self) -> int:
-        """Let daemons take all events up to the last one as complete, and return its sequence number.
+    async def describe_index_usage(self, model: type[BaseModel]) -> DocumentIndexUsage:
+        """How large the indexes of a document type are and how much they are used, as the server has counted it."""
+        _, storage, _ = self._require_open()
+        table = storage.registry.mapping_for(model).table
+        async with self._pool.connection() as connection:
+            return await fetch_index_usage(connection, self.options.schema, table)
+
+    async def preview_high_water_advance(self) -> HighWaterPreview:
+        """What `advance_high_water_mark_to_latest` would do now, without doing it."""
+        context, _, _ = self._require_open()
+        await context.prepare()
+        async with self._pool.connection() as connection:
+            return await HighWaterDetector(context, timedelta(0), []).preview(connection)
+
+    async def advance_high_water_mark_to_latest(self, *, expected: int | None = None) -> HighWaterAdvance:
+        """Let daemons take all events up to the last one as complete.
 
         This saves the first daemon of a large event store the search for missing events. An event that is being saved
-        meanwhile can be lost to projections, so do this while nothing is appended.
+        meanwhile can be lost to projections, so do this while nothing is appended. Nothing happens if the mark is not
+        the `expected` one, such as that of `preview_high_water_advance`.
         """
         context, _, _ = self._require_open()
         await context.prepare()
         async with await AsyncConnection.connect(self._conninfo, autocommit=True) as connection:
-            return await HighWaterDetector(context, timedelta(0), []).jump(connection)
+            return await HighWaterDetector(context, timedelta(0), []).jump(connection, expected)
 
     async def projection_progress(self) -> list[ProjectionProgress]:
         """How far async projections have come, including those of .NET, and the high water mark.

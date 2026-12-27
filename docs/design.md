@@ -631,6 +631,8 @@ row has not changed, and both use the same advisory locks to divide the work. Th
   it will not notice, and hold back later events. In HotCold mode PyMarten sees its lock, and asks it to do the work.
 - With `park_failures=False`, every projection waits. `daemon.failures` has the errors, with a note about the event.
   Skipping what fails, as Marten 9 did, is left out.
+- Errors of the database or network park nothing, not even if they are only the cause of another error, because other
+  documents would fail as well. The projection waits and tries again.
 - Other projections are tried again, with growing delays. In .NET, some multi-stream projections can park too. PyMarten
   does not run those while they have parked documents, because it would skip their events.
 - A composite projection is one shard. Its parts record the same progress, as in .NET. PyMarten refuses to run one whose
@@ -657,6 +659,8 @@ row has not changed, and both use the same advisory locks to divide the work. Th
   projection is inline. It is refused if another process has the advisory lock of the projection.
 - A floor in `mt_event_projection_floors` applies to all versions of a projection or subscription, and wins over the start
   it asks for, except the present. Rebuilds and rewinds respect it too.
+- `StartFrom.after_inline()` skips what was appended before the daemon first ran the projection, whoever appended it. So
+  stop all processes that still run it inline, start the daemon, and only then let others append.
 - A rebuild is one transaction. In .NET, readers see missing documents while it runs. For an inline projection, it
   blocks appends, so that no event is missed or applied twice.
 

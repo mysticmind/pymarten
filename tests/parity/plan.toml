@@ -10,7 +10,11 @@ ported = [
     "AggregateToLinqOperatorCompliance",
     "AggregateToManyCompliance",
     "AggregateWriteCacheCompliance",
+    "AlwaysEnforceConsistencyCompliance",
     "AssignTagWhereCompliance",
+    "AsyncDaemonCompliance",
+    "AsyncFetchForWritingCompliance",
+    "AsyncFetchLatestCompliance",
     "AutoDiscoveredAggregateCompliance",
     "BinaryDocumentCompliance",
     "BinaryEventSerializationCompliance",
@@ -32,6 +36,7 @@ ported = [
     "DocumentForeignKeyCompliance",
     "DocumentHierarchyCompliance",
     "DocumentIdentityAssignmentCompliance",
+    "DocumentIndexUsageCompliance",
     "DocumentLoadAndStoreCompliance",
     "DocumentMetadataCompliance",
     "DocumentQueryCompliance",
@@ -52,9 +57,11 @@ ported = [
     "EventTagReadCompliance",
     "EventTypeMappingCompliance",
     "ExtendedProgressionCompliance",
+    "FetchForWritingCompliance",
     "FetchLatestCompliance",
     "FlatTableProjectionCompliance",
     "GuidOptimisticConcurrencyCompliance",
+    "HighWaterAdvanceCompliance",
     "LinqAggregateCompliance",
     "LinqChildCollectionCompliance",
     "LinqDateCompliance",
@@ -65,21 +72,29 @@ ported = [
     "LinqStringCompliance",
     "LinqWhereCompliance",
     "LiveAggregationCompliance",
+    "LiveFetchForWritingCompliance",
+    "LiveFetchLatestCompliance",
     "MappedNaturalKeyCompliance",
     "MultiStreamProjectionCompliance",
     "NaturalKeyCompliance",
     "NaturalKeyRegistrationCompliance",
     "NumericRevisionCompliance",
+    "ParkedIdentityCompliance",
     "PatchingCompliance",
     "PendingEventAgeCompliance",
     "PendingStreamActionsCompliance",
     "ProjectionFloorCompliance",
+    "ProjectionLagHealthCheckCompliance",
+    "ProjectionSideEffectCompliance",
     "ProjectionStatusCompliance",
+    "ProjectionStepThroughCompliance",
     "ProjectionValidationCompliance",
     "ReadYourWritesCompliance",
+    "RebuildAndCatchUpCompliance",
     "SelfAggregatingEvolveCompliance",
     "SingleStreamRebuildCompliance",
     "SingleTagProjectionCompliance",
+    "SnapshotLifecycleCompliance",
     "SoftDeleteCompliance",
     "StreamArchivingCompliance",
     "StreamCompactingCompliance",
@@ -89,11 +104,17 @@ ported = [
     "StreamStateQueryCompliance",
     "StreamTombstoningCompliance",
     "StringIdentitySingleStreamCompliance",
+    "StringKeyedAsyncFetchForWritingCompliance",
+    "StringKeyedAsyncFetchLatestCompliance",
+    "StringKeyedFetchForWritingCompliance",
     "StringKeyedFetchLatestCompliance",
+    "StringKeyedLiveFetchForWritingCompliance",
+    "StringKeyedLiveFetchLatestCompliance",
     "StrongTypedDocumentIdCompliance",
     "StrongTypedIdentityCompliance",
     "SubscriptionCompliance",
     "TagValueListingCompliance",
+    "TransientBatchBuildCompliance",
     "UpcastingCompliance",
 ]
 
@@ -194,7 +215,6 @@ ported = [
     "ProjectionStatusCompliance",
     "ReadYourWritesCompliance",
     "RebuildAndCatchUpCompliance",
-    "RebuildConcurrencyCapCompliance",
     "SingleStreamRebuildCompliance",
     "StringKeyedAsyncFetchForWritingCompliance",
     "StringKeyedAsyncFetchLatestCompliance",
@@ -243,10 +263,14 @@ ported = [
 EventRangeMarkCompliance = "Marten keeps the places of its background jobs there; here the caller of rewrite_events keeps the cursor"
 BackfillCompliance = "Marten 10.7 excuses this suite too: it does not run projection backfills yet (marten#5632)"
 CompositeKeepUnchangedMembersCompliance = "Marten 10.7 excuses this suite too (marten#5247)"
+RebuildConcurrencyCapCompliance = "A daemon rebuilds with connections of its own, so the limit of rebuild_all does not depend on a pool"
 DeadLetterCompliance = "Skipping what fails is how Marten 9 did it; Marten 10 parks the document"
 
 # Single tests of features PyMarten leaves out (docs/design.md, section 2.3). Applies to every suite with that test.
 [excluded_tests]
+a_named_tenant_is_refused_where_the_database_keeps_one_mark = "The mark is that of the store, so no tenant can be given"
+an_unknown_type_is_null = "The document type is given as a class, not by name"
+an_event_type_the_store_does_not_know_changes_nothing = "Events of unknown types cannot be read in Python, so there is nothing to step through"
 self_aggregating_types_are_auto_discovered = "Python does not search for classes; an aggregate is known once it is used"
 explicit_apply_async_projection_publishes_the_stored_document_type = "Marten reads this from compiled code; in Python, teardown_documents() names such types"
 usage_reports_a_document_found_in_an_apply_async_body = "Marten reads this from compiled code; in Python, teardown_documents() names such types"
@@ -258,6 +282,11 @@ updates_every_existing_row_in_one_batch = "The state of each projection is noted
 an_aggregate_by_tag_document_with_no_identity_member_is_keyed_by_the_tag = "Marten has no such documents either; every document has an id"
 the_tag_is_named_by_its_clr_name_or_its_suffix_in_any_case = "The tag type is given as a class, not by name"
 a_private_source_is_refused = "Python has no private methods, so one with an underscore works"
+appending_with_a_stale_expected_version_fails = "The overload of Append with an expected version is only kept for old code; fetch_for_writing is recommended"
+an_appends_expected_version_is_the_version_after_the_append = "The overload of Append with an expected version is only kept for old code; fetch_for_writing is recommended"
+an_append_is_refused_when_the_stream_is_already_at_the_expected_version = "The overload of Append with an expected version is only kept for old code; fetch_for_writing is recommended"
+an_append_refuses_an_expected_version_below_its_own_event_count = "The overload of Append with an expected version is only kept for old code; fetch_for_writing is recommended"
+prepare_for_rebuilds_leaves_the_daemon_able_to_rebuild = "There is nothing to prepare; a rebuild does not depend on what the daemon is doing"
 appending_optimistically_to_a_string_key_that_does_not_exist_is_refused = "AppendOptimistic is left out; fetch_for_writing is recommended"
 an_optimistic_append_fails_when_another_write_commits_first = "AppendOptimistic is left out; fetch_for_writing is recommended"
 an_optimistic_append_to_a_string_key_fails_when_another_write_commits_first = "AppendOptimistic is left out; fetch_for_writing is recommended"

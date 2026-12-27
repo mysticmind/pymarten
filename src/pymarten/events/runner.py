@@ -1,5 +1,6 @@
 """Applies events to projected documents, in a transaction of the caller."""
 
+import socket
 from collections.abc import Iterable, Iterator, Sequence
 from typing import TYPE_CHECKING, Any, LiteralString
 
@@ -406,6 +407,14 @@ def _noting(events: Sequence[Event[Any]], started: list[Event[Any]]) -> Iterator
         yield event
 
 
-def is_own_fault(error: Exception) -> bool:
-    """Whether an event or the code for it is wrong. Trouble with the database concerns all documents."""
-    return not isinstance(error, psycopg.Error)
+_ELSEWHERE = (psycopg.Error, ConnectionError, TimeoutError, socket.gaierror)
+
+
+def is_own_fault(error: BaseException) -> bool:
+    """Whether an event or the code for it is wrong. Trouble with the database or network concerns all documents."""
+    if isinstance(error, _ELSEWHERE):
+        return False
+    causes = [*error.exceptions] if isinstance(error, BaseExceptionGroup) else []
+    if error.__cause__ is not None:
+        causes.append(error.__cause__)
+    return all(map(is_own_fault, causes))
