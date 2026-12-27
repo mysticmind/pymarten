@@ -215,6 +215,17 @@ async def test_reading_at_once(store: DocumentStore) -> None:
         assert await b.load(Note, "same") == Note(id="same", text="b")
 
 
+async def test_the_tenant_comes_back(store: DocumentStore) -> None:
+    """Work for another tenant, in the middle of something, has no effect on what comes after it."""
+    query = "select current_setting('app.tenant_id')"
+    async with store.lightweight_session(tenant="a") as session:
+        await session._connection.begin()
+        async with session._connection() as connection:
+            for tenant in ("a", "b"):
+                await session.for_tenant(tenant).load(Note, "same")
+                assert await (await connection.execute(query)).fetchone() == ("a",)
+
+
 async def test_queries_about_other_tenants(database: Database, store: DocumentStore) -> None:
     for tenant in ("a", "b"):
         async with store.lightweight_session(tenant=tenant) as session:
@@ -345,22 +356,26 @@ async def test_the_policy_changes(database: Database) -> None:
                     assert connection.execute(POLICY, ("mt_doc_note",)).fetchone() == before
 
 
-async def test_rows_that_move(database: Database, store: DocumentStore) -> None:
+@pytest.mark.parametrize("split", [False, True])
+async def test_rows_that_move(database: Database, store: DocumentStore, split: bool) -> None:
     """The owner of the table is subject to the policy, but must not lose what others have when it is changed."""
     for tenant in ("a", "b"):
         await store.bulk_insert([Note(id="same", text=tenant)], tenant=tenant)
-    options = database.options(partition_tenants=ManagedTenantPartitions())
-    async with DocumentStore(database.conninfo, options) as split:
-        split.documents.register(Note, duplicated=["text"])
-        await split.storage.add_tenants(["a", "b"])
+    options = database.options(partition_tenants=ManagedTenantPartitions() if split else None)
+    async with DocumentStore(database.conninfo, options) as changed:
+        changed.documents.register(Note, duplicated=["text"])
+        if split:
+            await changed.storage.add_tenants(["a", "b"])
+        else:
+            await changed.storage.apply_all_configured_changes_to_database()
         policy = database.policy()
         assert policy is not None
         assert policy[:2] == (True, True)
         with psycopg.connect(database.admin) as connection:
             found = connection.execute("select tenant_id, text from mt_doc_note order by 1").fetchall()
             assert found == [("a", "a"), ("b", "b")]
-        assert await note(split, "b") == Note(id="same", text="b")
-        assert not await split.storage.create_migration()
+        assert await note(changed, "b") == Note(id="same", text="b")
+        assert not await changed.storage.create_migration()
 
 
 async def test_a_policy_of_your_own_stays(database: Database) -> None:

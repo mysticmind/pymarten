@@ -25,20 +25,26 @@ CREATE SEQUENCE public.mt_dcb_tag_version_sequence START 1000000000000000;
 """
 
 
+def _versions(options: StoreOptions) -> str:
+    if options.tag_version_fill_factor is None:
+        return _VERSIONS
+    return _replace(_VERSIONS, "\n);", f"\n) WITH (fillfactor = {options.tag_version_fill_factor:d});")
+
+
 def with_tags(script: str, options: StoreOptions, tags: Iterable[TagType]) -> str:
     """The script that creates an event store, for one that has these tag types."""
     types = list(tags)
     if not types:
         return script
     if options.tag_storage is TagStorage.HSTORE:
-        return _with_hstore(script) + _VERSIONS
+        return _with_hstore(script) + _versions(options)
     conjoined = options.tenancy is TenancyStyle.CONJOINED
     parameters = "".join(f"{tag.parameter} varchar[], " for tag in types)
     script = _replace(script, _LAST_PARAMETER, parameters + _LAST_PARAMETER)
     inserts = "".join(_insert(tag, conjoined=conjoined) for tag in types)
     script = _replace(script, _END_OF_LOOP, inserts + _END_OF_LOOP)
     tables = [_table(tag, options) for tag in types]
-    return script + "".join(tables) + _VERSIONS
+    return script + "".join(tables) + _versions(options)
 
 
 def _replace(script: str, old: str, new: str) -> str:

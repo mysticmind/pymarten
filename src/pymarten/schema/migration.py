@@ -15,6 +15,7 @@ from pymarten.errors import SchemaMigrationError, SchemaMismatchError
 from pymarten.options import AutoCreate
 from pymarten.partitioning import PartitionOwner
 from pymarten.row_security import POLICY
+from pymarten.schema.parameters import written
 from pymarten.schema.partitions import BY_ARCHIVED, BY_TENANT, EVENT_TABLES, listed_values
 from pymarten.schema.snapshot import (
     Column,
@@ -371,6 +372,7 @@ def _tolerate_in(wanted: Table, actual: Table, ignored: frozenset[str]) -> Table
         wanted,
         name=actual.name,
         partitions=partitions,
+        parameters={**actual.parameters, **wanted.parameters},
         columns={name: tolerate(name, column) for name, column in wanted.columns.items()},
         constraints={
             **{name: constraint for name, constraint in actual.constraints.items() if constraint.kind in "cx"},
@@ -566,8 +568,9 @@ class _Changes:
         ]
         body = ", ".join([*(column.definition for column in table.columns.values()), *constraints])
         split = f" partition by {table.partition_key}" if table.partition_key else ""
+        settings = f" with ({written(table.parameters)})" if table.parameters and not split else ""
         return [
-            f"create table {self._table(table)} ({body}){split}",
+            f"create table {self._table(table)} ({body}){split}{settings}",
             *(
                 f"create table {self._schema}.{name} partition of {self._table(table)} {bound}"
                 for name, bound in table.partitions.items()
@@ -687,6 +690,11 @@ class _Changes:
         statements += [
             f"{alter} drop column {column.name}" for key, column in old.columns.items() if key not in new.columns
         ]
+        changed = {key: value for key, value in new.parameters.items() if old.parameters.get(key) != value}
+        if changed:
+            statements.append(f"{alter} set ({written(changed)})")
+        if gone := old.parameters.keys() - new.parameters.keys():
+            statements.append(f"{alter} reset ({', '.join(sorted(gone))})")
         return statements + self._repartition(name)
 
     @staticmethod

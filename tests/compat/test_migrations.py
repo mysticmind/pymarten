@@ -154,6 +154,8 @@ class Schemas:
             " where schemaname = %(schema)s",
             "secured": "select relname, relrowsecurity, relforcerowsecurity from pg_class"
             " where relnamespace = %(schema)s::regnamespace and relkind in ('r', 'p')",
+            "storage": "select relname, array(select unnest(reloptions) order by 1) from pg_class"
+            " where relnamespace = %(schema)s::regnamespace and relkind in ('r', 'p')",
             "sequences": "select sequencename, last_value from pg_sequences where schemaname = %(schema)s",
         }
         with psycopg.connect(self.conninfo) as connection:

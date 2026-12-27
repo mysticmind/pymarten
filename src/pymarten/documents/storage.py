@@ -65,7 +65,9 @@ class DocumentStorage:
         self.options = options
         self.registry = registry
         self.serializer = serializer
-        self.dialect = MartenDialect(options.schema, serializer, options.stream_identity)
+        self.dialect = MartenDialect(
+            options.schema, serializer, options.stream_identity, ngrams_without_accents=options.ngrams_without_accents
+        )
         self._conninfo = conninfo
         self._lock = asyncio.Lock()
         self._tables: dict[type[BaseModel], DocumentTable[Any]] = {}

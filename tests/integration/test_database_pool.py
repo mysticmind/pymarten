@@ -68,9 +68,15 @@ class Pool:
         settings = {"databases": self.shards, **settings}
         return DatabasePool(self.main, schema="pool", assignment=assignment, **settings)
 
-    def store(self, assignment: TenantAssignment | None = None, *, by_events: bool = True) -> MultiDatabaseStore:
+    def store(
+        self,
+        assignment: TenantAssignment | None = None,
+        *,
+        by_events: bool = True,
+        auto_create: AutoCreate = AutoCreate.CREATE_OR_UPDATE,
+    ) -> MultiDatabaseStore:
         options = StoreOptions(
-            auto_create=AutoCreate.CREATE_OR_UPDATE,
+            auto_create=auto_create,
             tenancy=TenancyStyle.CONJOINED,
             partition_tenants=ManagedTenantPartitions(schema="tenants"),
             partition_events_by_tenant=by_events,
@@ -392,6 +398,17 @@ async def test_tenants_with_similar_names(pool: Pool, store: MultiDatabaseStore)
     async with store.query_session(tenant="a-b") as session:
         assert await session.load(Note, "same") is None
         assert await session.events.fetch_stream(stream) == []
+
+
+async def test_a_missing_sequence_is_made_again(pool: Pool) -> None:
+    """Somebody may have been interrupted."""
+    async with pool.store() as store:
+        shard = await store.add_tenant("acme")
+    with psycopg.connect(pool.shards[shard]) as connection:
+        connection.execute("drop sequence mt_events_sequence_acme")
+    async with pool.store(auto_create=AutoCreate.NONE) as store:
+        await write(store, "acme", uuid4())
+    assert pool.names(shard, "sequences", "%acme") == {"mt_events_sequence_acme"}
 
 
 async def test_tables_that_must_be_there(pool: Pool) -> None:

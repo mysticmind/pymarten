@@ -85,12 +85,13 @@ PAMPHLETS = [
 ]
 
 
-@pytest.mark.parametrize("term", ["snow", "fox snow", "the snow", "sno", "it's 100% 'white'", "nothing"])
-async def test_indexes(schemas: Schemas, term: str) -> None:
+@pytest.mark.parametrize("term", ["snow", "fox snow", "the snow", "sno", "it's 100% 'white'", "nothing", "snöw"])
+@pytest.mark.parametrize("folded", [False, True], ids=["accents", "no accents"])
+async def test_indexes(schemas: Schemas, term: str, folded: bool) -> None:
     def dotnet(schema: str) -> dict[str, Any]:
-        return schemas._bridge("indexes", schemas.conninfo, options, schema=schema, start=term)
+        return schemas._bridge("indexes", schemas.conninfo, options, schema=schema, start=term, number=int(folded))
 
-    options = StoreOptions(schema=schemas.ours, auto_create=AutoCreate.CREATE_OR_UPDATE)
+    options = StoreOptions(schema=schemas.ours, auto_create=AutoCreate.CREATE_OR_UPDATE, ngrams_without_accents=folded)
     async with DocumentStore(schemas.conninfo, options) as store:
         store.documents.register(
             Pamphlet,
@@ -100,7 +101,11 @@ async def test_indexes(schemas: Schemas, term: str) -> None:
             duplicated=["shelf", "editor"],
             indexes=INDEXES,
         )
-        store.documents.register(Flyer, indexes=[FullTextIndex()])
+        store.documents.register(
+            Flyer,
+            indexes=[FullTextIndex()],
+            storage_parameters={"fillfactor": 90, "autovacuum_vacuum_scale_factor": 0.01},
+        )
         p, f = fields(Pamphlet), fields(Flyer)
         async with store.lightweight_session(tenant="acme") as session:
             session.store(*PAMPHLETS)
@@ -111,19 +116,21 @@ async def test_indexes(schemas: Schemas, term: str) -> None:
                 return await session.query(Pamphlet).where(*conditions).order_by(p.id).select(p.id).to_list()
 
             web = text_search(p, term, config="simple")
+            grams = p.title.ngram_search(term)
             found = {
                 "web": await session.query(Pamphlet).where(web).order_by(web.rank.desc()).select(p.id).to_list(),
                 "plain": await ids(text_search(p, term, mode=TextSearch.PLAIN)),
                 "phrase": await ids(text_search(p, term, mode=TextSearch.PHRASE)),
                 "prefix": await ids(text_search(p, term, mode=TextSearch.PREFIX)),
-                "ngram": await ids(p.title.ngram_search(term)),
+                "ngram": await ids(grams),
+                "ranked": await session.query(Pamphlet).where(grams).order_by(grams.rank.desc()).select(p.id).to_list(),
                 "whole": await session.query(Flyer)
                 .where(text_search(f, term, mode=TextSearch.PLAIN))
                 .order_by(f.id)
                 .select(f.id)
                 .to_list(),
             }
-        assert any(found.values())
+        assert any(found.values()) or (term == "snöw" and not folded)
         assert found == dotnet(schemas.ours)
         await store.storage.assert_database_matches_configuration()
     dotnet(schemas.theirs)

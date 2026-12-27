@@ -81,6 +81,8 @@ class Table:
     """What rows a tenant can see and write, if there is row level security that Marten has set up."""
     is_forced: bool = False
     """Whether the policy is in effect, also for the owner of the table."""
+    parameters: Mapping[str, str] = field(default_factory=dict)
+    """Its storage parameters."""
     source: tuple[str, ...] | None = field(default=None, compare=False)
     """The statements to create it with, if not derived from the rest."""
     references: frozenset[str] = field(default=frozenset(), compare=False)
@@ -134,7 +136,8 @@ select c.relname, quote_ident(c.relname), pg_get_partkeydef(c.oid),
           order by p.oid),
     (select format('using (%%s) with check (%%s)', pg_get_expr(polqual, polrelid), pg_get_expr(polwithcheck, polrelid))
      from pg_policy where polrelid = c.oid and polname = 'marten_tenant_isolation'),
-    c.relrowsecurity and c.relforcerowsecurity
+    c.relrowsecurity and c.relforcerowsecurity,
+    array(select array[option_name, option_value] from pg_options_to_table(c.reloptions))
 from pg_class c
 where c.relnamespace = %(schema)s and c.relkind in ('r', 'p') and not c.relispartition
     and (%(tables)s::text[] is null or c.relname = any(%(tables)s))
@@ -259,8 +262,9 @@ async def take_snapshot(
                 indexes[name],
                 policy,
                 is_forced=policy is not None and forced,
+                parameters=dict(parameters),
             )
-            for name, quoted, key, partitions, policy, forced in found
+            for name, quoted, key, partitions, policy, forced, parameters in found
         },
         functions={function.signature: function for function in functions},
         sequences=sequences,

@@ -231,6 +231,9 @@ multi-tenant documents. With `RollingPartitions`, call `store.storage.apply_roll
 those for the next months, and **drops the old ones with all their documents**. Splitting a table that has documents
 copies them, so do that while nothing else runs.
 
+`storage_parameters={"fillfactor": 90}` sets what PostgreSQL calls the storage parameters of a table, for documents that
+change often. `StoreOptions(ngrams_without_accents=True)` lets `ngram_search` find "brûlée" with "brulee".
+
 With `StoreOptions(partition_tenants=ManagedTenantPartitions())`, each tenant has a partition of its own. Add tenants
 with `await store.storage.add_tenants(["acme", "globex"])` before they store anything, at any time.
 `store.clean.delete_all_tenant_data("acme")` deletes all documents and events of a tenant, with or without partitions.

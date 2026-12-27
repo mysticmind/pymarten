@@ -83,7 +83,8 @@ def event_store(
 
 def document_functions(options: StoreOptions) -> SchemaPart:
     functions, *_ = _event_script(options).partition("CREATE TABLE")
-    return SchemaPart((_PUBLIC.sub(TEMPORARY, functions),), extensions=options.extensions)
+    extensions = options.extensions | ({"unaccent"} if options.ngrams_without_accents else set())
+    return SchemaPart((_PUBLIC.sub(TEMPORARY, functions),), extensions=extensions)
 
 
 def numeric_ids() -> SchemaPart:

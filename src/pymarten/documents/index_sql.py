@@ -95,7 +95,7 @@ def _definition(mapping: DocumentMapping[Any], index: DocumentIndex, serializer:
         case NgramIndex():
             _require_text(mapping, index.field)
             text = column_or_text(mapping, index.field, serializer)
-            return f"using gin ({TEMPORARY}.mt_grams_vector({text}, FALSE))"
+            return f"using gin ({TEMPORARY}.mt_grams_vector({text}, {str(mapping.ngrams_without_accents).upper()}))"
         case VectorIndex():
             text = json_text(mapping, index.field, serializer)
             settings = [

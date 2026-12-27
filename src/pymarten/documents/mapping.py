@@ -18,6 +18,8 @@ from pymarten.naming import MAX_IDENTIFIER, type_alias
 from pymarten.options import DEFAULT_TENANT, StoreOptions, TenancyStyle
 from pymarten.partitioning import BY_DELETION, ManagedTenantPartitions, Partitions, RollingPartitions
 from pymarten.row_security import tenant_setting
+from pymarten.schema import parameters
+from pymarten.schema.parameters import StorageValue
 
 
 class _BigInt:
@@ -246,6 +248,8 @@ class DocumentMapping[T: BaseModel]:
     partitions: Partitions | None = None
     tenant_setting: str | None = None
     """What the policy of the table compares the tenant with, if there is row level security."""
+    storage_parameters: Mapping[str, str] = field(default_factory=dict)
+    ngrams_without_accents: bool = False
 
     @property
     def root(self) -> type[BaseModel]:
@@ -480,6 +484,7 @@ class DocumentRegistry:
         foreign_keys: Iterable[ForeignKey] = (),
         partition_by: Partitions | Literal[Metadata.DELETED] | FromStore | None = FromStore.VALUE,
         row_level_security: bool | str | None = None,
+        storage_parameters: Mapping[str, StorageValue] | None = None,
     ) -> None:
         """Choose how a document type is stored. The settings must match those of any .NET store on the same database.
 
@@ -501,6 +506,8 @@ class DocumentRegistry:
           column of its own. `Metadata.DELETED` keeps deleted documents apart. For multi-tenant types, the default is
           what `StoreOptions.partition_tenants` says, and `None` makes an exception.
         - `row_level_security` makes an exception from `StoreOptions.row_level_security`.
+        - `storage_parameters` are those of PostgreSQL for the table, such as ``{"fillfactor": 90}``. The fill factor
+          only affects what is written from then on. Parameters that you do not name stay as they are in the database.
         """
         if model in self._mappings or model in self._subclasses:
             raise ConfigurationError(f"{model.__name__} is already registered or in use")
@@ -533,6 +540,10 @@ class DocumentRegistry:
         }
         if partitions:
             _check_partitions(model, partitions, requirements)
+            if storage_parameters:
+                raise ConfigurationError(
+                    f"PostgreSQL has no storage parameters for tables with partitions, such as {model.__name__}"
+                )
         for marker in (path for index in indexes for path in _fields_of(index) if isinstance(path, Metadata)):
             if not requirements.get(marker, True):
                 raise ConfigurationError(f"{model.__name__} has no {marker.name} to put in an index; see `Metadata`")
@@ -587,6 +598,8 @@ class DocumentRegistry:
             foreign_keys=foreign_keys,
             not_indexed=frozenset(not_indexed),
             partitions=partitions,
+            storage_parameters=parameters.storage_parameters(storage_parameters or {}),
+            ngrams_without_accents=self._options.ngrams_without_accents,
             tenant_setting=self._tenant_setting(model, row_level_security, tenancy or self._options.tenancy),
         )
         if mapping.tenant_setting:

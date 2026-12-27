@@ -41,11 +41,19 @@ class MartenDialect(PGDialect_psycopg):
 
     supports_statement_cache = False
 
-    def __init__(self, schema: str, serializer: JsonSerializer, stream_identity: StreamIdentity) -> None:
+    def __init__(
+        self,
+        schema: str,
+        serializer: JsonSerializer,
+        stream_identity: StreamIdentity,
+        *,
+        ngrams_without_accents: bool = False,
+    ) -> None:
         super().__init__()  # type: ignore[no-untyped-call]
         self.marten_schema = schema
         self.serializer = serializer
         self.stream_identity = stream_identity
+        self.ngrams_without_accents = ngrams_without_accents
 
 
 class _EnumType(sa.TypeDecorator[Any]):
@@ -341,7 +349,9 @@ class Condition(Expression):
         return self._template.format(*(compiler.process(part, **kw) for part in self._parts))
 
 
-class _NgramMatch(Condition):
+class NgramMatch(Condition):
+    """Whether a text has parts of words."""
+
     inherit_cache = False
 
     def __init__(self, value: Field, text: sa.ColumnElement[Any]) -> None:
@@ -349,9 +359,34 @@ class _NgramMatch(Condition):
 
     @override
     def write(self, compiler: SQLCompiler, **kw: Any) -> str:
+        return " @@ ".join(self.sides(compiler, **kw))
+
+    @property
+    def rank(self) -> NgramRank:
+        """How well a text matches, for ``order_by(match.rank.desc())``."""
+        return NgramRank(self)
+
+    def sides(self, compiler: SQLCompiler, **kw: Any) -> tuple[str, str]:  # noqa: ANN401
+        """What the index has, and what is looked for in there."""
         value, text = (compiler.process(part, **kw) for part in self._parts)
-        schema = dialect_of(compiler).marten_schema
-        return f"{schema}.mt_grams_vector({value}, FALSE) @@ {schema}.mt_grams_query({text}, FALSE)"
+        dialect = dialect_of(compiler)
+        flag = str(dialect.ngrams_without_accents).upper()
+        functions = f"{dialect.marten_schema}.mt_grams_"
+        return f"{functions}vector({value}, {flag})", f"{functions}query({text}, {flag})"
+
+
+class NgramRank(Expression):
+    """How well a text matches the parts of words that are looked for."""
+
+    inherit_cache = False
+    type: sa.types.TypeEngine[Any] = sa.Float()
+
+    def __init__(self, match: NgramMatch) -> None:
+        self._match = match
+
+    @override
+    def write(self, compiler: SQLCompiler, **kw: Any) -> str:
+        return f"ts_rank({', '.join(self._match.sides(compiler, **kw))})"
 
 
 class DatePart(Expression):
@@ -453,14 +488,18 @@ class Field(Expression):
             return None
         return contents.own_column(".".join(str(step.key) for step in self._path))
 
-    def ngram_search(self, text: str) -> Condition:
+    def ngram_search(self, text: str) -> NgramMatch:
         """Whether this has all parts of up to three letters or digits that the words of the text have.
 
         So it finds parts of words, but at times also other text that has the same letters. Use an `NgramIndex` with it.
+        For the best results first::
+
+            match = a.title.ngram_search("snow")
+            await session.query(Article).where(match).order_by(match.rank.desc()).to_list()
         """
         if self.annotation is not str:
             raise ConfigurationError("ngram_search looks at text")
-        return _NgramMatch(self, sa.literal(text, sa.Text()))
+        return NgramMatch(self, sa.literal(text, sa.Text()))
 
     @override
     def in_(self, other: Any) -> Any:

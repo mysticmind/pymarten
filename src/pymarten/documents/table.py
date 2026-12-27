@@ -31,6 +31,7 @@ from pymarten.partitioning import ManagedTenantPartitions, PartitionOwner
 from pymarten.row_security import policy_statements
 from pymarten.schema.creation import document_functions, numeric_ids, table_exists
 from pymarten.schema.migration import Reference, SchemaPart, bring_up_to_date
+from pymarten.schema.parameters import written
 from pymarten.schema.partitions import create_partitioned
 from pymarten.schema.snapshot import TEMPORARY
 from pymarten.schema.tenants import bounds_of, open_registry
@@ -151,7 +152,8 @@ def document_table(
             f"constraint {key_name} primary key ({', '.join(key)})",
         ]
     )
-    create: tuple[str, ...] = (f"create table {table} ({body})",)
+    own = f" with ({written(mapping.storage_parameters)})" if mapping.storage_parameters else ""
+    create: tuple[str, ...] = (f"create table {table} ({body}){own}",)
     if partitions := mapping.partitions:
         literal = partial(_literal, serializer)
         if isinstance(partitions, ManagedTenantPartitions):

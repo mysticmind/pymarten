@@ -11,6 +11,7 @@ from pymarten.events.write_cache import AggregateWriteCache, RecentlyUsedAggrega
 from pymarten.metadata import Metadata
 from pymarten.partitioning import HashPartitions, ListPartitions, ManagedTenantPartitions, RangePartitions
 from pymarten.row_security import tenant_setting
+from pymarten.schema.parameters import storage_parameters
 from pymarten.telemetry import TelemetryOptions
 
 if TYPE_CHECKING:
@@ -158,6 +159,12 @@ class StoreOptions:
 
     That includes `vector` even without this if there is a `VectorIndex`.
     """
+    ngrams_without_accents: bool = False
+    """Let `ngram_search` and `NgramIndex` take é for e, with the extension `unaccent`, which must be in `public`.
+
+    This is `UseNGramSearchWithUnaccent` in .NET. Indexes that exist are built again when the schema is updated.
+    """
+
     ignored_event_indexes: frozenset[str] = frozenset()
     """Indexes that others have added to `mt_events` or `mt_streams`, and that must stay when the schema is updated."""
 
@@ -195,6 +202,12 @@ class StoreOptions:
     append events. An event store that has events without these partitions cannot get them.
     """
 
+    tag_version_fill_factor: int | None = None
+    """How full PostgreSQL makes the pages of the table with the versions of tags, in percent.
+
+    Boundaries update its rows all the time. With many different tags, free space for that saves work and disk space.
+    """
+
     tag_storage: TagStorage = TagStorage.TABLES
     auto_discover_tag_types: bool = True
     """Whether typed ids of aggregates, and types of fields marked with `EventTag`, are tag types too."""
@@ -216,6 +229,8 @@ class StoreOptions:
     def __post_init__(self) -> None:
         check_schema(self.schema)
         tenant_setting(self.row_level_security)
+        if self.tag_version_fill_factor is not None:
+            storage_parameters({"fillfactor": self.tag_version_fill_factor})
         if self.partition_tenants and self.partition_tenants.field is not Metadata.TENANT_ID:
             raise ConfigurationError("the field for `partition_tenants` must be Metadata.TENANT_ID")
         if self.partition_events_by_tenant and self.tenancy is not TenancyStyle.CONJOINED:

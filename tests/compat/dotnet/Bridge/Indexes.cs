@@ -15,6 +15,8 @@ public static class Indexes
     {
         opts.DatabaseSchemaName = request.Schema!;
         opts.AutoCreateSchemaObjects = AutoCreate.CreateOrUpdate;
+        opts.Advanced.UseNGramSearchWithUnaccent = request.Number == 1;
+        opts.Schema.For<Flyer>().FillFactor(90).StorageParameter("autovacuum_vacuum_scale_factor", 0.01);
         opts.Schema.For<Pamphlet>().MultiTenanted().SoftDeletedWithIndex()
             .Duplicate(x => x.Shelf)
             .Duplicate(x => x.Editor!, configure: x => x.SortOrder = SortOrder.Desc)
@@ -67,6 +69,8 @@ public static class Indexes
                 .OrderBy(x => x.Id).Select(x => x.Id).ToListAsync(),
             ngram = await tenant.Query<Pamphlet>().Where(x => x.Title.NgramSearch(term))
                 .OrderBy(x => x.Id).Select(x => x.Id).ToListAsync(),
+            ranked = await tenant.Query<Pamphlet>().Where(x => x.Title.NgramSearch(term))
+                .OrderByNgramRank(x => x.Title, term).Select(x => x.Id).ToListAsync(),
             whole = await session.Query<Flyer>().Where(x => x.PlainTextSearch(term))
                 .OrderBy(x => x.Id).Select(x => x.Id).ToListAsync()
         })!;
