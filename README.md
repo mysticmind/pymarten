@@ -202,6 +202,10 @@ async with MultiDatabaseStore(tenancy) as store:
 
 `SingleServer(admin_dsn)` creates a database for each tenant when it is first used, and `DatabaseTable(dsn)` reads the
 databases from the table that .NET also uses, so that you can add and disable tenants while the application runs.
+`DatabasePool(dsn, {"shard_01": first_dsn, "shard_02": second_dsn})` gives each new tenant one of several databases, and
+partitions of its own there. `HashAssignment`, `SmallestDatabase`, `ExplicitAssignment` or a class of yours chooses which.
+This is the sharded tenancy of .NET, with the same tables.
+
 Your own SQL can be part of it too: `session.queue_sql(t"update stock set count = count - 1 where item = {item}")`.
 
 `store.bulk_insert(customers)` stores many documents much faster than a session, from a list or a generator. All of them
@@ -640,10 +644,6 @@ latter, for when an application starts.
   register the same projection in Python; see
   [the design](docs/design.md#inline-projections).
 - Properties that your model does not have are kept when you save a document you loaded.
-
-## Not there yet
-
-Pools of databases that .NET assigns tenants to by itself (sharded tenancy).
 
 ## Development
 

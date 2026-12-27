@@ -280,9 +280,9 @@ Sessions carry a tenant: `store.lightweight_session(tenant="acme")`. "Multi-tena
 | Style | What PyMarten needs | First release |
 |---|---|---|
 | Conjoined: shared tables with `tenant_id` | Pass the tenant on writes, filter by it on every read | Yes |
-| Database per tenant | `MultiDatabaseStore` with a `Tenancy`: `StaticDatabases`, `SingleServer` or `DatabaseTable` | Yes |
+| Database per tenant | `MultiDatabaseStore` with a `Tenancy`: `StaticDatabases`, `SingleServer`, `DatabaseTable` or `DatabasePool` | Yes |
 | Per-tenant event partitions | `partition_events_by_tenant`; a sequence, a mark and progress for each tenant | Yes |
-| Sharded database pool | Read Marten's tenant assignment tables | If needed |
+| Sharded database pool | `DatabasePool`, with Marten's tables, lock and hash | Yes |
 
 Rules:
 
@@ -308,6 +308,20 @@ What .NET does with a database per tenant, and so does PyMarten:
 - `mt_tenant_databases` contains connection strings for Npgsql. PyMarten translates them, leaves out settings that only
   Npgsql has, and refuses to write settings that only libpq has.
 - There is no default tenant. A disabled tenant is refused with an error of its own.
+
+`DatabasePool` is the sharded tenancy of .NET:
+
+- `mt_database_pool` and `mt_tenant_assignments` are the same tables, and both sides take the advisory lock 41730001 while
+  they choose a database. An assignment is final unless you name another database. No data is moved then.
+- `HashAssignment` uses the hash of .NET (FNV-1a over UTF-16 units). .NET reads the databases in no particular order, so a
+  new tenant can still get another database there. It does not matter, because the choice is written down.
+- The suffix of a partition is the id of the tenant. As in .NET, the names of tables have it in lower case with `_` for
+  other characters than `a-z`, `0-9` and `_`, but the name of the sequence has it as it is. Tenants whose names become the
+  same, such as `a-b` and `a_b`, share the partitions of a database.
+- Removing a tenant deletes everything it has. .NET 10.7 only drops partitions, so without
+  `partition_events_by_tenant` the events stay, and are there again if the tenant comes back.
+- .NET uses the schema `tenants` for `mt_tenant_partitions` unless told otherwise. PyMarten uses that of
+  `ManagedTenantPartitions(schema=...)`, so set the same one.
 
 One `DocumentStore` for each database does the work, with one shared set of registrations. This is different from .NET:
 one object runs the daemons of all databases, and a session for `query_across_databases` refuses to load by id or to

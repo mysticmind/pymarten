@@ -87,6 +87,7 @@ public static class Bridge
             else if (request.Command == "fleets") Fleets.Configure(opts, request);
             else if (request.Command == "telemetry") Telemetry.Configure(opts, request);
             else if (request.Command == "databases") Databases.Configure(opts, request);
+            else if (request.Command == "shards") Shards.Configure(opts, request);
             else if (request.Setup is not null) Migrations.Configure(opts, request);
             else if (request.Schema is not null)
             {
@@ -94,7 +95,7 @@ public static class Bridge
                 Documents.Configure(opts, request);
             }
 
-            if (request.Inline && request.Command is not ("archive" or "side_effects" or "listen"))
+            if (request.Inline && request.Command is not ("archive" or "side_effects" or "listen" or "shards"))
             {
                 opts.Policies.ForAllDocuments(m => m.TenancyStyle = opts.Events.TenancyStyle);
                 opts.Projections.Add(new CarrierProjection(), ProjectionLifecycle.Inline);
@@ -167,6 +168,7 @@ public static class Bridge
             if (Prepared.Contains(KeyOf(request))) opts.AutoCreateSchemaObjects = AutoCreate.None;
         });
         if (request.Command == "databases") return await Databases.HandleAsync(store, request);
+        if (request.Command == "shards") return await Shards.HandleAsync(store, request);
 
         await using var session = request.Tenant is null
             ? store.LightweightSession()

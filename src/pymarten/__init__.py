@@ -1,5 +1,13 @@
 """Marten for Python: a document database and event store on PostgreSQL."""
 
+from pymarten.database_pool import (
+    DatabasePool,
+    ExplicitAssignment,
+    HashAssignment,
+    PooledDatabase,
+    SmallestDatabase,
+    TenantAssignment,
+)
 from pymarten.databases import MultiDatabaseDaemon, MultiDatabaseStore
 from pymarten.documents.bulk import BulkInsertMode
 from pymarten.documents.index_usage import DocumentIndexUsage, IndexUsage
@@ -168,6 +176,7 @@ __all__ = [
     "ConjoinedToPartitionedMigration",
     "DaemonMode",
     "DaemonOptions",
+    "DatabasePool",
     "DatabaseTable",
     "DeadLetterEvent",
     "DeletedDocument",
@@ -200,10 +209,12 @@ __all__ = [
     "EventStoreUsage",
     "EventStream",
     "EventTag",
+    "ExplicitAssignment",
     "FlatTableProjection",
     "ForeignKey",
     "FullTextIndex",
     "GinIndex",
+    "HashAssignment",
     "HashPartitions",
     "HighWaterAdvance",
     "HighWaterPreview",
@@ -244,6 +255,7 @@ __all__ = [
     "Patch",
     "PendingAppend",
     "Period",
+    "PooledDatabase",
     "ProjectionDaemon",
     "ProjectionDeleted",
     "ProjectionFailure",
@@ -270,6 +282,7 @@ __all__ = [
     "ShardState",
     "SingleServer",
     "SingleStreamProjection",
+    "SmallestDatabase",
     "SnapshotLifecycle",
     "StartFrom",
     "StaticDatabases",
@@ -290,6 +303,7 @@ __all__ = [
     "TelemetryOptions",
     "Tenancy",
     "TenancyStyle",
+    "TenantAssignment",
     "TenantDatabase",
     "TenantIdStyle",
     "TenantMigrationResult",

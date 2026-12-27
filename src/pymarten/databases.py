@@ -8,12 +8,17 @@ from datetime import timedelta
 from types import TracebackType
 from typing import Self
 
+from psycopg import AsyncConnection
+
+from pymarten.database_pool import DatabasePool
 from pymarten.errors import ConfigurationError, UnknownTenantError
 from pymarten.events.daemon import DaemonOptions, ProjectionDaemon
 from pymarten.events.progress import EventPosition, ProjectionWait
 from pymarten.listeners import SessionListener
-from pymarten.options import AutoCreate, StoreOptions
-from pymarten.schema.migration import Migration
+from pymarten.options import AutoCreate, StoreOptions, TenancyStyle
+from pymarten.partitioning import ManagedTenantPartitions
+from pymarten.schema.migration import Migration, lock_schema
+from pymarten.schema.tenants import check_tenant_name, delete_tenant
 from pymarten.session import DocumentSession, QuerySession
 from pymarten.store import DocumentStore, StoreModel
 from pymarten.tenancy import Tenancy, TenantDatabase
@@ -42,6 +47,14 @@ class MultiDatabaseStore:
     def __init__(self, tenancy: Tenancy, options: StoreOptions | None = None) -> None:
         self._model = StoreModel(options or StoreOptions())
         self._model.documents.has_databases = True
+        if isinstance(tenancy, DatabasePool):
+            chosen = self._model.options
+            is_managed = isinstance(chosen.partition_tenants, ManagedTenantPartitions)
+            if chosen.tenancy is not TenancyStyle.CONJOINED or not is_managed:
+                raise ConfigurationError(
+                    "a DatabasePool needs StoreOptions with tenancy=TenancyStyle.CONJOINED and"
+                    " partition_tenants=ManagedTenantPartitions()"
+                )
         self.tenancy = tenancy
         self.options = self._model.options
         self.events = self._model.events
@@ -52,6 +65,8 @@ class MultiDatabaseStore:
         self._replaced: list[DocumentStore] = []
         """Sessions may still use these, whose databases have moved."""
         self._locks: dict[str, asyncio.Lock] = {}
+        self._provided: set[tuple[str, str]] = set()
+        """The databases and tenants whose partitions were there."""
         self._is_open = False
 
     async def __aenter__(self) -> Self:
@@ -111,7 +126,51 @@ class MultiDatabaseStore:
 
     async def for_tenant(self, tenant: str) -> DocumentStore:
         """The store for the database of a tenant. It is closed together with this one."""
-        return await self._open(await self.tenancy.provide(self.documents.session_tenant(tenant)))
+        tenant = self.documents.session_tenant(tenant)
+        if isinstance(self.tenancy, DatabasePool):
+            check_tenant_name(tenant)
+            if not self.tenancy.knows(tenant):
+                # Another process can have removed it, and its partitions, since they were last seen.
+                self._provided = {each for each in self._provided if each[1] != tenant}
+        return await self._open_for(tenant, await self.tenancy.provide(tenant))
+
+    async def _open_for(self, tenant: str, database: TenantDatabase) -> DocumentStore:
+        if isinstance(self.tenancy, DatabasePool) and (database.identifier, tenant) not in self._provided:
+            # Before it is opened, because that can check the schema.
+            await self._store_for(database).storage.provide_tenant(tenant)
+            self._provided.add((database.identifier, tenant))
+        return await self._open(database)
+
+    async def add_tenant(self, tenant: str, database: str | None = None) -> str:
+        """Give a tenant a database of a `DatabasePool`, and its partitions there. Returns the identifier of that.
+
+        Without this, it happens with the first session, unless there is `ExplicitAssignment`. A tenant that has a
+        database keeps it, unless you name another. **Its data is not moved.**
+        """
+        pool, tenant = self._pool, self.documents.session_tenant(tenant)
+        check_tenant_name(tenant)
+        identifier = await pool.assign(tenant, database)
+        await self.for_tenant(tenant)
+        return identifier
+
+    async def remove_tenant(self, tenant: str) -> None:
+        """Take a tenant from a `DatabasePool`, and **delete all documents and events that it has**.
+
+        To only keep it out, see `DatabasePool.disable`. If this fails, call it again.
+        """
+        pool, tenant = self._pool, self.documents.session_tenant(tenant)
+        if (found := await pool.locate(tenant)) is not None:
+            async with await AsyncConnection.connect(found.conninfo) as connection:
+                await lock_schema(connection)
+                await delete_tenant(connection, self.options, tenant)
+            self._provided.discard((found.identifier, tenant))
+        await pool.forget(tenant)
+
+    @property
+    def _pool(self) -> DatabasePool:
+        if not isinstance(self.tenancy, DatabasePool):
+            raise ConfigurationError("only the tenants of a DatabasePool are added and removed like this")
+        return self.tenancy
 
     async def find_for_tenant(self, tenant: str) -> DocumentStore | None:
         """The same, but `None` for a tenant that is not known. This never creates a database."""

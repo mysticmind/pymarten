@@ -38,10 +38,10 @@ class MartenDatabases:
             self._created.add("empty")
         return self._conninfo("empty")
 
-    def new(self, options: StoreOptions, *, metadata: bool = False) -> str:
-        """An empty database for one test, for when it matters what else is stored."""
-        configuration = _configuration(options) + ("_metadata" if metadata else "")
-        name = f"{configuration}_{uuid4().hex}"
+    def new(self, options: StoreOptions | None, *, metadata: bool = False) -> str:
+        """An empty database for one test, for when it matters what else is stored. Without options, without tables."""
+        configuration = _configuration(options) + ("_metadata" if metadata else "") if options else None
+        name = f"{configuration or 'bare'}_{uuid4().hex}"
         self._create(name, configuration=configuration)
         self._to_drop.append(name)
         return self._conninfo(name)

@@ -1,6 +1,7 @@
 """Partitions for tenants that are registered in the table `mt_tenant_partitions`, as in .NET."""
 
 import re
+import unicodedata
 from collections import defaultdict
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from typing import Any
@@ -33,6 +34,11 @@ select p.relname, c.relname, pg_get_expr(c.relpartbound, c.oid) from pg_inherits
 join pg_class c on c.oid = inhrelid join pg_class p on p.oid = inhparent
 where p.relnamespace = (select oid from pg_namespace where nspname = %s) and p.relname = any(%s)
 """
+
+
+def partition_name(suffix: str) -> str:
+    """What .NET makes of the suffix of a tenant for the names of tables. The one of the sequence stays as it is."""
+    return re.sub("[^a-z0-9_]", "_", suffix.lower())
 
 
 def tenant_registry(options: StoreOptions) -> dict[str, SchemaPart]:
@@ -108,20 +114,26 @@ def with_default_tenant(tenants: Mapping[str, str]) -> dict[str, str]:
 
 def check_reserved(tenants: Mapping[str, str]) -> None:
     for tenant, suffix in tenants.items():
-        if suffix.lower() == DEFAULT_SUFFIX and tenant != DEFAULT_TENANT:
+        if partition_name(suffix) == DEFAULT_SUFFIX and tenant != DEFAULT_TENANT:
             raise ConfigurationError(
                 f"the name {suffix!r} is reserved for the partition of global projections, so {tenant!r} needs another"
             )
 
 
-def check_suffixes(suffixes: Collection[str], tables: Collection[str]) -> None:
-    if wrong := [suffix for suffix in suffixes if not _SUFFIX.fullmatch(suffix)]:
+def check_tenant_name(tenant: str) -> None:
+    """Refuse what .NET refuses in names that it derives from a tenant."""
+    if any(character in "\"'\\" or unicodedata.category(character) == "Cc" for character in tenant):
+        raise ConfigurationError(f"tenant {tenant!r} cannot have partitions, with a quote, \\ or control character")
+
+
+def check_suffixes(suffixes: Collection[str], tables: Collection[str], *, any_character: bool = False) -> None:
+    if wrong := [suffix for suffix in suffixes if not any_character and not _SUFFIX.fullmatch(suffix)]:
         raise ConfigurationError(
             f"{', '.join(map(repr, wrong))} cannot be in the name of a partition, which can only have letters, digits"
             " and _. Give each tenant a name for it: {'tenant-1': 'tenant_1'}"
         )
     longest = max(map(len, tables), default=0)
-    if wrong := [suffix for suffix in suffixes if longest + 1 + len(suffix) > MAX_IDENTIFIER]:
+    if wrong := [suffix for suffix in suffixes if longest + 1 + len(suffix.encode()) > MAX_IDENTIFIER]:
         raise ConfigurationError(
             f"{', '.join(map(repr, wrong))} is too long for the name of a partition, which can have"
             f" {MAX_IDENTIFIER - longest - 1} characters after that of the table"
@@ -166,9 +178,9 @@ async def drop_partitions(
     connection: AsyncConnection[Any], options: StoreOptions, suffixes: Collection[str], tables: Sequence[str]
 ) -> None:
     """Remove partitions with all that is in them, and their tenants. Tables that refer to others come first."""
-    lowered = {suffix.lower() for suffix in suffixes}
+    names = set(map(partition_name, suffixes))
     registered = await registered_tenants(connection, options)
-    gone = [tenant for tenant, suffix in registered.items() if suffix.lower() in lowered]
+    gone = [tenant for tenant, suffix in registered.items() if partition_name(suffix) in names]
     await _take_tenants(connection, options, gone)
     if options.partition_events_by_tenant:
         # What belongs to events has no partitions, but can refer to them.
@@ -177,7 +189,7 @@ async def drop_partitions(
                 await _delete_rows(connection, options, table, gone)
     found: dict[str, list[str]] = defaultdict(list)
     for table, partition, _ in await (await connection.execute(_PARTITIONS, (options.schema, list(tables)))).fetchall():
-        if partition.removeprefix(f"{table}_") in lowered:
+        if partition.removeprefix(f"{table}_") in names:
             found[table].append(partition)
     for table in tables:
         for partition in found[table]:
@@ -188,10 +200,8 @@ async def drop_partitions(
             await connection.execute(sql.SQL("drop table {}").format(own))
     for schema in tenant_registry(options):
         await connection.execute(
-            sql.SQL("delete from {} where lower(coalesce(partition_suffix, partition_value)) = any(%s)").format(
-                sql.Identifier(schema, TENANTS_TABLE)
-            ),
-            (list(lowered),),
+            sql.SQL("delete from {} where partition_value = any(%s)").format(sql.Identifier(schema, TENANTS_TABLE)),
+            (gone,),
         )
     if options.partition_events_by_tenant:
         await _forget_progress(connection, options, gone)
@@ -210,6 +220,9 @@ async def _delete_rows(
 async def _forget_progress(connection: AsyncConnection[Any], options: StoreOptions, tenants: Collection[str]) -> None:
     """Delete how far projections have come for tenants, whose events would start from 1 again."""
     table = sql.Identifier(options.schema, "mt_event_progression")
+    found = await connection.execute("select to_regclass(%s) is null", (table.as_string(connection),))
+    if await found.fetchone() == (True,):
+        return
     rows = await (await connection.execute(sql.SQL("select name from {}").format(table))).fetchall()
     names = [name for (name,) in rows if _tenant_of_progress(name) in tenants]
     await connection.execute(sql.SQL("delete from {} where name = any(%s)").format(table), (names,))
@@ -252,7 +265,7 @@ async def delete_tenant(connection: AsyncConnection[Any], options: StoreOptions,
     tenants = await registered_tenants(connection, options)
     if (suffix := tenants.pop(tenant, None)) is not None:
         await _take_tenants(connection, options, [tenant])
-        if suffix.lower() not in {other.lower() for other in tenants.values()}:
+        if partition_name(suffix) not in set(map(partition_name, tenants.values())):
             await drop_partitions(connection, options, [suffix], tables)
         for schema in tenant_registry(options):
             table = sql.Identifier(schema, TENANTS_TABLE)
@@ -268,7 +281,7 @@ def bounds_of(tenants: Mapping[str, str]) -> dict[str, list[str]]:
     """The tenants in each partition."""
     result: dict[str, list[str]] = defaultdict(list)
     for tenant, suffix in tenants.items():
-        result[suffix.lower()].append(tenant)
+        result[partition_name(suffix)].append(tenant)
     return dict(result)
 
 

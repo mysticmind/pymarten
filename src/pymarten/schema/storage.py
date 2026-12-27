@@ -31,6 +31,7 @@ from pymarten.schema.tenants import (
     check_can_partition,
     check_reserved,
     check_suffixes,
+    check_tenant_name,
     drop_partitions,
     open_registry,
     register_tenants,
@@ -169,7 +170,21 @@ class MartenStorage:
         This also brings the tables that have such partitions up to date, whatever `auto_create` says. With events,
         that is the whole event store. If there are global projections, their events get a partition as well.
         """
-        wanted = with_suffixes(self._options, tenants)
+        await self._add_tenants(with_suffixes(self._options, tenants))
+
+    async def provide_tenant(self, tenant: str) -> None:
+        """Give a tenant of a `DatabasePool` its partitions if they are missing. These are named as .NET does there."""
+        check_tenant_name(tenant)
+        self._managed()
+        async with self._connect() as connection:
+            if tenant in await registered_tenants(connection, self._options):
+                sequence = sql.Identifier(self._options.schema, tenant_sequence(tenant)).as_string(connection)
+                found = await connection.execute("select to_regclass(%s) is not null", (sequence,))
+                if not self._options.partition_events_by_tenant or await found.fetchone() == (True,):
+                    return
+        await self._add_tenants({tenant: tenant}, any_character=True)
+
+    async def _add_tenants(self, wanted: dict[str, str], *, any_character: bool = False) -> None:
         check_reserved(wanted)
         if self._options.partition_events_by_tenant and self._projections.global_aggregates:
             wanted = with_default_tenant(wanted)
@@ -177,7 +192,7 @@ class MartenStorage:
         tables = [mapping.table for mapping in managed]
         if by_events := self._options.partition_events_by_tenant:
             tables += [*EVENT_TABLES, tenant_sequence("").removesuffix("_")]
-        check_suffixes(wanted.values(), tables)
+        check_suffixes(wanted.values(), tables, any_character=any_character)
         async with self._connect() as connection:
             await lock_schema(connection)
             await open_registry(connection, self._options, AutoCreate.CREATE_OR_UPDATE)
