@@ -280,6 +280,9 @@ DeadLetterCompliance = "Skipping what fails is how Marten 9 did it; Marten 10 pa
 
 # Single tests of features PyMarten leaves out (docs/design.md, section 2.3). Applies to every suite with that test.
 [excluded_tests]
+a_null_database_is_rejected_by_the_database_scoped_reads = "Each database has a store of its own, so there is no argument for it"
+usage_describes_both_projection_error_policies_separately = "Those are DaemonOptions, which are given to a daemon and not to the store"
+usage_reports_the_configured_rebuild_concurrency_cap = "This is an argument of rebuild_all, not a setting of the store"
 a_failed_assertion_arrives_as_a_typed_inner_exception = "A scenario is ordinary code with ordinary asserts, so it has no plan of steps"
 every_failed_assertion_is_reported_not_just_the_first = "A scenario is ordinary code with ordinary asserts, so it has no plan of steps"
 a_scenario_cannot_be_executed_twice = "A scenario is ordinary code with ordinary asserts, so it has no plan of steps"
@@ -291,7 +294,6 @@ the_hosted_service_and_the_resolved_coordinator_are_one_instance = "Python has n
 an_ancillary_store_registers_a_marker_typed_coordinator = "Python has no container of services; an application holds the daemon itself"
 a_mode_that_hosts_nothing_registers_no_coordinator_and_projects_nothing = "A daemon that should not run is not started"
 supplying_both_tag_spellings_is_refused = "has_tag() takes both, and conditions can always be combined"
-the_event_query_commands_tags_flag_builds_a_filter_this_store_can_answer = "There is no command line for queries"
 a_shard_that_has_never_committed_is_refused = "This works; the projection goes on after the rebuilt document"
 a_shard_in_rebuild_mode_is_refused = "A rebuild is one transaction, and the other one waits for it"
 an_unknown_type_is_null = "The document type is given as a class, not by name"

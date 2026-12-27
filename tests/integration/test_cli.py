@@ -15,13 +15,14 @@ from uuid import UUID, uuid4
 import psycopg
 import pytest
 from psycopg import sql
-from pydantic import BaseModel
+from pydantic import BaseModel, RootModel
 
 from pymarten import (
     AutoCreate,
     DocumentStore,
     Event,
     MultiDatabaseStore,
+    NewEvent,
     SnapshotLifecycle,
     StaticDatabases,
     StoreOptions,
@@ -38,6 +39,10 @@ ONE, TWO = UUID(int=1), UUID(int=2)
 
 class Loaded(BaseModel):
     cargo: str
+
+
+class Port(RootModel[str], frozen=True):
+    pass
 
 
 class Inspected(BaseModel):
@@ -205,6 +210,31 @@ async def test_conditions_that_cannot_be_checked(filled: Commands) -> None:
         code, output, error = await filled("event-query", "--format", "Text", *arguments)
         assert (code, output) == (1, "")
         assert reason in error
+
+
+@pytest.mark.compliance(
+    "EventQueryCompliance.the_event_query_commands_tags_flag_builds_a_filter_this_store_can_answer",
+)
+async def test_tags(filled: Commands) -> None:
+    def tagged() -> DocumentStore:
+        store = filled.store()
+        store.events.register_tag(Port)
+        return store
+
+    await filled("db-apply", store=tagged)
+    async with tagged() as store, store.lightweight_session() as session:
+        session.events.append(ONE, NewEvent(Inspected(inspector="bob"), tags=[Port("Goa")]))
+        session.events.append(TWO, NewEvent(Inspected(inspector="eve"), tags=[Port("Kochi")]))
+        await session.save_changes()
+    code, output, _ = await filled("event-query", "--tags", '{"Port": "Goa"}', store=tagged)
+    report = json.loads(output)
+    assert (code, report["totalCount"]) == (0, 1)
+    assert report["events"][0]["data"] == {"Inspector": "bob"}
+    arguments = ("Inspection", "--tag", "Port=Kochi", "--json")
+    code, output, _ = await filled("projection-run", *arguments, store=tagged)
+    assert code == 0
+    [aggregate] = json.loads(output)["aggregates"]
+    assert (aggregate["identity"], aggregate["finalState"]["Done"]) == (str(TWO), True)
 
 
 async def test_finding_streams(filled: Commands) -> None:
