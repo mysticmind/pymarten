@@ -32,6 +32,13 @@ def find_tag_types(options: StoreOptions, registry: EventRegistry, projections: 
         discovered += projections.typed_ids
         discovered += [(tag_type, None) for kind in registry.types for tag_type in tag_fields(kind).values()]
     found = registry.tags.all(discovered)
+    for needed, name in projections.grouping_tags.items():
+        if needed not in found:
+            raise ConfigurationError(
+                f"{name} groups events by {needed.__name__}, which is not a registered tag type; call"
+                f" store.events.register_tag({needed.__name__}) first"
+            )
+        found.require(needed)
     for tag_type in found:
         if tag_type.stream_identity and not tag_type.names_stream(options.stream_identity):
             raise ConfigurationError(

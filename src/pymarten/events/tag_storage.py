@@ -18,6 +18,26 @@ from pymarten.events.model import Event
 from pymarten.events.tags import Tag, TagCondition, TagQuery, TagType, text_of
 from pymarten.options import TagStorage
 
+
+@dataclass(frozen=True, slots=True)
+class TagUsage:
+    """A tag, and the events that have it."""
+
+    tag: Tag
+    event_count: int
+    first_sequence: int
+    last_sequence: int
+
+
+@dataclass(frozen=True, slots=True)
+class TagPage:
+    """Some of the tags of one type."""
+
+    tags: list[TagUsage]
+    next_after: Tag | None
+    """The next page begins after this tag. It is `None` if there is no other page."""
+
+
 type VersionKey = tuple[str, str]
 """The suffix of a tag type, possibly with a type of events, and the tag as text."""
 
@@ -112,13 +132,17 @@ class TagStore:
             sql.SQL(" and e.type = any(%(only)s)" if event_types else ""),
         )
 
-    async def fetch(self, cursor: AsyncCursor[Any], query: TagQuery, event_types: Sequence[str] = ()) -> list[Any]:
+    async def fetch(
+        self, cursor: AsyncCursor[Any], query: TagQuery, event_types: Sequence[str] = (), *, up_to: int | None = None
+    ) -> list[Any]:
         """The rows of all events that the query finds, in order."""
         values: Values = {}
-        select = sql.SQL("select e.*, e.data::text as json from {} e where {} order by e.seq_id").format(
-            self._context.table("mt_events"), self._where(query, values, event_types)
+        select = sql.SQL("select e.*, e.data::text as json from {} e where {}{} order by e.seq_id").format(
+            self._context.table("mt_events"),
+            self._where(query, values, event_types),
+            sql.SQL("" if up_to is None else " and e.seq_id <= %(up_to)s"),
         )
-        await cursor.execute(select, values)
+        await cursor.execute(select, values | {"up_to": up_to})
         return await cursor.fetchall()
 
     async def exists(self, cursor: AsyncCursor[Any], query: TagQuery) -> bool:
@@ -154,6 +178,47 @@ class TagStore:
                 if suffix in types:
                     found.setdefault(sequence, []).append(types[suffix].wrap(text))
         return [replace(event, tags=tuple(found.get(event.sequence, ()))) for event in events]
+
+    async def list_values(
+        self,
+        cursor: AsyncCursor[Any],
+        tag_type: TagType,
+        *,
+        prefix: str,
+        after: Tag | None,
+        limit: int,
+        all_tenants: bool,
+    ) -> list[TagUsage]:
+        """The tags of one type that events have, in order."""
+        events = self._context.table("mt_events")
+        name = sql.Literal(tag_type.suffix)
+        column, kind = sql.SQL("t.value"), sql.SQL(tag_type.column_type)
+        source = sql.SQL("{} t join {} e on e.seq_id = t.seq_id").format(self._context.table(tag_type.table), events)
+        text = _text("t.value", tag_type)
+        if self._hstore:
+            source = sql.SQL("{} e cross join lateral (select e.tags -> {} as value) t").format(events, name)
+            text, kind = sql.SQL("t.value"), sql.SQL("text")
+        query = sql.SQL(
+            "select {text}, count(*), min(e.seq_id), max(e.seq_id) from {source} where not e.is_archived{own}"
+            " and {column} is not null{after} and starts_with(lower({text}), lower(%(prefix)s))"
+            " group by {column} order by {column} limit %(limit)s"
+        ).format(
+            text=text,
+            source=source,
+            column=column,
+            own=sql.SQL("") if all_tenants else self._own("e"),
+            after=sql.SQL("" if after is None else " and t.value > %(after)s::{}").format(kind)
+            if after is not None
+            else sql.SQL(""),
+        )
+        values = {
+            "tenant": self._tenant,
+            "prefix": prefix,
+            "after": text_of(after) if after is not None else None,
+            "limit": limit,
+        }
+        await cursor.execute(query, values)
+        return [TagUsage(tag_type.wrap(value), *rest) for value, *rest in await cursor.fetchall()]
 
     # Boundaries
 

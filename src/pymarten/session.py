@@ -36,7 +36,7 @@ from pymarten.events.context import EventStoreContext
 from pymarten.events.model import Event, NewEvent
 from pymarten.events.operations import EventStore, QueryEventStore
 from pymarten.events.parking import Failure
-from pymarten.events.projections import AggregateSource, SingleProjection
+from pymarten.events.projections import AggregateSource, MultiStreamProjection, SingleProjection
 from pymarten.events.runner import ProjectionRunner, outcomes
 from pymarten.events.side_effects import MessageMetadata, SideEffects
 from pymarten.events.tombstones import TombstoneWriter
@@ -617,6 +617,26 @@ class ProjectionSession(DocumentSession):
                 source, stream_id, events
             )
         )
+        await self._write(connection)
+
+    async def lock_documents(
+        self, connection: AsyncConnection[Any], source: AggregateSource[Any], ids: Iterable[DocumentId]
+    ) -> None:
+        """Keep inline projections from changing these documents."""
+        runner = ProjectionRunner(self, self._reader, self._context, connection, inline=True)
+        await runner.lock_documents(source, ids)
+
+    async def rebuild_group(
+        self,
+        connection: AsyncConnection[Any],
+        source: AggregateSource[Any],
+        grouping: MultiStreamProjection[Any],
+        document_id: DocumentId,
+        events: Sequence[Event[Any]],
+    ) -> None:
+        """Like `rebuild`, for a document that is built from events of many streams."""
+        runner = ProjectionRunner(self, self._reader, self._context, connection, inline=False)
+        self._changes.add(*await runner.rebuild_group(source, grouping, document_id, events))
         await self._write(connection)
 
     async def _write(self, connection: AsyncConnection[Any]) -> None:

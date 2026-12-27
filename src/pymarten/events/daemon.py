@@ -5,7 +5,7 @@ import logging
 from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence, Set
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from enum import Enum, auto
 from itertools import batched, chain
 from types import TracebackType
@@ -14,9 +14,10 @@ from typing import Any, NamedTuple, Self
 from psycopg import AsyncConnection, sql
 from psycopg.rows import DictRow, dict_row, scalar_row
 from psycopg_pool import AsyncConnectionPool
-from pydantic import BaseModel
+from pydantic import BaseModel, RootModel
 
 from pymarten.connection import SessionConnection
+from pymarten.documents.mapping import plain
 from pymarten.documents.storage import DocumentStorage
 from pymarten.errors import (
     ConfigurationError,
@@ -34,7 +35,14 @@ from pymarten.events.key_lookup import KeyLookup, open_lookups
 from pymarten.events.model import Event
 from pymarten.events.natural_keys import LookupKey
 from pymarten.events.parking import Failure, ParkedAction, ParkedIdentity, ParkedOutcome, ParkedResult, ParkingLot
-from pymarten.events.projections import AggregateSource, CompositeProjection, Runnable, SingleProjection, members_of
+from pymarten.events.projections import (
+    AggregateSource,
+    CompositeProjection,
+    MultiStreamProjection,
+    Runnable,
+    SingleProjection,
+    members_of,
+)
 from pymarten.events.runner import is_own_fault, open_tables
 from pymarten.events.side_effects import SideEffects
 from pymarten.events.subscriptions import (
@@ -44,6 +52,8 @@ from pymarten.events.subscriptions import (
     Subscription,
     SubscriptionController,
 )
+from pymarten.events.tag_storage import TagStore
+from pymarten.events.tags import TagQuery
 from pymarten.events.tombstones import TombstoneWriter
 from pymarten.listeners import ChangeListener, ChangeLog
 from pymarten.naming import type_alias
@@ -159,6 +169,13 @@ async def wait_for_projections(context: EventStoreContext, limit: timedelta) -> 
                 await asyncio.sleep(_WAIT_POLLING)
     except TimeoutError:
         raise ProjectionsBehindError(target, behind) from None
+
+
+def _groups_by_tags(projection: Runnable | Subscription) -> bool:
+    return not isinstance(projection, Subscription) and any(
+        isinstance(member, AggregateSource) and member.grouping is not None and member.grouping.tag_types
+        for member in members_of(projection)
+    )
 
 
 async def _last_event(context: EventStoreContext, connection: AsyncConnection[Any]) -> int:
@@ -385,35 +402,65 @@ class ProjectionDaemon:
         await self._parking.clear(connection, _Part(projection.name, version))
 
     async def rebuild_identity(
-        self, projection: str | type, identity: StreamId, *, tenant: str = DEFAULT_TENANT
+        self, projection: str | type, identity: StreamId | int | date | RootModel[Any], *, tenant: str = DEFAULT_TENANT
     ) -> None:
         """Build the document of one stream again, and leave all others alone.
 
         This repairs a wrong document much faster than `rebuild`. Name the single-stream projection, or give its class
-        or the type of its documents. If the events result in no document, it is deleted. There are no side effects, and
+        or the type of its documents. It can also be a projection that groups events only by tags of one type; then
+        give the tag, or its value. If the events result in no document, it is deleted. There are no side effects, and
         listeners are not told. An async projection goes on after it, but must not run in another process. A daemon of
         .NET in Solo mode cannot be noticed, so stop that first.
         """
         runnable = self._context.projections.find(projection)
-        if not isinstance(runnable, AggregateSource) or runnable.grouping is not None:
-            raise ConfigurationError(f"{runnable.name} does not build documents of one stream each, so use rebuild()")
-        self._check_id(runnable, identity)
+        grouping = runnable.grouping if isinstance(runnable, AggregateSource) else None
+        by_tag = grouping.only_tag if grouping else None
+        if by_tag is not None and isinstance(identity, RootModel) and type(identity) is not by_tag:
+            raise ConfigurationError(f"{identity!r} is not a {by_tag.__name__}")
+        if not isinstance(runnable, AggregateSource) or (grouping is not None and by_tag is None):
+            raise ConfigurationError(
+                f"{runnable.name} does not build documents of one stream or tag each, so use rebuild()"
+            )
+        stream_id = plain(identity)
+        self._check_id(runnable, stream_id)
         await self._prepare(runnable)
+        if grouping is not None and by_tag is not None:
+            await self._rebuild_tag(runnable, grouping, by_tag(stream_id), tenant)
+            return
         async with self._connections() as connect, self._transaction(connect) as (held, connection):
             if runnable in self._context.projections.inline:
-                up_to = await self._lock_stream(connection, identity, tenant)
+                up_to = await self._lock_stream(connection, stream_id, tenant)
             else:
                 shard = next(shard for shard in self._shards if shard.projection is runnable)
                 if not await self._may_run(connection, shard):
                     raise ProjectionRunningElsewhereError(runnable.name)
                 up_to = await self._claim(connection, shard.name)
-                if await self._parking.find(connection, runnable, tenant, identity):
-                    raise ConfigurationError(f"{runnable.name} {identity} is parked; use replay_parked_identity()")
+                if await self._parking.find(connection, runnable, tenant, stream_id):
+                    raise ConfigurationError(f"{runnable.name} {stream_id} is parked; use replay_parked_identity()")
             # If the projection has not begun, take all events. It will notice that it need not apply them again.
-            events, unreadable = await self._load_stream(connection, runnable, identity, tenant, up_to or _EVERYTHING)
+            events, unreadable = await self._load_stream(connection, runnable, stream_id, tenant, up_to or _EVERYTHING)
             if unreadable:
                 raise unreadable[0].error
-            await self._session(held, tenant, None).rebuild(connection, runnable, identity, events)
+            await self._session(held, tenant, None).rebuild(connection, runnable, stream_id, events)
+
+    async def _rebuild_tag(
+        self, source: AggregateSource[Any], grouping: MultiStreamProjection[Any], tag: RootModel[Any], tenant: str
+    ) -> None:
+        async with self._connections() as connect, self._transaction(connect) as (held, connection):
+            session = self._session(held, tenant, None)
+            if source in self._context.projections.inline:
+                await session.lock_documents(connection, source, [plain(tag)])
+                up_to = _EVERYTHING
+            else:
+                shard = next(shard for shard in self._shards if shard.projection is source)
+                if not await self._may_run(connection, shard):
+                    raise ProjectionRunningElsewhereError(source.name)
+                up_to = await self._claim(connection, shard.name)
+            tags, types = TagStore(self._context, tenant), self._context.registry.aliases_of(tuple(source.event_types))
+            async with connection.cursor(row_factory=dict_row) as cursor:
+                rows = await tags.fetch(cursor, TagQuery(tag), types, up_to=up_to)
+                events = await tags.read_tags(cursor, await self._read(rows, None))
+            await session.rebuild_group(connection, source, grouping, plain(tag), events)
 
     async def _lock_stream(self, connection: AsyncConnection[Any], stream_id: StreamId, tenant: str) -> int:
         """Wait for saves that append to a stream, and hold up others."""
@@ -861,7 +908,10 @@ class ProjectionDaemon:
         async with connection.cursor(row_factory=dict_row) as cursor:
             await cursor.execute(query, values)
             rows = await cursor.fetchall()
-        return EventRange(after, rows[-1]["seq_id"] if len(rows) == limit else up_to, await self._read(rows, failures))
+            events = await self._read(rows, failures)
+            if _groups_by_tags(projection):
+                events = await TagStore(self._context, DEFAULT_TENANT).read_tags(cursor, events)
+        return EventRange(after, rows[-1]["seq_id"] if len(rows) == limit else up_to, events)
 
     async def _read(self, rows: list[DictRow], failures: list[Failure] | None) -> list[Event[Any]]:
         events = []

@@ -159,11 +159,18 @@ class TagTypes:
     def __contains__(self, tag_type: object) -> bool:
         return tag_type in self._types
 
+    def require(self, tag_type: TagClass) -> None:
+        """Do not do without this one if the database lacks it."""
+        self._types[tag_type] = replace(self._types[tag_type], discovered=False)
+
     def of(self, tag: object) -> TagType:
+        return self.find(type(tag))
+
+    def find(self, python_type: type) -> TagType:
         try:
-            return next(kind for kind in self if kind.python_type is type(tag))
+            return next(kind for kind in self if kind.python_type is python_type)
         except StopIteration:
-            name = type(tag).__name__
+            name = python_type.__name__
             raise ConfigurationError(
                 f"{name} is not a registered tag type; call store.events.register_tag({name}) first"
             ) from None

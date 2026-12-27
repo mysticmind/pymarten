@@ -176,6 +176,7 @@ class MultiStreamProjection[T: BaseModel](_AggregateProjection[T]):
     def __init__(self) -> None:
         self._identities: list[_Rule] = []
         self._groupers: list[Grouper] = []
+        self._tag_types: list[type[RootModel[Any]]] = []
         self._fan_outs: dict[bool, list[_Rule]] = {True: [], False: []}
 
     def identity[E](self, event_type: type[E], rule: Callable[[E], DocumentId | None]) -> None:
@@ -190,6 +191,25 @@ class MultiStreamProjection[T: BaseModel](_AggregateProjection[T]):
         """Give each event of this type to the document with the id of its stream."""
         actual, _ = event_option(event_type)
         self._identities.append(_Rule(actual, True, lambda event: [event.stream_id]))
+
+    def identity_from_tag(self, tag_type: type[RootModel[Any]]) -> None:
+        """Give each event to the documents whose ids are its tags of this type, or the values of these.
+
+        This is the only rule that can be followed backwards. If a projection has no others, single documents can be
+        built again; see `ProjectionDaemon.rebuild_identity`.
+        """
+        self._tag_types.append(tag_type)
+
+    @property
+    def tag_types(self) -> tuple[type[RootModel[Any]], ...]:
+        """The types of the tags that events are grouped by."""
+        return tuple(self._tag_types)
+
+    @property
+    def only_tag(self) -> type[RootModel[Any]] | None:
+        """The type of the tags that events are grouped by, if nothing else decides about that."""
+        others = self._identities or self._groupers or self._fan_outs[True]
+        return self._tag_types[0] if len(self._tag_types) == 1 and not others else None
 
     def custom_grouping(self, grouper: Grouper) -> None:
         """Group events with a function of your own, which can read from the database."""
@@ -217,6 +237,9 @@ class MultiStreamProjection[T: BaseModel](_AggregateProjection[T]):
                     for document_id in rule(event):
                         if document_id is not None:
                             grouping.add_event(document_id, event)
+            for tag in event.tags or ():
+                if type(tag) in self._tag_types:
+                    grouping.add_event(plain(tag), event)
         for grouper in self._groupers:
             await grouper(session, events, grouping)
         return [(document_id, self._expand(group, before_grouping=False)) for document_id, group in grouping]
@@ -382,9 +405,11 @@ class CompositeProjection(Projection):
     def name(self) -> str:
         return self._name
 
-    def snapshot(self, aggregate: type[BaseModel], *, stage: int = 1) -> None:
+    def snapshot(
+        self, aggregate: type[BaseModel], *, stage: int = 1, by_tag: type[RootModel[Any]] | None = None
+    ) -> None:
         """Keep an aggregate as a document. See `ProjectionRegistry.snapshot`."""
-        source = self._registry.snapshot_source(aggregate, ProjectionLifecycle.ASYNC, self.version)
+        source = self._registry.snapshot_source(aggregate, ProjectionLifecycle.ASYNC, self.version, by_tag)
         self._add_member(source, stage)
 
     def add(self, projection: Projection, *, stage: int = 1) -> None:
@@ -441,15 +466,28 @@ class ProjectionRegistry:
         self.asynchronous: list[Runnable | Subscription] = []
         """What the daemon runs."""
 
-    def snapshot(self, aggregate: type[BaseModel], lifecycle: SnapshotLifecycle, *, version: int = 1) -> None:
+    def snapshot(
+        self,
+        aggregate: type[BaseModel],
+        lifecycle: SnapshotLifecycle,
+        *,
+        version: int = 1,
+        by_tag: type[RootModel[Any]] | None = None,
+    ) -> None:
         """Keep an aggregate as a document, which can be loaded and queried like any other.
 
         Call this before anything uses the aggregate, and before `store.documents.register` if it needs an alias or
         indexes. Streams that already exist get their document when a relevant event is next appended to them.
 
         Raise the `version` when the aggregate changes, to build new documents next to those of the deployed version.
+
+        There is one document for each stream, or else for each tag of the type `by_tag`, whose value is then its id::
+
+            store.events.register_tag(RoomNumber, "room")
+            store.projections.snapshot(Room, SnapshotLifecycle.INLINE, by_tag=RoomNumber)
         """
-        self._schedule(self.snapshot_source(aggregate, ProjectionLifecycle[lifecycle.name], version), lifecycle)
+        source = self.snapshot_source(aggregate, ProjectionLifecycle[lifecycle.name], version, by_tag)
+        self._schedule(source, lifecycle)
 
     def add(self, projection: Projection, lifecycle: ProjectionLifecycle) -> None:
         """Run a projection. The rules for `snapshot` apply to its documents as well."""
@@ -469,10 +507,20 @@ class ProjectionRegistry:
         return composite
 
     def snapshot_source(
-        self, aggregate: type[BaseModel], lifecycle: ProjectionLifecycle, version: int
+        self,
+        aggregate: type[BaseModel],
+        lifecycle: ProjectionLifecycle,
+        version: int,
+        by_tag: type[RootModel[Any]] | None = None,
     ) -> AggregateSource[Any]:
         """Register an aggregate, without deciding what runs it."""
-        source = AggregateSource(aggregate.__name__, aggregate, aggregator_for(aggregate), lifecycle, version=version)
+        grouping: MultiStreamProjection[Any] | None = None
+        if by_tag is not None:
+            grouping = MultiStreamProjection()
+            grouping.identity_from_tag(by_tag)
+        source = AggregateSource(
+            aggregate.__name__, aggregate, aggregator_for(aggregate), lifecycle, grouping, version=version
+        )
         return self._add_aggregate(source, None, synthetic=False)
 
     def prepare(
@@ -543,6 +591,13 @@ class ProjectionRegistry:
         self._claim(source.name)
         if source.lifecycle is not ProjectionLifecycle.LIVE:
             self._documents.project(model, source.version)
+        if source.grouping is not None:
+            id_field = self._documents.mapping_for(model).id_field
+            for tag_type in source.grouping.tag_types:
+                if field_type(tag_type, "root")[0] is not field_type(model, id_field)[0]:
+                    raise ConfigurationError(
+                        f"{model.__name__}.{id_field} must be a {tag_type.__name__}, or what that holds"
+                    )
         self._aggregates[model] = source
         self._events.register_missing(source.aggregator.event_types)
         return source
@@ -630,14 +685,27 @@ class ProjectionRegistry:
         return aggregator
 
     @property
-    def typed_ids(self) -> list[tuple[type[RootModel[Any]], type[BaseModel]]]:
-        """The aggregates whose ids have a type of their own, with that type."""
-        found = []
-        for aggregate in self._aggregates:
-            field = self._documents.mapping_for(aggregate).id_field
-            if value_type := value_type_of(aggregate.model_fields[field].annotation):
-                found.append((value_type, aggregate))
+    def typed_ids(self) -> list[tuple[type[RootModel[Any]], type[BaseModel] | None]]:
+        """The types that ids of aggregates have of their own, with the aggregate if such an id can name a stream."""
+        found: list[tuple[type[RootModel[Any]], type[BaseModel] | None]] = []
+        for aggregate, source in self._aggregates.items():
+            is_live = source.lifecycle is ProjectionLifecycle.LIVE  # and no document, which mapping_for would make it
+            name = "id" if is_live else self._documents.mapping_for(aggregate).id_field
+            field = aggregate.model_fields.get(name)
+            if field is not None and (value_type := value_type_of(field.annotation)):
+                by_tag = source.grouping is not None and source.grouping.only_tag is not None
+                found.append((value_type, None if by_tag else aggregate))
         return found
+
+    @property
+    def grouping_tags(self) -> dict[type[RootModel[Any]], str]:
+        """The types of the tags that projections need, each with the name of one that does."""
+        return {
+            tag_type: source.name
+            for source in self._aggregates.values()
+            if source.grouping is not None
+            for tag_type in source.grouping.tag_types
+        }
 
     def source_of[T: BaseModel](self, aggregate: type[T]) -> AggregateSource[T]:
         """How to build an aggregate. One that is not registered is built from its stream whenever it is needed."""

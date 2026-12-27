@@ -11,7 +11,7 @@ from weakref import WeakSet
 from psycopg import AsyncConnection, sql
 from psycopg.rows import dict_row
 from psycopg_pool import AsyncConnectionPool
-from pydantic import BaseModel
+from pydantic import BaseModel, RootModel
 
 from pymarten.cleaning import DatabaseCleaner
 from pymarten.connection import SessionConnection
@@ -32,9 +32,10 @@ from pymarten.events.projections import ProjectionRegistry
 from pymarten.events.registry import EventRegistry
 from pymarten.events.rewriting import Rewrite, RewriteCursor, RewriteProgress
 from pymarten.events.subscriptions import DeadLetterEvent
+from pymarten.events.tag_storage import TagPage, TagStore
 from pymarten.events.tombstones import TombstoneWriter
 from pymarten.listeners import SessionListener
-from pymarten.options import AutoCreate, StoreOptions, TenancyStyle
+from pymarten.options import DEFAULT_TENANT, AutoCreate, StoreOptions, TenancyStyle
 from pymarten.schema.storage import MartenStorage, update_event_store
 from pymarten.schema.validation import EventSchema, inspect_schema
 from pymarten.serialization import JsonSerializer
@@ -272,6 +273,36 @@ class DocumentStore:
         if table.mapping.id_type not in ("integer", "bigint"):
             raise ConfigurationError(f"{model.__name__} has no numeric ids")
         await storage.raise_next_id(table.mapping, floor)
+
+    async def fetch_tag_values[T: RootModel[Any]](
+        self,
+        tag_type: type[T],
+        *,
+        prefix: str = "",
+        after: T | None = None,
+        limit: int = 100,
+        tenant: str | None = None,
+    ) -> TagPage:
+        """Which tags of a type events have, in order, with the number of events that are not archived::
+
+            page = await store.fetch_tag_values(CourseId)
+            while page.next_after is not None:
+                page = await store.fetch_tag_values(CourseId, after=page.next_after)
+
+        This counts the events of all tenants, unless you name one. The `prefix` is what the text of a tag begins with,
+        in upper or lower case.
+        """
+        if limit < 1:
+            raise ValueError("a page has at least one tag")
+        context, _, _ = self._require_open()
+        await context.prepare()
+        kind = context.tag_types.find(tag_type)
+        tags = TagStore(context, tenant or DEFAULT_TENANT)
+        async with self._pool.connection() as connection, connection.cursor() as cursor:
+            found = await tags.list_values(
+                cursor, kind, prefix=prefix, after=after, limit=limit + 1, all_tenants=tenant is None
+            )
+        return TagPage(found[:limit], found[limit - 1].tag if len(found) > limit else None)
 
     async def fetch_event_store_statistics(self) -> EventStoreStatistics:
         """Count the events and streams of all tenants, with those that are archived. This can be slow."""

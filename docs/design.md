@@ -572,6 +572,9 @@ see it.
 | Mapped natural keys | Checked when the store is built | The owner must be registered first | Mistakes show at the line that makes them |
 | Tag types | Any type with one public value | A `RootModel` | It is what ids are too |
 | `TagWith`, `TagEventsBy` | Two methods, the second for all events | `tag_with`, also with `BaseModel` | One way to say it |
+| One document for each tag | `SingleTagProjection`, or `[AggregateByTag]` on the document | `snapshot(…, by_tag=…)`, or `identity_from_tag` as the only rule | One way to say it |
+| Building the document of a tag again | `RebuildSingleTagAsync` | `rebuild_identity`, as for one stream | The document has an id in both cases |
+| Listing the tags of a type | By the name of the class or the suffix | By the class | The result has tags of that class |
 | An unknown tag type | Refused when the session is saved | Refused when the event is appended | Mistakes show at the line that makes them |
 | What conflicts with a boundary | `DcbConflictScope` can include all events with a tag, whatever their types | Only events that the query finds | This is the default, and the recommended one |
 | Overwriting an event that does not exist | Does nothing | `EventNotFoundError` | A correction must not get lost |

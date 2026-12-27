@@ -1,6 +1,6 @@
 """Applies events to projected documents, in a transaction of the caller."""
 
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from typing import TYPE_CHECKING, Any, LiteralString
 
 import psycopg
@@ -225,6 +225,29 @@ class ProjectionRunner:
         remember_version(self._reader.storage.registry.mapping_for(type(after)), after, events[-1].version)
         return self._change(stream_id, None, after)
 
+    async def lock_documents(self, source: AggregateSource[Any], ids: Iterable[DocumentId]) -> None:
+        """Wait for other saves that change these documents, and hold up later ones."""
+        table = self._reader.storage.registry.mapping_for(source.aggregate_type).table
+        # Sorted, so that saves which share several documents do not deadlock.
+        names = sorted(f"{table}/{self._session.tenant_id}/{document_id}" for document_id in ids)
+        await self._connection.execute(_LOCK, (names,))
+
+    async def rebuild_group[T: BaseModel](
+        self,
+        source: AggregateSource[T],
+        grouping: MultiStreamProjection[T],
+        document_id: DocumentId,
+        events: Sequence[Event[Any]],
+    ) -> list[Change]:
+        """Build one document of many streams again, whatever is stored now."""
+        stored = [self._context.as_stored(event) for event in events]
+        group = dict(await grouping.group(self._session, stored)).get(document_id, [])
+        after = source.aggregator.fold_as(document_id, group, None) if group else None
+        if after is None:
+            return [DeleteDocument(source.aggregate_type, document_id)]
+        remember_version(self._reader.storage.registry.mapping_for(type(after)), after, group[-1].sequence)
+        return self._change(document_id, None, after)
+
     async def _groups[T: BaseModel](
         self, source: AggregateSource[T], grouping: MultiStreamProjection[T], events: list[Event[Any]]
     ) -> list[Change]:
@@ -239,10 +262,9 @@ class ProjectionRunner:
             if not mapping.is_own_id(document_id):
                 raise ConfigurationError(f"{document_id!r} cannot be the id of a {mapping.model.__name__}")
         # Saves to other streams can change the same documents, which may not exist yet. In .NET, these can overwrite
-        # each other. Sorted, so that saves which share several documents do not deadlock.
+        # each other.
         if self._inline:
-            names = sorted(f"{mapping.table}/{self._session.tenant_id}/{document_id}" for document_id in groups)
-            await self._connection.execute(_LOCK, (names,))
+            await self.lock_documents(source, groups)
         stored = await self._stored(source.aggregate_type, list(groups))
 
         changes: list[Change] = []

@@ -15,9 +15,12 @@ ported = [
     "DaemonErrorHandlingCompliance",
     "DcbAppendConditionCompliance",
     "DcbConjoinedTenancyCompliance",
+    "DcbDateOnlyTagCompliance",
     "DcbHasTagLinqCompliance",
+    "DcbIdentityFromTagCompliance",
     "DcbStreamIdentityTagCompliance",
     "DcbTagAttributeCompliance",
+    "DcbTagLifecycleCompliance",
     "DcbTagQueryAndConsistencyCompliance",
     "DcbTagRuleCompliance",
     "DocumentCommitListenerCompliance",
@@ -62,16 +65,19 @@ ported = [
     "NumericRevisionCompliance",
     "PatchingCompliance",
     "SingleStreamRebuildCompliance",
+    "SingleTagProjectionCompliance",
     "SoftDeleteCompliance",
     "StreamArchivingCompliance",
     "StreamCompactingCompliance",
     "StreamReadCompliance",
     "StreamStateQueryCompliance",
+    "StreamTombstoningCompliance",
     "StringIdentitySingleStreamCompliance",
     "StringKeyedFetchLatestCompliance",
     "StrongTypedDocumentIdCompliance",
     "StrongTypedIdentityCompliance",
     "SubscriptionCompliance",
+    "TagValueListingCompliance",
     "UpcastingCompliance",
 ]
 
@@ -225,6 +231,8 @@ DeadLetterCompliance = "Skipping what fails is how Marten 9 did it; Marten 10 pa
 
 # Single tests of features PyMarten leaves out (docs/design.md, section 2.3). Applies to every suite with that test.
 [excluded_tests]
+an_aggregate_by_tag_document_with_no_identity_member_is_keyed_by_the_tag = "Marten has no such documents either; every document has an id"
+the_tag_is_named_by_its_clr_name_or_its_suffix_in_any_case = "The tag type is given as a class, not by name"
 a_private_source_is_refused = "Python has no private methods, so one with an underscore works"
 appending_optimistically_to_a_string_key_that_does_not_exist_is_refused = "AppendOptimistic is left out; fetch_for_writing is recommended"
 an_optimistic_append_fails_when_another_write_commits_first = "AppendOptimistic is left out; fetch_for_writing is recommended"

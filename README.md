@@ -430,6 +430,9 @@ same event store must register the same tag types with the same names.
 | Find events | `await session.events.query_by_tags(TagQuery(student_id))`, or `has_tag(student_id)` as a condition of `query_all_raw_events()` |
 | Build an aggregate, or see if there are events | `await session.events.aggregate_by_tags(Enrollments, query)`, `await session.events.events_exist(query)` |
 | Read the tags too | `query_by_tags(query, include_tags=True)`, or `include_tags()` on a query for events. They are in `event.tags` |
+| Keep a document for each tag | `store.projections.snapshot(Course, SnapshotLifecycle.INLINE, by_tag=CourseId)`. A `MultiStreamProjection` can call `self.identity_from_tag(CourseId)` |
+| Build the document of one tag again | `await store.projection_daemon().rebuild_identity(Course, course_id)` |
+| List the tags that events have | `await store.fetch_tag_values(CourseId, prefix="ma", limit=100)` |
 | Say which stream gets the events of a boundary | `register_tag(StudentId, "student", stream_identity=True)`, or `aggregate=Student` to start streams of that type |
 
 ## Emptying the database
