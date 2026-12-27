@@ -2,6 +2,7 @@
 
 from collections.abc import Iterator
 from pathlib import Path
+from uuid import uuid4
 
 import psycopg
 import pytest
@@ -21,20 +22,43 @@ class MartenDatabases:
         self._created: set[str] = set()
 
     def for_options(self, options: StoreOptions) -> str:
-        identity = "guid" if options.stream_identity is StreamIdentity.GUID else "string"
-        tenancy = "conjoined" if options.tenancy is TenancyStyle.CONJOINED else "single"
-        name = f"{identity}_{tenancy}"
-        conninfo = f"{self._server}/{name}"
+        """The database that tests with these options share."""
+        name = _configuration(options)
         if name not in self._created:
-            with psycopg.connect(f"{self._server}/postgres", autocommit=True) as connection:
-                connection.execute(sql.SQL("create database {}").format(sql.Identifier(name)))
-            with psycopg.connect(conninfo) as connection:
-                connection.execute((SCHEMA_DIR / f"{name}.sql").read_bytes())
+            self._create(name, configuration=name)
             self._created.add(name)
-        return conninfo
+        return self._conninfo(name)
+
+    def new(self, options: StoreOptions) -> str:
+        """An empty database for one test, for when it matters what else is stored."""
+        configuration = _configuration(options)
+        name = f"{configuration}_{uuid4().hex}"
+        self._create(name, configuration=configuration)
+        return self._conninfo(name)
+
+    def _conninfo(self, name: str) -> str:
+        return f"{self._server}/{name}"
+
+    def _create(self, name: str, *, configuration: str) -> None:
+        with psycopg.connect(self._conninfo("postgres"), autocommit=True) as connection:
+            connection.execute(sql.SQL("create database {}").format(sql.Identifier(name)))
+        with psycopg.connect(self._conninfo(name)) as connection:
+            connection.execute((SCHEMA_DIR / f"{configuration}.sql").read_bytes())
+
+
+def _configuration(options: StoreOptions) -> str:
+    identity = "guid" if options.stream_identity is StreamIdentity.GUID else "string"
+    tenancy = "conjoined" if options.tenancy is TenancyStyle.CONJOINED else "single"
+    return f"{identity}_{tenancy}"
+
+
+def _postgres() -> PostgresContainer:
+    # The data is thrown away, so it need not survive a crash. Deadlocks are found sooner than after the usual second.
+    settings = "-c fsync=off -c synchronous_commit=off -c full_page_writes=off -c deadlock_timeout=50ms"
+    return PostgresContainer("postgres:18-alpine", driver=None).with_command(f"postgres {settings}")
 
 
 @pytest.fixture(scope="session")
 def marten_databases() -> Iterator[MartenDatabases]:
-    with PostgresContainer("postgres:18-alpine", driver=None) as postgres:
+    with _postgres() as postgres:
         yield MartenDatabases(postgres.get_connection_url().rpartition("/")[0])

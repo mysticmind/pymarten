@@ -14,6 +14,7 @@ from pymarten.errors import (
     EmptyEventStreamError,
     StreamAlreadyExistsError,
     StreamId,
+    StreamVersionError,
 )
 from pymarten.events.context import EventStoreContext
 from pymarten.events.model import Event, PendingEvent, PendingStream, StreamState
@@ -215,6 +216,6 @@ def _translate(error: DatabaseError, stream: PendingStream) -> Exception | None:
         return ArchivedStreamError(stream.id)
     # Two sessions can both find the id free. The later one then fails on the primary key instead.
     lost_race = isinstance(error, UniqueViolation) and error.diag.table_name == "mt_streams"
-    if stream.is_new and (error.sqlstate == _VERSION_MISMATCH or lost_race):
-        return StreamAlreadyExistsError(stream.id)
+    if error.sqlstate == _VERSION_MISMATCH or lost_race:
+        return StreamAlreadyExistsError(stream.id) if stream.is_new else StreamVersionError(stream.id)
     return None

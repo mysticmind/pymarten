@@ -45,6 +45,18 @@ class StreamAlreadyExistsError(MartenError):
         self.stream_id = stream_id
 
 
+class ConcurrencyError(MartenError):
+    """Another save changed the same data first. Load it again and retry."""
+
+
+class StreamVersionError(ConcurrencyError):
+    """A stream was not at the version an append needed."""
+
+    def __init__(self, stream_id: StreamId) -> None:
+        super().__init__(f"Another save changed stream {str(stream_id)!r} first.")
+        self.stream_id = stream_id
+
+
 class ArchivedStreamError(MartenError):
     """Events cannot be appended to an archived stream."""
 

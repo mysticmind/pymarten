@@ -1,5 +1,6 @@
 """Runs .NET Marten for the tests, through the small app in ``dotnet/Bridge``."""
 
+import fcntl
 import json
 import os
 import shutil
@@ -44,6 +45,7 @@ class DotnetMarten:
         stream: StreamId | None = None,
         taken: StreamId | None = None,
         events: Sequence[tuple[str, dict[str, Any]]] = (),
+        **settings: int,
     ) -> dict[str, Any]:
         database = conninfo_to_dict(conninfo)
         request = {
@@ -55,6 +57,7 @@ class DotnetMarten:
             "stream": str(stream),
             "taken": str(taken),
             "events": [{"type": name, "data": data} for name, data in events],
+            **settings,
         }
         assert self._process.stdin is not None
         assert self._process.stdout is not None
@@ -74,13 +77,18 @@ def dotnet_marten() -> Iterator[DotnetMarten]:
     if dotnet is None:
         # On a build server these tests must not silently disappear.
         (pytest.fail if os.environ.get("CI") else pytest.skip)("the .NET SDK is not installed")
-    build = subprocess.run(
-        [dotnet, "build", str(PROJECT), "--nologo", "-v", "quiet"],
-        capture_output=True,
-        text=True,
-        timeout=BUILD_TIMEOUT,
-        check=False,
-    )
+    folder = os.open(PROJECT, os.O_RDONLY)
+    try:
+        fcntl.flock(folder, fcntl.LOCK_EX)  # Parallel test workers share the build.
+        build = subprocess.run(
+            [dotnet, "build", str(PROJECT), "--nologo", "-v", "quiet"],
+            capture_output=True,
+            text=True,
+            timeout=BUILD_TIMEOUT,
+            check=False,
+        )
+    finally:
+        os.close(folder)
     assert build.returncode == 0, build.stdout
     process = subprocess.Popen(
         [dotnet, str(PROJECT / "bin/Debug/net10.0/Bridge.dll")],

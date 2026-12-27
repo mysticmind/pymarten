@@ -25,12 +25,13 @@ dev = [
     "psycopg[binary]>=3.3.11",
     "pytest",
     "pytest-asyncio",
+    "pytest-xdist>=3.9.0",
     "ruff",
     "testcontainers>=4.16.0",
 ]
 
 [tool.pytest.ini_options]
-addopts = ["--strict-config", "--strict-markers", "--import-mode=importlib"]
+addopts = ["--strict-config", "--strict-markers", "--import-mode=importlib", "-n=4", "--dist=worksteal"]
 asyncio_default_fixture_loop_scope = "function"
 asyncio_mode = "auto"
 filterwarnings = ["error"]

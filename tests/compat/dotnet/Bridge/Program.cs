@@ -4,9 +4,16 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using JasperFx;
 using JasperFx.Events;
+using JasperFx.Events.Projections;
 using JasperFx.MultiTenancy;
 using Marten;
+using Marten.Exceptions;
 using Marten.Storage;
+using Npgsql;
+
+// Marten logs to the console, so keep the answers apart.
+var answers = Console.Out;
+Console.SetOut(Console.Error);
 
 while (await Console.In.ReadLineAsync() is { } line)
 {
@@ -20,7 +27,8 @@ while (await Console.In.ReadLineAsync() is { } line)
         response = new JsonObject { ["error"] = e.GetType().Name, ["message"] = e.Message };
     }
 
-    Console.WriteLine(response.ToJsonString());
+    await answers.WriteLineAsync(response.ToJsonString());
+    await answers.FlushAsync();
 }
 
 public static class Bridge
@@ -37,6 +45,16 @@ public static class Bridge
             opts.Events.TenancyStyle = request.Tenant is null ? TenancyStyle.Single : TenancyStyle.Conjoined;
             opts.Events.AddEventType<OrderPlaced>();
             opts.Events.AddEventType<OrderShipped>();
+
+            if (request.Command == "project")
+            {
+                opts.AutoCreateSchemaObjects = AutoCreate.CreateOrUpdate;
+                opts.Policies.ForAllDocuments(m => m.TenancyStyle = opts.Events.TenancyStyle);
+                if (request.StringIds) opts.Projections.Snapshot<KeyedOrder>(SnapshotLifecycle.Async);
+                else opts.Projections.Snapshot<Order>(SnapshotLifecycle.Async);
+                // Never skip a gap, so that one the tests did not expect stops the daemon.
+                opts.Projections.StaleSequenceThreshold = TimeSpan.FromHours(1);
+            }
         });
         await using var session = request.Tenant is null
             ? store.LightweightSession()
@@ -71,6 +89,12 @@ public static class Bridge
 
                 break;
 
+            case "append_many":
+                return await AppendManyAsync(store, request);
+
+            case "project":
+                return await ProjectAsync(store, session, request);
+
             case "read":
                 return await ReadAsync(session, request);
 
@@ -92,6 +116,64 @@ public static class Bridge
 
         if (request.StringIds) session.Events.Append(request.Stream!, events);
         else session.Events.Append(Guid.Parse(request.Stream!), events);
+    }
+
+    // Many saves at once. Each appends to both streams, in either order.
+    private static async Task<JsonNode> AppendManyAsync(DocumentStore store, Request request)
+    {
+        // The tests hold this lock until both sides are ready.
+        await using (var connection = new NpgsqlConnection(request.Connection))
+        {
+            await connection.OpenAsync();
+            await using var command = new NpgsqlCommand($"select pg_advisory_lock_shared({request.StartLock})", connection);
+            await command.ExecuteNonQueryAsync();
+        }
+
+        var saved = await Task.WhenAll(Enumerable.Range(0, request.Workers).Select(async worker =>
+        {
+            var count = 0;
+            for (var i = 0; i < request.SavesPerWorker; i++)
+            {
+                await using var session = request.Tenant is null
+                    ? store.LightweightSession()
+                    : store.LightweightSession(request.Tenant);
+                string[] streams = (worker + i) % 2 == 0
+                    ? [request.Stream!, request.Taken!]
+                    : [request.Taken!, request.Stream!];
+                foreach (var stream in streams) Append(session, request with { Stream = stream });
+
+                try
+                {
+                    await session.SaveChangesAsync();
+                    count++;
+                }
+                catch (MartenCommandException e) when (e.InnerException is PostgresException
+                {
+                    SqlState: PostgresErrorCodes.UniqueViolation, TableName: "mt_streams"
+                })
+                {
+                    // Another save created the stream at the same moment. Marten 10.7.0 does not translate this.
+                }
+            }
+
+            return count;
+        }));
+        // As in append_and_fail: let 10.7.0 finish its tombstones.
+        await Task.Delay(500);
+        return new JsonObject { ["saved"] = saved.Sum() };
+    }
+
+    private static async Task<JsonNode> ProjectAsync(DocumentStore store, IDocumentSession session, Request request)
+    {
+        using var daemon = await store.BuildProjectionDaemonAsync();
+        await daemon.StartAllAsync();
+        await daemon.WaitForNonStaleData(TimeSpan.FromSeconds(request.TimeoutSeconds));
+        await daemon.StopAllAsync();
+
+        var order = request.StringIds
+            ? (await session.LoadAsync<KeyedOrder>(request.Stream!))?.Summary
+            : (await session.LoadAsync<Order>(Guid.Parse(request.Stream!)))?.Summary;
+        return JsonSerializer.SerializeToNode(new { aggregate = order })!;
     }
 
     private static async Task<JsonNode> ReadAsync(IDocumentSession session, Request request)
@@ -117,7 +199,7 @@ public static class Bridge
 
 public record Request(
     string Command, string Connection, bool StringIds, string? Tenant, string? Stream, string? Taken,
-    EventData[]? Events);
+    EventData[]? Events, int Workers, int SavesPerWorker, int StartLock, int TimeoutSeconds);
 
 public record EventData(string Type, JsonElement Data);
 

@@ -2,12 +2,14 @@
 
 from pymarten.errors import (
     ArchivedStreamError,
+    ConcurrencyError,
     ConfigurationError,
     EmptyEventStreamError,
     MartenError,
     SchemaMismatchError,
     SerializationError,
     StreamAlreadyExistsError,
+    StreamVersionError,
     UnknownEventTypeError,
 )
 from pymarten.events.model import Event, StreamState
@@ -27,6 +29,7 @@ __all__ = [
     "DEFAULT_TENANT",
     "ArchivedStreamError",
     "Casing",
+    "ConcurrencyError",
     "ConfigurationError",
     "DocumentSession",
     "DocumentStore",
@@ -42,6 +45,7 @@ __all__ = [
     "StreamAlreadyExistsError",
     "StreamIdentity",
     "StreamState",
+    "StreamVersionError",
     "TenancyStyle",
     "UnknownEventTypeError",
 ]

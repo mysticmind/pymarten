@@ -145,6 +145,10 @@ Errors to translate:
 | `MT003` on append | Version mismatch | `ConcurrencyError` |
 | `MT003` on start | Stream already exists | `StreamAlreadyExistsError` |
 | `23505` on `mt_streams` during start | Lost a race to create the stream | `StreamAlreadyExistsError` |
+| `23505` on `mt_streams` during append | Lost a race to create the stream | `StreamVersionError`. .NET 10.7.0 gives the raw error |
+
+Like .NET, a save is tried up to four times when Postgres reports an error such as a deadlock, which proves that nothing
+was saved.
 
 `start_stream` passes an expected version of 0.
 
@@ -428,9 +432,9 @@ reads or writes on request. Tests run against a real Postgres (15 and latest).
 These run for each combination of casing, enum storage and stream identity, plus metadata on and off. Values cover the
 hard cases: large and precise decimals, dates with offsets, durations, nulls, enums, nested objects and Unicode.
 
-So far (`tests/compat/test_event_exchange.py`), 1 and 2 run for each stream identity and for single and conjoined
-tenancy, with default JSON settings on the latest Postgres. Tombstone rows are compared too. The rest is still to do,
-including a check that the .NET daemon moves past a failed Python save.
+So far (`tests/compat`), 1 to 4 run for each stream identity and for single and conjoined tenancy, with default JSON
+settings on the latest Postgres. Tombstone rows are compared, and the .NET daemon moves past failed Python saves. The
+rest is still to do.
 
 Stored rows and JSON are also compared directly, not only through each side's lenient reader. The schema PyMarten
 creates is compared with Marten's in the same way.
