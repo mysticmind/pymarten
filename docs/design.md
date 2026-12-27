@@ -525,6 +525,7 @@ Document writes also need care. Marten 10 no longer creates `mt_upsert_*` functi
 | Conditions on list items | Often `@>` or JSON path | A subquery; only `contains` uses a GIN index | One form that supports every condition |
 
 | Side effects of a multi-stream projection that append to "its own" stream, when the id is no stream id | Go to a stream with an empty id | Refused | Nobody would find them |
+| A version of a part of a composite projection | Ignored; that of the composite projection counts | Refused | It would have no effect |
 | Inline documents of a stream to which the daemon appends | Updated with the next save to that stream | Updated at once | They should not be out of date |
 
 A flag that is missing counts as not set, as in .NET, and `!=` leaves out missing values, as .NET 10.7.0 does.
@@ -572,6 +573,9 @@ row has not changed, and both use the same advisory locks to divide the work. Th
   else, and are projected in a later batch, even if the stream was archived meanwhile. If they fail, the whole batch is
   undone and tried again, because they are about more than one document. Replaying a parked document has only the side
   effects that were missed. Messages are handed to the outbox just before the commit, once the rest has succeeded.
+- A version of a projection above 1 has progress, parked documents and, for aggregates, a table of its own. As in .NET, it
+  has no side effects up to the event that the previous version had reached when the new one started. Stop the old one
+  before, or both have side effects for the events after that. Old tables and progress are never removed.
 - A floor in `mt_event_projection_floors` applies to all versions of a projection or subscription, and wins over the start
   it asks for, except the present. Rebuilds and rewinds respect it too.
 - A rebuild is one transaction. In .NET, readers see missing documents while it runs. For an inline projection, it

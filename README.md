@@ -169,6 +169,15 @@ await daemon.replay_parked_identity(Order, order_id)  # or discard_parked_identi
 
 Other projections wait and try again.
 
+To change a projection without downtime, raise its `version`. The new one builds documents of its own, in a table such as
+`mt_doc_order_2`, while processes with the old code go on with theirs. Use the `ASYNC` lifecycle, and switch over once it
+has caught up:
+
+```python
+class OrderProjection(SingleStreamProjection[Order]):
+    version = 2  # for a snapshot: store.projections.snapshot(Order, SnapshotLifecycle.ASYNC, version=2)
+```
+
 A projection class can also react to the documents it builds, by appending events or publishing messages. That happens in
 the same transaction, and never during a rebuild:
 
@@ -278,9 +287,9 @@ None of these need the store to be open. They do need the right to create tempor
 
 ## Not there yet
 
-Parking documents of multi-stream projections (these wait and try again instead), versions of projections, async
-projections of archived events, identity map and dirty-tracking sessions, document hierarchies, joins and grouping in
-queries (use SQL), full-text search, patching, and partitioned tables.
+Parking documents of multi-stream projections (these wait and try again instead), async projections of archived events,
+identity map and dirty-tracking sessions, document hierarchies, joins and grouping in queries (use SQL), full-text
+search, patching, and partitioned tables.
 
 ## Development
 

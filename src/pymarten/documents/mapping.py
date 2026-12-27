@@ -140,7 +140,8 @@ class DocumentRegistry:
     def __init__(self, options: StoreOptions) -> None:
         self._options = options
         self._mappings: dict[type[BaseModel], DocumentMapping[Any]] = {}
-        self._projected: set[type[BaseModel]] = set()
+        self._projected: dict[type[BaseModel], int] = {}
+        """The documents that projections write, with the version of the projection."""
 
     @property
     def has_tenants(self) -> bool:
@@ -149,15 +150,18 @@ class DocumentRegistry:
     @property
     def models(self) -> list[type[BaseModel]]:
         """Every type that is known to be stored."""
-        return [*self._mappings, *(self._projected - self._mappings.keys())]
+        return [*self._mappings, *(self._projected.keys() - self._mappings.keys())]
 
-    def project(self, model: type[BaseModel]) -> None:
-        """Note that a projection writes these documents. As in .NET, their revision is the version of the stream."""
+    def project(self, model: type[BaseModel], version: int = 1) -> None:
+        """Note that a projection writes these documents. As in .NET, their revision is the version of the stream.
+
+        Those of later versions of the projection get a table of their own.
+        """
         if model in self._mappings or model in self._projected:
             raise ConfigurationError(
                 f"{model.__name__} is already registered or in use; call store.projections.snapshot() once, and first"
             )
-        self._projected.add(model)
+        self._projected[model] = version
 
     def register[T: BaseModel](
         self,
@@ -207,9 +211,12 @@ class DocumentRegistry:
 
         # Marten puts the names of enclosing classes first.
         qualified = model.__qualname__.rpartition("<locals>.")[2].replace(".", "_")
+        alias = (alias or qualified).lower()
+        if (version := self._projected.get(model, 1)) > 1:
+            alias = f"{alias.removesuffix(f'_{version}')}_{version}"
         mapping = DocumentMapping(
             model=model,
-            alias=(alias or qualified).lower(),
+            alias=alias,
             tenancy=tenancy or self._options.tenancy,
             soft_deleted=soft_deleted,
             concurrency=concurrency,

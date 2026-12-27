@@ -11,6 +11,7 @@ from uuid import UUID, uuid7
 from pydantic import BaseModel
 
 from pymarten.errors import ConfigurationError
+from pymarten.events.base import versioned_name
 from pymarten.events.model import Event
 
 if TYPE_CHECKING:
@@ -184,7 +185,7 @@ class Subscription(ABC):
 
     @property
     def versioned_name(self) -> str:
-        return self.name if self.version == 1 else f"{self.name}:V{self.version}"
+        return versioned_name(self)
 
     @abstractmethod
     async def process_events(

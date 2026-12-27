@@ -340,6 +340,8 @@ class AggregateSource[T: BaseModel]:
     projection_type: type | None = None
     """The class that holds the methods, unless the aggregate has them itself."""
     raise_side_effects: Callable[[DocumentSession, EventSlice[T]], Awaitable[None]] | None = None
+    version: int = 1
+    gate_side_effects_behind_prior_version: bool = True
 
     @property
     def event_types(self) -> list[type]:
@@ -366,8 +368,10 @@ class CompositeProjection(Projection):
     of aggregates. These events come before all stored ones.
     """
 
-    def __init__(self, name: str, registry: ProjectionRegistry) -> None:
+    def __init__(self, name: str, registry: ProjectionRegistry, version: int, *, gate: bool) -> None:
         self._name = name
+        self.version = version
+        self.gate_side_effects_behind_prior_version = gate
         self._registry = registry
         self._stages: dict[int, list[SingleProjection]] = {}
 
@@ -378,11 +382,16 @@ class CompositeProjection(Projection):
 
     def snapshot(self, aggregate: type[BaseModel], *, stage: int = 1) -> None:
         """Keep an aggregate as a document. See `ProjectionRegistry.snapshot`."""
-        self._stages.setdefault(stage, []).append(self._registry.snapshot_source(aggregate, ProjectionLifecycle.ASYNC))
+        source = self._registry.snapshot_source(aggregate, ProjectionLifecycle.ASYNC, self.version)
+        self._stages.setdefault(stage, []).append(source)
 
     def add(self, projection: Projection, *, stage: int = 1) -> None:
-        """Add any kind of projection."""
-        runnable = self._registry.prepare(projection, ProjectionLifecycle.ASYNC, synthetic=stage > 1)
+        """Add any kind of projection. It has the version of the composite projection."""
+        if projection.version not in (1, self.version):
+            raise ConfigurationError(f"{projection.name} is a part of {self.name}; give that the version instead")
+        runnable = self._registry.prepare(
+            projection, ProjectionLifecycle.ASYNC, version=self.version, synthetic=stage > 1
+        )
         self._stages.setdefault(stage, []).append(runnable)
 
     @property
@@ -422,37 +431,45 @@ class ProjectionRegistry:
         self.asynchronous: list[Runnable | Subscription] = []
         """What the daemon runs."""
 
-    def snapshot(self, aggregate: type[BaseModel], lifecycle: SnapshotLifecycle) -> None:
+    def snapshot(self, aggregate: type[BaseModel], lifecycle: SnapshotLifecycle, *, version: int = 1) -> None:
         """Keep an aggregate as a document, which can be loaded and queried like any other.
 
         Call this before anything uses the aggregate, and before `store.documents.register` if it needs an alias or
         indexes. Streams that already exist get their document when a relevant event is next appended to them.
+
+        Raise the `version` when the aggregate changes, to build new documents next to those of the deployed version.
         """
-        self._schedule(self.snapshot_source(aggregate, ProjectionLifecycle[lifecycle.name]), lifecycle)
+        self._schedule(self.snapshot_source(aggregate, ProjectionLifecycle[lifecycle.name], version), lifecycle)
 
     def add(self, projection: Projection, lifecycle: ProjectionLifecycle) -> None:
         """Run a projection. The rules for `snapshot` apply to its documents as well."""
-        self._schedule(self.prepare(projection, lifecycle), lifecycle)
+        self._schedule(self.prepare(projection, lifecycle, version=projection.version), lifecycle)
 
-    def composite(self, name: str) -> CompositeProjection:
+    def composite(
+        self, name: str, *, version: int = 1, gate_side_effects_behind_prior_version: bool = True
+    ) -> CompositeProjection:
         """Let the daemon run several projections together. Add them to the result.
 
-        The name must be the same as in .NET if both run it.
+        The name must be the same as in .NET if both run it. The other settings apply to all parts; see `Projection`.
         """
+        _check_version(name, version)
         self._claim(name)
-        composite = CompositeProjection(name, self)
+        composite = CompositeProjection(name, self, version, gate=gate_side_effects_behind_prior_version)
         self.asynchronous.append(composite)
         return composite
 
-    def snapshot_source(self, aggregate: type[BaseModel], lifecycle: ProjectionLifecycle) -> AggregateSource[Any]:
+    def snapshot_source(
+        self, aggregate: type[BaseModel], lifecycle: ProjectionLifecycle, version: int
+    ) -> AggregateSource[Any]:
         """Register an aggregate, without deciding what runs it."""
-        source = AggregateSource(aggregate.__name__, aggregate, aggregator_for(aggregate), lifecycle)
+        source = AggregateSource(aggregate.__name__, aggregate, aggregator_for(aggregate), lifecycle, version=version)
         return self._add_aggregate(source, synthetic=False)
 
     def prepare(
-        self, projection: Projection, lifecycle: ProjectionLifecycle, *, synthetic: bool = False
+        self, projection: Projection, lifecycle: ProjectionLifecycle, *, version: int, synthetic: bool = False
     ) -> SingleProjection:
         """Register a projection, without deciding what runs it. Only some can receive synthetic events."""
+        _check_version(projection.name, version)
         match projection:
             case FlatTableProjection():
                 if lifecycle is ProjectionLifecycle.LIVE:
@@ -485,6 +502,8 @@ class ProjectionRegistry:
                     grouping,
                     type(projection),
                     projection.raise_side_effects if projection.has_side_effects else None,
+                    version,
+                    projection.gate_side_effects_behind_prior_version,
                 )
                 return self._add_aggregate(source, synthetic=synthetic and grouping is not None)
             case _:
@@ -498,6 +517,7 @@ class ProjectionRegistry:
 
     def _add_aggregate(self, source: AggregateSource[Any], *, synthetic: bool) -> AggregateSource[Any]:
         model = source.aggregate_type
+        _check_version(source.name, source.version)
         _check_synthetic(source.name, source.event_types, synthetic=synthetic)
         if source.grouping is None:
             expected = UUID if self._options.stream_identity is StreamIdentity.GUID else str
@@ -507,7 +527,7 @@ class ProjectionRegistry:
             raise ConfigurationError(f"{model.__name__} already has a projection")
         self._claim(source.name)
         if source.lifecycle is not ProjectionLifecycle.LIVE:
-            self._documents.project(model)
+            self._documents.project(model, source.version)
         self._aggregates[model] = source
         self._events.register_missing(source.aggregator.event_types)
         return source
@@ -560,6 +580,11 @@ def _is_named(runnable: Runnable, name: str | type) -> bool:
     if isinstance(runnable, AggregateSource):
         return name in (runnable.aggregate_type, runnable.projection_type)
     return type(runnable) is name
+
+
+def _check_version(name: str, version: int) -> None:
+    if version < 1:
+        raise ConfigurationError(f"the version of {name} must be at least 1")
 
 
 def _check_synthetic(name: str, event_types: Iterable[type], *, synthetic: bool) -> None:

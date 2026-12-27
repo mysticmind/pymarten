@@ -36,6 +36,21 @@ while (await Console.In.ReadLineAsync() is { } line)
 
 public static class Bridge
 {
+    private static readonly HashSet<string> Prepared = [];
+
+    // Comparing the whole schema takes longer than most requests, so do it once for each database and configuration.
+    public static async Task PrepareAsync(DocumentStore store, Request request)
+    {
+        if (Prepared.Contains(KeyOf(request))) return;
+        await store.Storage.ApplyAllConfiguredChangesToDatabaseAsync();
+        // Flat tables only work in a store that has done this itself.
+        if (request.Start != "table") Prepared.Add(KeyOf(request));
+    }
+
+    private static string KeyOf(Request request) =>
+        $"{request.Connection} {request.Command} {request.Tenant is null} {request.Inline} {request.Number}"
+        + $" {string.Join(',', request.Setup ?? [])}";
+
     public static async Task<JsonNode> HandleAsync(Request request)
     {
         var recorder = new Recorder();
@@ -46,6 +61,7 @@ public static class Bridge
             // The tests load the exported schema, so .NET must accept it as it is.
             opts.AutoCreateSchemaObjects = AutoCreate.None;
             opts.DisableNpgsqlLogging = true;
+            opts.Projections.SlowPollingTime = opts.Projections.FastPollingTime = TimeSpan.FromMilliseconds(50);
             opts.Events.StreamIdentity = request.StringIds ? StreamIdentity.AsString : StreamIdentity.AsGuid;
             opts.Events.TenancyStyle = request.Tenant is null ? TenancyStyle.Single : TenancyStyle.Conjoined;
             opts.Events.AddEventType<OrderPlaced>();
@@ -110,6 +126,7 @@ public static class Bridge
                 {
                     opts.Projections.CompositeProjectionFor("Fulfilment", composite =>
                     {
+                        composite.Version = (uint)Math.Max(request.Number, 1);
                         composite.Snapshot<Bundle>();
                         composite.Add(new DigestProjection(), 2);
                     });
@@ -124,6 +141,8 @@ public static class Bridge
                 if (long.TryParse(request.Start, out var sequence)) recorder.Options.SubscribeFromSequence(sequence);
                 opts.Projections.Subscribe(recorder);
             }
+
+            if (Prepared.Contains(KeyOf(request))) opts.AutoCreateSchemaObjects = AutoCreate.None;
         });
         await using var session = request.Tenant is null
             ? store.LightweightSession()
@@ -175,7 +194,7 @@ public static class Bridge
             case "views":
                 using (var daemon = await store.BuildProjectionDaemonAsync())
                 {
-                    await store.Storage.ApplyAllConfiguredChangesToDatabaseAsync();
+                    await PrepareAsync(store, request);
                     if (request.Events is { Length: > 0 })
                     {
                         Append(session, request);
@@ -313,6 +332,7 @@ public static class Bridge
 
     private static async Task<JsonNode> ProjectAsync(DocumentStore store, IDocumentSession session, Request request)
     {
+        await PrepareAsync(store, request);
         using var daemon = await store.BuildProjectionDaemonAsync();
         await daemon.StartAllAsync();
         await Task.Delay(TimeSpan.FromSeconds(request.RunSeconds));
@@ -329,6 +349,7 @@ public static class Bridge
     private static async Task<JsonNode> RoutesAsync(DocumentStore store, Request request)
     {
         CarrierLog.Broken = request.Broken;
+        await PrepareAsync(store, request);
         using var daemon = await store.BuildProjectionDaemonAsync();
         await daemon.StartAllAsync();
         await Task.Delay(TimeSpan.FromSeconds(request.RunSeconds));
@@ -352,7 +373,7 @@ public static class Bridge
     private static async Task<JsonNode> ArchiveAsync(DocumentStore store, IDocumentSession session, Request request)
     {
         CarrierLog.Broken = request.Broken;
-        await store.Storage.ApplyAllConfiguredChangesToDatabaseAsync();
+        await PrepareAsync(store, request);
         var name = request.StringIds ? nameof(KeyedRoute) : nameof(Route);
         object id = request.StringIds ? request.Stream! : Guid.Parse(request.Stream!);
         string? outcome = null;

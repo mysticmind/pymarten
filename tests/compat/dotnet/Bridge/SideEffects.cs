@@ -112,7 +112,7 @@ public static class Effects
     public static async Task<JsonNode> RunAsync(DocumentStore store, IDocumentSession session, Request request, Outbox outbox)
     {
         Broken = request.Broken;
-        await store.Storage.ApplyAllConfiguredChangesToDatabaseAsync();
+        await Bridge.PrepareAsync(store, request);
         using var daemon = await store.BuildProjectionDaemonAsync();
         foreach (var action in request.Start!.Split(' '))
         {
@@ -150,7 +150,6 @@ public static class Effects
         opts.AutoCreateSchemaObjects = AutoCreate.CreateOrUpdate;
         opts.Policies.ForAllDocuments(m => m.TenancyStyle = opts.Events.TenancyStyle);
         opts.Schema.For<Memo>();
-        opts.Projections.SlowPollingTime = opts.Projections.FastPollingTime = TimeSpan.FromMilliseconds(50);
         opts.Events.MessageOutbox = outbox;
         opts.Events.MetadataConfig.EnableAll();
         opts.Events.AddEventType<OrderCancelled>();

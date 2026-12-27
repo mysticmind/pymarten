@@ -20,6 +20,7 @@ class MartenDatabases:
     def __init__(self, server: str) -> None:
         self._server = server
         self._created: set[str] = set()
+        self._templates: set[str] = set()
 
     def for_options(self, options: StoreOptions, *, metadata: bool = False) -> str:
         """The database that tests with these options share. Optionally one that records event metadata."""
@@ -47,12 +48,16 @@ class MartenDatabases:
         return f"{self._server}/{name}"
 
     def _create(self, name: str, *, configuration: str | None) -> None:
+        template = "template1" if configuration is None else f"template_{configuration}"
+        if configuration is not None and template not in self._templates:
+            self._create(template, configuration=None)
+            with psycopg.connect(self._conninfo(template)) as connection:
+                connection.execute((SCHEMA_DIR / f"{configuration}.sql").read_bytes())
+            self._templates.add(template)
         with psycopg.connect(self._conninfo("postgres"), autocommit=True) as connection:
-            connection.execute(sql.SQL("create database {}").format(sql.Identifier(name)))
-        if configuration is None:
-            return
-        with psycopg.connect(self._conninfo(name)) as connection:
-            connection.execute((SCHEMA_DIR / f"{configuration}.sql").read_bytes())
+            # Copying is faster than running the script again.
+            query = sql.SQL("create database {} template {}")
+            connection.execute(query.format(sql.Identifier(name), sql.Identifier(template)))
 
 
 def _configuration(options: StoreOptions) -> str:
@@ -65,7 +70,9 @@ def _postgres() -> PostgresContainer:
     # The data is thrown away, so it need not survive a crash. Deadlocks are found sooner than after the usual second.
     settings = "-c fsync=off -c synchronous_commit=off -c full_page_writes=off -c deadlock_timeout=50ms"
     settings += " -c max_prepared_transactions=8"
-    return PostgresContainer("postgres:18-alpine", driver=None).with_command(f"postgres {settings}")
+    postgres = PostgresContainer("postgres:18-alpine", driver=None).with_command(f"postgres {settings}")
+    postgres.with_tmpfs_mount("/var/lib/postgresql", "size=4g")
+    return postgres
 
 
 @pytest.fixture(scope="session")

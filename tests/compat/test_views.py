@@ -222,16 +222,19 @@ async def test_a_composite(
         [(b, [shipped("b2")])],
     ]
 
-    async def run(turns: str) -> list[object]:
+    async def run(turns: str, number: int = 1) -> list[object]:
         conninfo, results = marten_databases.new(options), list[object]()
+        table, shard = ("_2", ":V2:All") if number == 2 else ("", ":All")
         async with DocumentStore(conninfo, options) as store:
-            composite = store.projections.composite("Fulfilment")
+            composite = store.projections.composite("Fulfilment", version=number)
             composite.snapshot(Bundle)
             composite.add(DigestProjection(), stage=2)
 
             async def step(side: str, *, rebuild: bool) -> None:
                 if side == "n":
-                    dotnet_marten("views", conninfo, options, tenant=tenant, timeoutSeconds=20, broken=rebuild)
+                    dotnet_marten(
+                        "views", conninfo, options, tenant=tenant, timeoutSeconds=20, broken=rebuild, number=number
+                    )
                 elif rebuild:
                     await store.projection_daemon().rebuild("Fulfilment")
                 else:
@@ -241,12 +244,12 @@ async def test_a_composite(
                     def fetch(query: str) -> list[Any]:
                         return connection.execute(query.encode()).fetchall()
 
-                    [(digest, version)] = fetch("select data, mt_version from mt_doc_digest")
-                    bundles = fetch("select data, mt_version from mt_doc_bundle order by id")
-                    names = "'Fulfilment:All', 'Bundle:All', 'Digest:All'"
-                    progress = fetch(
-                        f"select name, last_seq_id from mt_event_progression where name in ({names}) order by 1"  # noqa: S608
-                    )
+                    [(digest, version)] = fetch(f"select data, mt_version from mt_doc_digest{table}")  # noqa: S608
+                    bundles = fetch(f"select data, mt_version from mt_doc_bundle{table} order by id")  # noqa: S608
+                    progress = [
+                        (name, fetch(f"select last_seq_id from mt_event_progression where name = '{name}{shard}'"))  # noqa: S608
+                        for name in ("Fulfilment", "Bundle", "Digest")
+                    ]
                 results.append((_ordered(digest["Log"]), version, bundles, progress))
 
             for batch, side in zip(batches, cycle(turns), strict=False):
@@ -260,7 +263,7 @@ async def test_a_composite(
 
     dotnet, *others = [await run(turns) for turns in ("n", "p", "np", "pn")]
     assert len(dotnet) == len(batches) + 1
-    for results in others:
+    for results in (*others, await run("np", number=2)):
         assert results == dotnet
 
 
