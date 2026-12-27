@@ -97,8 +97,10 @@ class ChangeLog:
     altered: set[type[BaseModel]] = field(default_factory=set)
     """The types of which any number of documents were changed at once."""
 
-    def record(self, changes: Sequence[Change], identify: Callable[[BaseModel], DocumentId | None]) -> None:
-        """Add changes that were just written."""
+    def record(
+        self, changes: Sequence[Change], identify: Callable[[BaseModel], DocumentId | None], *, pending: bool = False
+    ) -> None:
+        """Add changes that were just written, or are `pending`."""
         # As in .NET, what is stored and then deleted counts as deleted only.
         gone: set[tuple[str, type[BaseModel], DocumentId | None]] = set()
         written: list[WriteDocument] = []
@@ -130,8 +132,15 @@ class ChangeLog:
                 case _:
                     pass
         for write in reversed(written):
-            if not (write.ignore_conflict and write.saved is None):
+            if pending or not (write.ignore_conflict and write.saved is None):
                 (self.inserted if write.write is Write.INSERT else self.updated).append(write.document)
+
+    @classmethod
+    def of_pending(cls, changes: Sequence[Change], identify: Callable[[BaseModel], DocumentId | None]) -> ChangeLog:
+        """What changes will do, as far as that is known before they are written."""
+        log = cls()
+        log.record(changes, identify, pending=True)
+        return log
 
     def change_set(self) -> ChangeSet:
         return ChangeSet(

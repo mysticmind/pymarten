@@ -83,6 +83,24 @@ class MultiDatabaseStore:
             yield session
 
     @asynccontextmanager
+    async def identity_session(
+        self, *, tenant: str, listeners: Iterable[SessionListener] = ()
+    ) -> AsyncGenerator[DocumentSession]:
+        """Like `lightweight_session`, but loading a document again returns the same object."""
+        store = await self.for_tenant(tenant)
+        async with store.identity_session(tenant=tenant, listeners=listeners) as session:
+            yield session
+
+    @asynccontextmanager
+    async def dirty_tracked_session(
+        self, *, tenant: str, listeners: Iterable[SessionListener] = ()
+    ) -> AsyncGenerator[DocumentSession]:
+        """Like `identity_session`, but documents that were changed are saved without `store`."""
+        store = await self.for_tenant(tenant)
+        async with store.dirty_tracked_session(tenant=tenant, listeners=listeners) as session:
+            yield session
+
+    @asynccontextmanager
     async def query_session(
         self, *, tenant: str, listeners: Iterable[SessionListener] = ()
     ) -> AsyncGenerator[QuerySession]:

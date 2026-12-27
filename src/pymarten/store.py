@@ -25,6 +25,7 @@ from pymarten.documents.index_usage import DocumentIndexUsage, fetch_index_usage
 from pymarten.documents.mapping import DocumentRegistry
 from pymarten.documents.query import Reader, TenantScope
 from pymarten.documents.storage import DocumentStorage
+from pymarten.documents.tracking import Tracking
 from pymarten.errors import ConfigurationError, SchemaMismatchError, StreamId
 from pymarten.events.base import shard_name
 from pymarten.events.bulk import BulkEvents, NewStream
@@ -184,6 +185,36 @@ class DocumentStore:
 
         Its own listeners come after those of the store.
         """
+        async with self._writing(tenant, listeners, Tracking.NONE) as session:
+            yield session
+
+    @asynccontextmanager
+    async def identity_session(
+        self, *, tenant: str | None = None, listeners: Iterable[SessionListener] = ()
+    ) -> AsyncGenerator[DocumentSession]:
+        """Like `lightweight_session`, but loading or querying a document again returns the same object.
+
+        It also finds documents that are not saved yet, if they are loaded by their id. Documents of other tenants, from
+        queries that ask for them, are not remembered.
+        """
+        async with self._writing(tenant, listeners, Tracking.IDENTITY) as session:
+            yield session
+
+    @asynccontextmanager
+    async def dirty_tracked_session(
+        self, *, tenant: str | None = None, listeners: Iterable[SessionListener] = ()
+    ) -> AsyncGenerator[DocumentSession]:
+        """Like `identity_session`, but `save_changes` also saves the documents that were changed without `store`.
+
+        To find them, it serializes each document when it is loaded, and again for each save.
+        """
+        async with self._writing(tenant, listeners, Tracking.CHANGES) as session:
+            yield session
+
+    @asynccontextmanager
+    async def _writing(
+        self, tenant: str | None, listeners: Iterable[SessionListener], tracking: Tracking
+    ) -> AsyncGenerator[DocumentSession]:
         context, storage, tombstones = self._require_open()
         own_tenant = self._tenant(tenant)
         correlation_id, causation_id = ambient_ids()
@@ -196,6 +227,7 @@ class DocumentStore:
                 connection=connection,
                 metadata=SessionMetadata(correlation_id=correlation_id, causation_id=causation_id),
                 listeners=[*self.options.listeners, *listeners],
+                tracking=tracking,
             )
             try:
                 yield session

@@ -1,7 +1,7 @@
 """Queries for documents."""
 
 from collections.abc import Callable, Iterable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from decimal import Decimal
 from typing import Any, Self, cast, override
@@ -34,6 +34,7 @@ from pymarten.documents.mapping import BINARY_COLUMN, DocumentMapping
 from pymarten.documents.search import TextMatch
 from pymarten.documents.storage import DocumentId, DocumentStorage
 from pymarten.documents.table import DocumentTable
+from pymarten.documents.tracking import Tracker
 from pymarten.documents.vectors import HybridMatch, VectorMatch, distance_to, fuse, scan_settings
 from pymarten.errors import ConfigurationError, MultipleDocumentsError, NoDocumentError
 from pymarten.metadata import Metadata
@@ -77,6 +78,8 @@ class Reader:
     """Told about every document."""
     scope: TenantScope | None = None
     """For a session that is not for one tenant."""
+    tracker: Tracker | None = None
+    """What the session knows already."""
 
     def require_one_tenant(self) -> None:
         if self.scope is not None:
@@ -86,8 +89,15 @@ class Reader:
 
     def read[T: BaseModel](self, table: DocumentTable[T], row: tuple[Any, ...]) -> T:
         document = self.storage.read(table, row)
+        if self.tracker is not None:
+            return self.tracker.loaded(document, self.loaded)
         self.loaded(document)
         return document
+
+    @property
+    def untracked(self) -> Reader:
+        """For what must come from the database, or belongs to another tenant."""
+        return replace(self, tracker=None)
 
     async def table[T: BaseModel](self, model: type[T]) -> DocumentTable[T]:
         table = await self.storage.table(model)
@@ -104,11 +114,12 @@ class Reader:
     async def load[T: BaseModel](self, model: type[T], ids: Sequence[DocumentId]) -> list[T]:
         """The documents with these ids, in no particular order."""
         table = await self.table_of_tenant(model)
+        known, ids = self.tracker.find(table.mapping, ids) if self.tracker else ([], ids)
         if not ids:
-            return []
+            return known
         async with self.connection() as connection, connection.cursor(row_factory=tuple_row) as cursor:
             await cursor.execute(table.load, {"ids": ids, "tenant": self.tenant_id})
-            return [self.read(table, row) for row in await cursor.fetchall()]
+            return [*known, *(self.read(table, row) for row in await cursor.fetchall())]
 
     async def find_deleted(self, model: type[BaseModel], ids: Sequence[DocumentId]) -> set[DocumentId]:
         """Which of these documents are soft-deleted."""
@@ -470,6 +481,11 @@ class BaseQuery[T]:
         """This query with an order, if results of its kind have a natural one."""
         return self
 
+    @property
+    def _document_reader(self) -> Reader:
+        """Documents of other tenants can have the same ids."""
+        return self._reader if self._tenants == (self._reader.tenant_id,) else self._reader.untracked
+
     def _tenant_clauses(self, table: sa.FromClause) -> list[Predicate]:
         if self._tenants is None:
             return []
@@ -526,7 +542,7 @@ class BaseQuery[T]:
                     joined.join.alias if joined.join.named else DOCUMENT,
                     joined.join.model,
                 ):
-                    return _document(self._reader, joined.table, joined.join.alias)
+                    return _document(self._document_reader, joined.table, joined.join.alias)
             if root == (DOCUMENT, self._model):
                 return source.columns, source.read
         column = whole(value) if isinstance(value, Fields | Items | Entries) else value
@@ -723,7 +739,7 @@ class Query[T](BaseQuery[T]):
     async def _open(self) -> Source:
         table: DocumentTable[Any] = await self._reader.table(self._model)
         target = table_clause(table.mapping, table.schema)
-        columns, read = _document(self._reader, table, DOCUMENT)
+        columns, read = _document(self._document_reader, table, DOCUMENT)
         contents: Contents = table.mapping
         row = None if self._base is None else _Row(DOCUMENT)
         joins = [

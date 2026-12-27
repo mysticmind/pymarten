@@ -1,7 +1,7 @@
 """Changes to documents that wait for `save_changes`."""
 
 from collections import defaultdict
-from collections.abc import Generator, Iterable, Sequence
+from collections.abc import Callable, Generator, Iterable, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import date
@@ -110,16 +110,18 @@ type Change = DocumentChange | RunSql
 class DocumentChanges:
     """The pending changes of one session, in the order they were made."""
 
-    def __init__(self, reader: Reader, metadata: SessionMetadata, pending: list[Change] | None = None) -> None:
+    def __init__(self, reader: Reader, metadata: SessionMetadata, shared: DocumentChanges | None = None) -> None:
         self._reader = reader
         self._metadata = metadata
-        self._pending: list[Change] = [] if pending is None else pending
+        self._pending: list[Change] = shared._pending if shared else []
+        self._written: dict[tuple[str, int], WriteDocument] = shared._written if shared else {}
+        """The last pending write of each document."""
         # A document that is written twice expects, the second time, the version that the first gave it.
         self._given: dict[tuple[str, int], UUID] = {}
 
     def for_reader(self, reader: Reader) -> DocumentChanges:
         """The same pending changes, for a session of another tenant that adds to them."""
-        return DocumentChanges(reader, self._metadata, self._pending)
+        return DocumentChanges(reader, self._metadata, self)
 
     def mapping_for[T: BaseModel](self, model: type[T]) -> DocumentMapping[T]:
         return self._reader.storage.registry.mapping_for(model)
@@ -130,10 +132,40 @@ class DocumentChanges:
     def add(self, *changes: Change) -> None:
         for change in changes:
             if isinstance(change, WriteDocument):
-                self._assign_id(change.document)
+                self.assign_id(change.document)
             if not isinstance(change, RunSql):
                 change.tenant = self._reader.tenant_id
-        self._pending.extend(changes)
+            if isinstance(change, WriteDocument):
+                key = change.tenant, id(change.document)
+                if (earlier := self._written.get(key)) and (earlier.expected is None or change.expected is not None):
+                    self._replace(earlier)
+                self._written[key] = change
+            self._pending.append(change)
+
+    def _replace(self, earlier: WriteDocument) -> None:
+        """Forget a write that a later one of the same document makes useless, unless something may depend on it."""
+        for i in range(len(self._pending) - 1, -1, -1):
+            if self._pending[i] is earlier:
+                del self._pending[i]
+                return
+            if not isinstance(self._pending[i], WriteDocument):
+                return
+
+    def is_written(self, document: BaseModel) -> bool:
+        """Whether this very object is going to be saved."""
+        return (self._reader.tenant_id, id(document)) in self._written
+
+    def eject(self, unwanted: Callable[[BaseModel], bool]) -> None:
+        """Do not write these documents."""
+        tenant = self._reader.tenant_id
+        self._pending[:] = [
+            change
+            for change in self._pending
+            if not (isinstance(change, WriteDocument) and change.tenant == tenant and unwanted(change.document))
+        ]
+        for key, change in [*self._written.items()]:
+            if key[0] == tenant and unwanted(change.document):
+                del self._written[key]
 
     @property
     def pending(self) -> Sequence[Change]:
@@ -145,8 +177,9 @@ class DocumentChanges:
 
     def clear(self) -> None:
         self._pending.clear()
+        self._written.clear()
 
-    def _assign_id(self, document: BaseModel) -> None:
+    def assign_id(self, document: BaseModel) -> None:
         mapping = self._reader.storage.registry.mapping_for(type(document))
         current = mapping.id_of(document)
         if has_numeric_id(mapping):
@@ -244,7 +277,7 @@ class DocumentChanges:
             if isinstance(change, WriteDocument) and change.saved is not None:
                 mapping = self._reader.storage.registry.mapping_for(type(change.document))
                 remember_version(mapping, change.document, change.saved)
-        self._pending.clear()
+        self.clear()
 
     async def _write(self, cursor: AsyncCursor[Any], table: DocumentTable[Any], changes: list[WriteDocument]) -> None:
         mapping = table.mapping

@@ -246,7 +246,7 @@ async def test_nothing_saved(open_store: Open) -> None:
         assert recorder.commits == []
         session.eject_all_pending_changes()
         session.store(widget)
-        session.insert(widget)
+        session.insert(widget.model_copy())
         with pytest.raises(Exception, match="exists"):
             await session.save_changes()
     assert recorder.commits == []

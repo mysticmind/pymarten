@@ -172,6 +172,19 @@ class Order(BaseModel):
 session.metadata.last_modified_by = "alice"
 ```
 
+`store.identity_session()` returns the same object whenever it loads the same document, also one that is not saved yet.
+`store.dirty_tracked_session()` does so too, and `save_changes()` also saves the documents you have changed, without
+`store()`:
+
+```python
+async with store.dirty_tracked_session() as session:
+    order = await session.load(Order, order_id)
+    order.status = "sent"
+    await session.save_changes()
+```
+
+`session.eject(order)` makes a session forget a document, and `session.pending_changes` tells what it would save.
+
 One session can change the data of several tenants, all in one transaction: `session.for_tenant("acme").store(order)`.
 
 Tenants can also have databases of their own. All of them have the same documents, events and projections:
@@ -603,7 +616,7 @@ latter, for when an application starts.
 
 ## Not there yet
 
-Identity map and dirty-tracking sessions, and event stores with partitions for tenants.
+Event stores with partitions for tenants, and a command line.
 
 ## Development
 

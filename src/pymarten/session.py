@@ -31,6 +31,7 @@ from pymarten.documents.mapping import Concurrency
 from pymarten.documents.patching import Patch
 from pymarten.documents.query import DocumentMetadata, Query, Reader, TenantScope
 from pymarten.documents.storage import DocumentId, DocumentStorage, check_id
+from pymarten.documents.tracking import Tracker, Tracking
 from pymarten.errors import ConfigurationError, StreamId
 from pymarten.events.context import EventStoreContext
 from pymarten.events.model import Event, NewEvent, PendingAppend
@@ -42,7 +43,7 @@ from pymarten.events.runner import ProjectionRunner, outcomes
 from pymarten.events.side_effects import MessageMetadata, SideEffects
 from pymarten.events.tombstones import TombstoneWriter
 from pymarten.events.vectors import VectorProjection, VectorTextMatch
-from pymarten.listeners import ChangeLog, SessionListener, describe_saved
+from pymarten.listeners import ChangeLog, ChangeSet, SessionListener, describe_saved
 from pymarten.metadata import SessionMetadata
 from pymarten.telemetry import count_events
 
@@ -86,12 +87,14 @@ class QuerySession:
         *,
         listeners: Sequence[SessionListener] = (),
         scope: TenantScope | None = None,
+        tracking: Tracking = Tracking.NONE,
     ) -> None:
         self._connection = connection
         self._tenant_id = tenant_id
         self._listeners = tuple(listeners)
-        self._reader = Reader(storage, connection, tenant_id, self._loaded, scope)
-        self._events = QueryEventStore(context, connection, self._reader, self)
+        self._tracker = Tracker(storage, tracking)
+        self._reader = Reader(storage, connection, tenant_id, self._loaded, scope, self._tracker)
+        self._events = QueryEventStore(context, connection, self._reader.untracked, self)
         self._context = context
 
     @property
@@ -252,15 +255,21 @@ class DocumentSession(QuerySession):
         metadata: SessionMetadata | None = None,
         listeners: Sequence[SessionListener] = (),
         log: ChangeLog | None = None,
+        tracking: Tracking = Tracking.NONE,
     ) -> None:
         super().__init__(
-            context, storage, connection or SessionConnection(context.connect), tenant_id, listeners=listeners
+            context,
+            storage,
+            connection or SessionConnection(context.connect),
+            tenant_id,
+            listeners=listeners,
+            tracking=tracking,
         )
         self._log = log or ChangeLog()
         self._tombstones = tombstones
         self.metadata = metadata or SessionMetadata()
         """Recorded with every change this session saves."""
-        self._events: EventStore = EventStore(context, self._connection, self._reader, self)
+        self._events: EventStore = EventStore(context, self._connection, self._reader.untracked, self)
         self._changes = DocumentChanges(self._reader, self.metadata)
         self._messages: list[tuple[object, MessageMetadata]] = []
         self._participants: list[TransactionParticipant] = []
@@ -326,7 +335,7 @@ class DocumentSession(QuerySession):
 
         Types that use soft deletes are only marked as deleted.
         """
-        self._changes.add(self._deletion(target, document_id, hard=False))
+        self._delete(self._deletion(target, document_id, hard=False))
 
     @overload
     def hard_delete(self, target: BaseModel, /) -> None: ...
@@ -334,7 +343,11 @@ class DocumentSession(QuerySession):
     def hard_delete(self, target: type[BaseModel], document_id: DocumentId, /) -> None: ...
     def hard_delete(self, target: BaseModel | type[BaseModel], document_id: DocumentId | None = None, /) -> None:
         """Remove a document, even if its type uses soft deletes."""
-        self._changes.add(self._deletion(target, document_id, hard=True))
+        self._delete(self._deletion(target, document_id, hard=True))
+
+    def _delete(self, deletion: DeleteDocument) -> None:
+        self._changes.add(deletion)
+        self._tracker.forget(deletion.model, deletion.id)
 
     def delete_where(self, model: type[BaseModel], *conditions: Predicate) -> None:
         """Delete every document that meets all of these conditions."""
@@ -368,6 +381,9 @@ class DocumentSession(QuerySession):
         return patch
 
     def _add(self, *changes: WriteDocument) -> None:
+        for change in changes:
+            self._changes.assign_id(change.document)
+        self._tracker.added(change.document for change in changes)
         self._changes.add(*changes)
         for change in changes:
             for listener in self._listeners:
@@ -424,10 +440,16 @@ class DocumentSession(QuerySession):
         """
         if self._connection.is_batching:
             raise ConfigurationError("a batch is for reading, so save the session after it")
+        self._find_changes()
         listeners = self._listeners if self._is_pending else ()
         for listener in listeners:
             await listener.before_save_changes(self)
+        if listeners:
+            self._find_changes()
         await self._changes.prepare()
+        for change in self._changes.pending:
+            if isinstance(change, WriteDocument) and (session := self._of_tenant(change.tenant)):
+                session._tracker.added([change.document])  # Its id may be new.
         for session in self._all:
             await session._events.prepare()
         # A transaction that is already open cannot be repeated.
@@ -445,6 +467,7 @@ class DocumentSession(QuerySession):
             effects = await self._save_once()
         for session in self._all:
             session._events.remember(self._log)
+        self._remember_saved()
         changes = self._log.change_set()
         if self._context.options.telemetry.event_counters:
             count_events(changes.events)
@@ -452,6 +475,37 @@ class DocumentSession(QuerySession):
         await effects.after_commit()
         for listener in listeners:
             await listener.after_commit(self, changes)
+
+    def _of_tenant(self, tenant: str) -> DocumentSession | None:
+        return self if tenant == self._tenant_id else self._nested.get(tenant)
+
+    def _find_changes(self) -> None:
+        """Save the documents that were changed, in a session that tracks changes."""
+        for session in self._all:
+            changed = [document for document in session._tracker.changed() if not session._changes.is_written(document)]
+            for document in changed:
+                mapping = self._reader.storage.registry.mapping_for(type(document))
+                # As in .NET, these become the next revision whatever it is, but an optimistic version is checked.
+                expected = 0 if mapping.concurrency is Concurrency.REVISIONS else None
+                session._changes.add(WriteDocument(document, Write.STORE, expected=expected))
+
+    def _remember_saved(self) -> None:
+        """Let the sessions know what is in the database now."""
+        for (tenant, model, document_id), document in self._log.last.items():
+            if session := self._of_tenant(tenant):
+                session._tracker.saved(model, document_id, document)
+        for model in {model for operation, model in self._log.operations if operation == "patch"}:
+            for session in self._all:
+                session._tracker.forget_type(model)
+
+    @property
+    def pending_changes(self) -> ChangeSet:
+        """What `save_changes` would do to documents, including those of `for_tenant`.
+
+        In a session that tracks changes, this looks for documents that were changed. Events are in `pending_streams`.
+        """
+        self._find_changes()
+        return ChangeLog.of_pending(self._changes.pending, self._changes.id_of).change_set()
 
     @property
     def pending_streams(self) -> tuple[PendingAppend, ...]:
@@ -535,9 +589,28 @@ class DocumentSession(QuerySession):
         )
 
     def eject_all_pending_changes(self) -> None:
-        """Forget every change that has not been saved."""
+        """Forget every change that has not been saved.
+
+        A session that tracks changes no longer does so for the documents it has loaded.
+        """
         self._changes.clear()
+        for session in self._all:
+            session._tracker.ignore_changes()
         self._clear()
+
+    def eject(self, document: BaseModel) -> None:
+        """Forget a document, and do not save it."""
+        self._changes.eject(lambda pending: pending is document)
+        self._tracker.eject(document)
+
+    def eject_all_of_type(self, model: type[BaseModel]) -> None:
+        """Forget all documents of one type, and do not save them. They are still deleted or patched if you asked."""
+        self._changes.eject(lambda pending: isinstance(pending, model))
+        self._tracker.forget_type(model)
+
+    def use_identity_map_for(self, model: type[BaseModel]) -> None:
+        """Return the same object whenever this session loads the same document of this type, as `identity_session`."""
+        self._tracker.include(model)
 
     def _clear(self) -> None:
         for session in self._all:
@@ -562,6 +635,7 @@ class _TenantSession(DocumentSession):
             connection=parent._connection,
             metadata=parent.metadata,
             listeners=parent._listeners,
+            tracking=parent._tracker.tracking,
         )
         self._parent = parent
         self._changes = parent._changes.for_reader(self._reader)

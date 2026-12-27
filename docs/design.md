@@ -1,8 +1,8 @@
 # PyMarten design
 
 **Status:** in development. The document store and the event store are usable; the README shows how. Phase 2 lacks some
-suites, append notifications and per-tenant event partitions. Phase 3 lacks identity
-sessions. `tests/parity/plan.toml` lists the suites that are ported in full.
+suites, append notifications and per-tenant event partitions. `tests/parity/plan.toml` lists the suites that are ported
+in full.
 **Reference:** the released Marten 10.7.0 package, which the tests run. The source in `../marten` is commit `f066b68f7`,
 49 commits later, so it can describe fixes that 10.7.0 lacks. File paths below are relative to that repo.
 
@@ -565,6 +565,12 @@ says is also put on the document before it is written, because .NET does so, and
 `session.patch(Order, id)` and `patch_where(Order, *conditions)` change parts of documents with Marten's own SQL
 functions, and then refresh the duplicated columns. The methods are those of .NET, except that `where=`, `key=` and
 `every=` replace overloads, and `remove_where` and `remove_key` have names of their own.
+
+Identity-map and dirty-tracked sessions work as in .NET. Storing another object with the id of a known document is an
+error, unless the model is frozen, because a changed copy is then the only way to change it. What events and projections
+read never comes from the map, and a document that an inline projection has written is loaded again. Documents of other
+tenants, found by a query that asks for them, are not tracked: their ids can be the same, and saving them would move
+them to the tenant of the session.
 
 Ids can be of a type of their own, a `RootModel` around a UUID, a string, an integer or a date:
 `class OrderId(RootModel[UUID], frozen=True)`. Such value types can also be used in other fields and in events. They are
