@@ -6,8 +6,8 @@
 The JSON names depend on the store's settings, so they are only looked up when a query runs.
 """
 
-from collections.abc import Callable, Iterable
-from dataclasses import dataclass
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from enum import Enum
@@ -24,7 +24,7 @@ from sqlalchemy.sql.compiler import SQLCompiler
 
 from pymarten.documents.mapping import DocumentMapping, field_type, unwrap
 from pymarten.errors import ConfigurationError, SerializationError
-from pymarten.options import EnumStorage
+from pymarten.options import EnumStorage, StreamIdentity
 from pymarten.serialization import JsonSerializer
 
 DOCUMENT = "d"
@@ -36,10 +36,11 @@ class MartenDialect(PGDialect_psycopg):
 
     supports_statement_cache = False
 
-    def __init__(self, schema: str, serializer: JsonSerializer) -> None:
+    def __init__(self, schema: str, serializer: JsonSerializer, stream_identity: StreamIdentity) -> None:
         super().__init__()  # type: ignore[no-untyped-call]
         self.marten_schema = schema
         self.serializer = serializer
+        self.stream_identity = stream_identity
 
 
 class _EnumType(sa.TypeDecorator[Any]):
@@ -59,7 +60,7 @@ class _EnumType(sa.TypeDecorator[Any]):
         return dialect.serializer.enum_value(value) if isinstance(value, Enum) else value
 
 
-class _Instant(sa.TypeDecorator[datetime]):
+class Instant(sa.TypeDecorator[datetime]):
     impl = sa.DateTime(timezone=True)
     cache_ok = True
 
@@ -100,7 +101,7 @@ _SCALARS: dict[type, _Scalar] = {
     float: _Scalar(sa.Double(), "double precision", cast="double precision"),
     Decimal: _Scalar(sa.Numeric(), "decimal", cast="decimal"),
     UUID: _Scalar(sa.Uuid(), "uuid", cast="uuid"),
-    datetime: _Scalar(_Instant(), "timestamp with time zone", function="mt_immutable_timestamptz"),
+    datetime: _Scalar(Instant(), "timestamp with time zone", function="mt_immutable_timestamptz"),
     date: _Scalar(sa.Date(), "date", function="mt_immutable_date"),
     time: _Scalar(sa.Time(), "time", function="mt_immutable_time"),
     timedelta: _Duration(sa.Interval(), "interval"),
@@ -182,6 +183,18 @@ def _resolve(model: type[BaseModel], field: str) -> tuple[_Path, Any, bool]:
 type Predicate = sa.ColumnElement[bool] | sa.TextClause
 
 
+@dataclass(frozen=True, slots=True)
+class RecordSource:
+    """What a query that is not for documents may use."""
+
+    model: type
+    """What the JSON holds, if there is any."""
+    record: type
+    """The class that describes the other columns."""
+    unavailable: Mapping[str, str] = field(default_factory=dict)
+    """Fields of the record that this query cannot use, and why."""
+
+
 class _Expression(sa.ColumnElement[Any]):
     """An expression that is written out when the settings of the store are known."""
 
@@ -235,25 +248,27 @@ class Field(_Expression):
     @override
     def write(self, compiler: SQLCompiler, **kw: Any) -> str:
         dialect = _dialect(compiler)
-        if column := self._column(kw.get("document")):
+        if column := self._column(kw.get("contents")):
             return f"{DOCUMENT}.{column}"
         text = _json_text(self._alias, self._path, dialect.serializer).replace("%", "%%")
         scalar = _scalar(self.annotation, big=self._big, enums=dialect.serializer.enums)
         converted = scalar.convert(text, dialect.marten_schema)
         return f"({converted})" if converted is text else converted
 
-    def _column(self, mapping: DocumentMapping[Any] | None) -> str | None:
+    def _column(self, contents: DocumentMapping[Any] | RecordSource | None) -> str | None:
         """The column that holds this value, if it has one of its own."""
-        if self._root is None or mapping is None:
+        if self._root is None or contents is None:
             return None
-        if not issubclass(mapping.model, self._root):
+        if not issubclass(contents.model, self._root):
             raise ConfigurationError(
-                f"a query for {mapping.model.__name__} cannot use a field of {self._root.__name__}"
+                f"a query for {contents.model.__name__} cannot use a field of {self._root.__name__}"
             )
+        if isinstance(contents, RecordSource):
+            return None
         path = ".".join(str(step.key) for step in self._path)
-        if path == mapping.id_field:
+        if path == contents.id_field:
             return "id"
-        return path.replace(".", "_") if path in mapping.duplicated else None
+        return path.replace(".", "_") if path in contents.duplicated else None
 
     @override
     def in_(self, other: Any) -> Any:
@@ -444,8 +459,3 @@ def _member(
     if origin is dict:
         return Entries(alias, path, python_type)
     return Field(alias, root, path, python_type, big=big)
-
-
-def fields(model: type[BaseModel]) -> Any:  # noqa: ANN401
-    """The fields of a document type, for use in queries."""
-    return Fields(DOCUMENT, model, (), model)

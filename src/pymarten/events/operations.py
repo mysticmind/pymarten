@@ -25,6 +25,7 @@ from pymarten.events.aggregation import Aggregator
 from pymarten.events.context import EventStoreContext
 from pymarten.events.model import Event, NewEvent, PendingStream, StreamState
 from pymarten.events.projections import AggregateSource, ProjectionLifecycle
+from pymarten.events.query import EventQuery, StreamQuery
 from pymarten.events.runner import as_stored, fold_onto, open_tables, version_of
 from pymarten.metadata import SessionMetadata
 from pymarten.naming import type_alias
@@ -78,16 +79,29 @@ class QueryEventStore:
         """A summary of the stream, or `None` if there is no such stream."""
         self._check_identity(stream_id)
         row = await self._fetch_stream_row(stream_id)
-        if row is None:
-            return None
-        return StreamState(
-            id=row["id"],
-            version=row["version"],
-            aggregate_type=row["type"],
-            last_timestamp=row["timestamp"],
-            created=row["created"],
-            is_archived=row["is_archived"],
-        )
+        return self._context.describe_stream(row) if row is not None else None
+
+    def query_all_raw_events(self) -> EventQuery[Event[Any]]:
+        """Search the events of all streams::
+
+            e = fields(Event)
+            await session.events.query_all_raw_events().where(e.timestamp > yesterday).to_page(1, size=50)
+
+        Archived events are left out unless you ask for them. This can be slow in a large store, unless a condition on
+        the sequence or stream narrows it down.
+        """
+        return EventQuery(self._reader, self._context)
+
+    def query_raw_event_data_only[E: BaseModel](self, event_type: type[E]) -> EventQuery[E]:
+        """Search the events of one type by their data, and get only that data.
+
+        Conditions can use the fields of the event type, and those of `Event`.
+        """
+        return EventQuery(self._reader, self._context, event_type)
+
+    def query_stream_states(self) -> StreamQuery:
+        """Search the streams, including archived ones. Conditions use the fields of `StreamState`."""
+        return StreamQuery(self._reader, self._context)
 
     @overload
     async def load(self, event_id: UUID) -> Event[Any] | None: ...

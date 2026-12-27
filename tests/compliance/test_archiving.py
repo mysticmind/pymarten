@@ -1,6 +1,6 @@
 """Ports ``StreamArchivingCompliance`` and ``StreamTombstoningCompliance``.
 
-The parts that query events with conditions or tags, or listen to commits, are not written yet.
+The parts that query events by tags, or listen to commits, are not written yet.
 """
 
 from collections.abc import AsyncIterator, Callable
@@ -34,6 +34,7 @@ from pymarten import (
     SubscriptionSession,
     TenancyStyle,
     applies,
+    fields,
     projects,
 )
 from pymarten.errors import StreamId
@@ -191,6 +192,42 @@ async def test_archived_events_say_so(store: DocumentStore) -> None:
         loaded = await session.events.load(event.id)
     assert loaded is not None
     assert loaded.is_archived
+
+
+@archiving(
+    "a_raw_event_query_leaves_out_the_events_of_an_archived_stream",
+    "an_event_query_leaves_the_events_of_an_archived_stream_out_of_the_page_and_the_count",
+    "an_event_data_query_leaves_out_the_events_of_an_archived_stream",
+    "a_predicate_naming_is_archived_reads_only_the_archived_events",
+    "a_predicate_naming_not_archived_reads_only_the_live_events",
+    "unarchiving_restores_the_events_to_a_raw_event_query",
+)
+@pytest.mark.baseline(
+    "EventSourcingTests.archiving_events.query_by_events_filters_out_archived_events_by_default",
+    "EventSourcingTests.archiving_events.query_by_events_and_explicitly_search_for_archived_events",
+    "EventSourcingTests.archiving_events.query_by_events_and_explicitly_search_for_maybe_archived_events",
+    "EventSourcingTests.archiving_events.query_by_a_specific_event_filters_out_archived_events_by_default",
+)
+async def test_event_queries(new_store: NewStore) -> None:
+    store, _ = await new_store()
+    e = fields(Event)
+    archived, untouched = await a_ledger(store), await a_ledger(store)
+    await change(store, "archive_stream", archived)
+    async with store.query_session() as session:
+        query = session.events.query_all_raw_events()
+        assert {event.stream_id for event in await query.to_list()} == {untouched}
+        page = await query.where(e.stream_id == archived).to_page(1, size=10)
+        assert (page.items, page.total) == ([], 0)
+        found = await query.only_archived().to_list()
+        assert [(event.stream_id, event.is_archived) for event in found] == [(archived, True)] * 3
+        assert await query.include_archived().count() == 6
+        assert await query.include_archived().where(~e.is_archived).count() == 3
+        opened = session.events.query_raw_event_data_only(LedgerOpened)
+        assert (await opened.count(), await opened.include_archived().count()) == (1, 2)
+
+        await change(store, "unarchive_stream", archived)
+        assert await query.count() == 6
+        assert not await query.only_archived().exists()
 
 
 @archiving(

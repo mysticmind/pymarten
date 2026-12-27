@@ -47,6 +47,8 @@ class Event[T: BaseModel]:
     user_name: str | None = None
     headers: Mapping[str, Any] | None = None
     is_archived: bool = False
+    is_skipped: bool = False
+    """Whether the daemon was told to pass over this event."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -60,6 +62,9 @@ class StreamState:
     last_timestamp: datetime
     created: datetime
     is_archived: bool
+    tenant_id: str
+    compacted_version: int = 0
+    """The version up to which .NET Marten has replaced the events by a snapshot, or 0."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

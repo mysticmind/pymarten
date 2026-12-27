@@ -192,6 +192,9 @@ public static class Bridge
             case "archive":
                 return await ArchiveAsync(store, session, request);
 
+            case "query":
+                return await Queries.RunAsync(session, request);
+
             case "routes":
                 return await RoutesAsync(store, request);
 

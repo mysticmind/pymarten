@@ -1,0 +1,134 @@
+"""Queries for events and streams."""
+
+from typing import Any, Self, cast, override
+
+import sqlalchemy as sa
+from pydantic import BaseModel
+
+from pymarten.documents.expressions import DOCUMENT, Predicate, RecordSource
+from pymarten.documents.query import BaseQuery, Reader, Selection, Source
+from pymarten.errors import ConfigurationError
+from pymarten.events.context import EventStoreContext
+from pymarten.events.expressions import RECORDS
+from pymarten.events.model import Event, StreamState
+from pymarten.schema.validation import METADATA
+
+_EVENT_COLUMNS = (
+    *("id", "seq_id", "version", "stream_id", "type", "timestamp", "tenant_id", "correlation_id", "causation_id"),
+    *("user_name", "headers", "is_archived", "is_skipped", "bdata"),
+)
+_STREAM_COLUMNS = ("id", "version", "type", "timestamp", "created", "is_archived", "tenant_id", "compacted_version")
+_HIDDEN = "archived events are left out; call include_archived() or only_archived()"
+_NOT_RECORDED = "the event store does not record it"
+
+
+class _RecordQuery[T](BaseQuery[T]):
+    def __init__(self, reader: Reader, context: EventStoreContext, model: type) -> None:
+        super().__init__(reader, model)
+        self._context = context
+
+    @override
+    def _require_tenants(self) -> None:
+        if not self._context.conjoined:
+            raise ConfigurationError("the event store is not multi-tenant")
+
+    def _table(self, name: str, columns: tuple[str, ...]) -> sa.FromClause:
+        table = sa.table(name, *(sa.column(column) for column in columns), schema=self._context.options.schema)
+        return table.alias(DOCUMENT)
+
+    def _tenant_condition(self, table: sa.FromClause) -> list[Predicate]:
+        return self._tenant_clauses(table) if self._context.conjoined else []
+
+
+class EventQuery[T](_RecordQuery[T]):
+    """A query for events, or for the data of one type of them. The results are in the order of the event store,
+    unless `order_by` says otherwise.
+    """
+
+    def __init__(self, reader: Reader, context: EventStoreContext, data: type[BaseModel] | None = None) -> None:
+        super().__init__(reader, context, data or Event)
+        self._data = data
+        self._types: tuple[type[BaseModel], ...] | None = (data,) if data else None
+        self._archived: bool | None = False
+
+    @override
+    def select(self, *values: Selection) -> EventQuery[Any]:
+        return cast("EventQuery[Any]", super().select(*values))
+
+    def of_types(self, *event_types: type[BaseModel]) -> Self:
+        """Only events of these types."""
+        if self._data is not None:
+            raise ConfigurationError(f"this query is only for {self._data.__name__} already")
+        return self._with(_types=event_types)
+
+    def include_archived(self) -> Self:
+        """Also find events that are archived."""
+        return self._with(_archived=None)
+
+    def only_archived(self) -> Self:
+        """Find only events that are archived."""
+        return self._with(_archived=True)
+
+    async def aggregate_to[A: BaseModel](self, aggregate_type: type[A], state: A | None = None) -> A | None:
+        """Build one aggregate from all events that this query finds, even if they are of several streams.
+
+        It starts from `state`, if given. The result is `None` if there are no events.
+        """
+        if self._data is not None or self._selection:
+            raise ConfigurationError("aggregate_to() needs whole events; use query_all_raw_events() without select()")
+        aggregator = self._context.projections.source_of(aggregate_type).aggregator
+        return aggregator.fold_query(await self.to_list(), state)  # type: ignore[arg-type]
+
+    @override
+    async def _open(self) -> Source:
+        await self._context.prepare()
+        table = self._table("mt_events", _EVENT_COLUMNS)
+        clauses = self._tenant_condition(table)
+        if self._types is None:
+            # These only mark numbers that a failed save has used up.
+            clauses.append(table.c.type != "tombstone")
+        else:
+            names = [self._context.registry.alias_for(event_type) for event_type in self._types]
+            clauses.append(table.c.type == sa.any_(sa.literal(names, sa.ARRAY(sa.String()))))
+        if self._archived is not None:
+            clauses.append(table.c.is_archived == sa.literal(self._archived, sa.Boolean()))
+        return Source(
+            table=table,
+            contents=RecordSource(self._model, Event, self._unavailable()),
+            columns=[sa.literal_column(f"{DOCUMENT}.data::text"), *(table.c[name] for name in _EVENT_COLUMNS)],
+            read=self._read_event,
+            clauses=clauses,
+        )
+
+    def _unavailable(self) -> dict[str, str]:
+        reasons = {} if self._archived is None else {"is_archived": _HIDDEN}
+        if not self._context.schema.append_parameters >= METADATA:
+            reasons |= dict.fromkeys(("correlation_id", "causation_id", "user_name"), _NOT_RECORDED)
+        return reasons
+
+    def _read_event(self, row: tuple[Any, ...]) -> Any:  # noqa: ANN401
+        event = self._context.read_event(dict(zip(("json", *_EVENT_COLUMNS), row, strict=True)))
+        return event.data if self._data else event
+
+    @override
+    def _ordered(self) -> Self:
+        return self if self._order or self._distinct else self._with(_order=(RECORDS[Event].sequence,))
+
+
+class StreamQuery(_RecordQuery[StreamState]):
+    """A query for streams, including archived ones."""
+
+    def __init__(self, reader: Reader, context: EventStoreContext) -> None:
+        super().__init__(reader, context, StreamState)
+
+    @override
+    async def _open(self) -> Source:
+        await self._context.prepare()
+        table = self._table("mt_streams", _STREAM_COLUMNS)
+        return Source(
+            table=table,
+            contents=RecordSource(StreamState, StreamState),
+            columns=[table.c[name] for name in _STREAM_COLUMNS],
+            read=lambda row: self._context.describe_stream(dict(zip(_STREAM_COLUMNS, row, strict=True))),
+            clauses=self._tenant_condition(table),
+        )

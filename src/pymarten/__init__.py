@@ -1,6 +1,5 @@
 """Marten for Python: a document database and event store on PostgreSQL."""
 
-from pymarten.documents.expressions import fields
 from pymarten.documents.mapping import Concurrency, Index, Int64
 from pymarten.documents.query import DocumentMetadata, Page, Query
 from pymarten.errors import (
@@ -40,6 +39,7 @@ from pymarten.events.projections import (
     SnapshotLifecycle,
     projects,
 )
+from pymarten.events.query import EventQuery, StreamQuery
 from pymarten.events.subscriptions import (
     ChangeListener,
     DeadLetterEvent,
@@ -48,6 +48,7 @@ from pymarten.events.subscriptions import (
     Subscription,
     SubscriptionController,
 )
+from pymarten.expressions import fields
 from pymarten.options import (
     DEFAULT_TENANT,
     AutoCreate,
@@ -88,6 +89,7 @@ __all__ = [
     "Event",
     "EventGrouping",
     "EventProjection",
+    "EventQuery",
     "EventRange",
     "EventStream",
     "FlatTableProjection",
@@ -124,6 +126,7 @@ __all__ = [
     "StreamAlreadyExistsError",
     "StreamIdentity",
     "StreamLockedError",
+    "StreamQuery",
     "StreamState",
     "StreamVersionError",
     "Subscription",

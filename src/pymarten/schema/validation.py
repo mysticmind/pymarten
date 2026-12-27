@@ -12,8 +12,8 @@ from pymarten.options import StoreOptions, StreamIdentity, TenancyStyle
 APPEND_FUNCTION = "mt_quick_append_events"
 
 _REQUIRED = {"stream", "stream_type", "tenantid", "event_ids", "event_types", "dotnet_types", "bodies", "bdatas"}
-_METADATA = {"causation_ids", "correlation_ids", "headers", "user_names"}
-_SUPPORTED = _REQUIRED | _METADATA | {"timestamps", "expected_version"}
+METADATA = {"causation_ids", "correlation_ids", "headers", "user_names"}
+_SUPPORTED = _REQUIRED | METADATA | {"timestamps", "expected_version"}
 
 
 @dataclass(frozen=True, slots=True)
@@ -90,7 +90,7 @@ async def inspect_schema(connection: AsyncConnection[Any], options: StoreOptions
         problems.append(f"{APPEND_FUNCTION} has no parameter {', '.join(sorted(absent))}")
     if extra := parameters - _SUPPORTED:
         problems.append(f"{APPEND_FUNCTION} needs unsupported features: {', '.join(sorted(extra))}")
-    if options.event_metadata and not parameters >= _METADATA:
+    if options.event_metadata and not parameters >= METADATA:
         problems.append("it does not record event metadata")
     if problems:
         raise SchemaMismatchError(f"schema {options.schema!r} does not fit the store options: {'; '.join(problems)}")

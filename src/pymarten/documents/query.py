@@ -4,7 +4,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
-from typing import Any, Self, cast
+from typing import Any, Self, cast, override
 from uuid import UUID
 
 import sqlalchemy as sa
@@ -14,13 +14,24 @@ from pydantic import BaseModel
 from sqlalchemy.dialects.postgresql import JSONB
 
 from pymarten.connection import SessionConnection
-from pymarten.documents.expressions import DOCUMENT, Entries, Field, Fields, Items, Predicate, annotation_of, whole
+from pymarten.documents.expressions import (
+    DOCUMENT,
+    Entries,
+    Field,
+    Fields,
+    Items,
+    Predicate,
+    RecordSource,
+    annotation_of,
+    whole,
+)
 from pymarten.documents.mapping import DocumentMapping
 from pymarten.documents.storage import DocumentId, DocumentStorage
 from pymarten.documents.table import DocumentTable
 from pymarten.errors import ConfigurationError, MultipleDocumentsError, NoDocumentError
 from pymarten.options import DEFAULT_TENANT, StoreOptions
 
+type Contents = DocumentMapping[Any] | RecordSource
 type Selection = sa.ColumnElement[Any] | Fields | Items | Entries
 
 
@@ -62,18 +73,22 @@ class Reader:
             await cursor.execute(table.load, {"ids": ids, "tenant": self.tenant_id})
             return [self.storage.read(table, row) for row in await cursor.fetchall()]
 
-    def compile(self, statement: sa.ClauseElement, mapping: DocumentMapping[Any]) -> tuple[sql.SQL, dict[str, Any]]:
+    def compile(
+        self, statement: sa.ClauseElement, contents: DocumentMapping[Any] | RecordSource
+    ) -> tuple[sql.SQL, dict[str, Any]]:
         """The SQL and parameters for psycopg."""
         dialect = self.storage.dialect
-        compiled = statement.compile(dialect=dialect, compile_kwargs={"document": mapping})
+        compiled = statement.compile(dialect=dialect, compile_kwargs={"contents": contents})
         values = dict(compiled.params)
         for bind, name in getattr(compiled, "bind_names", {}).items():
             if process := bind.type.dialect_impl(dialect).bind_processor(dialect):
                 values[name] = process(values[name])
         return sql.SQL(compiled.string), values  # every value is a parameter
 
-    async def fetch(self, statement: sa.ClauseElement, mapping: DocumentMapping[Any]) -> list[tuple[Any, ...]]:
-        query, values = self.compile(statement, mapping)
+    async def fetch(
+        self, statement: sa.ClauseElement, contents: DocumentMapping[Any] | RecordSource
+    ) -> list[tuple[Any, ...]]:
+        query, values = self.compile(statement, contents)
         async with self.connection() as connection, connection.cursor(row_factory=tuple_row) as cursor:
             await cursor.execute(query, values)
             return await cursor.fetchall()
@@ -101,13 +116,23 @@ def table_clause(mapping: DocumentMapping[Any], schema: str) -> sa.Alias:
 type _Filter = Callable[[sa.FromClause], sa.ColumnElement[bool]]
 
 
-class Query[T]:
-    """A query for documents, or for values taken from them. Each method returns a new query, until one runs it::
+@dataclass(frozen=True, slots=True)
+class Source:
+    """Where a query gets its results."""
 
-    await session.query(Order).where(o.total > 100).order_by(o.placed_at.desc()).limit(10).to_list()
-    """
+    table: sa.FromClause
+    contents: Contents
+    columns: Sequence[sa.ColumnElement[Any]]
+    read: Callable[[tuple[Any, ...]], Any]
+    """Makes a result of the values of these columns."""
+    clauses: Sequence[Predicate]
+    """Conditions that come before those of the user, such as the one that keeps tenants apart."""
 
-    def __init__(self, reader: Reader, model: type[BaseModel]) -> None:
+
+class BaseQuery[T]:
+    """What all queries have in common. Each method returns a new query, until one runs it."""
+
+    def __init__(self, reader: Reader, model: type) -> None:
         self._reader = reader
         self._model = model
         self._conditions: tuple[Predicate, ...] = ()
@@ -117,7 +142,6 @@ class Query[T]:
         self._offset: int | None = None
         self._selection: tuple[Selection, ...] = ()
         self._distinct = False
-        self._deleted: bool | None = False
         self._tenants: tuple[str, ...] | None = (reader.tenant_id,)
 
     def _with(self, **changes: object) -> Self:
@@ -133,35 +157,13 @@ class Query[T]:
             raise ConfigurationError("call where() before limit() and offset()")
         return self._with(_conditions=(*self._conditions, *conditions))
 
-    def modified_since(self, moment: datetime) -> Self:
-        return self._filter(lambda table: table.c.mt_last_modified > _aware(moment))
-
-    def modified_before(self, moment: datetime) -> Self:
-        return self._filter(lambda table: table.c.mt_last_modified < _aware(moment))
-
-    def include_deleted(self) -> Self:
-        """Also find documents that are soft-deleted."""
-        self._require_soft_deletes()
-        return self._with(_deleted=None)
-
-    def only_deleted(self) -> Self:
-        """Find only documents that are soft-deleted."""
-        self._require_soft_deletes()
-        return self._with(_deleted=True)
-
-    def deleted_since(self, moment: datetime) -> Self:
-        return self.only_deleted()._filter(lambda table: table.c.mt_deleted_at > _aware(moment))
-
-    def deleted_before(self, moment: datetime) -> Self:
-        return self.only_deleted()._filter(lambda table: table.c.mt_deleted_at < _aware(moment))
-
     def for_tenants(self, *tenants: str) -> Self:
         """Look at these tenants instead of the session's."""
         self._require_tenants()
         return self._with(_tenants=tenants)
 
     def for_all_tenants(self) -> Self:
-        """Look at the documents of every tenant."""
+        """Look at every tenant."""
         self._require_tenants()
         return self._with(_tenants=None)
 
@@ -177,11 +179,11 @@ class Query[T]:
     def offset(self, count: int) -> Self:
         return self._with(_offset=count)
 
-    def select(self, *values: Selection) -> Query[Any]:
-        """Return these values instead of whole documents: tuples, or bare values if there is only one."""
+    def select(self, *values: Selection) -> BaseQuery[Any]:
+        """Return these values instead of whole results: tuples, or bare values if there is only one."""
         if not values:
             raise ConfigurationError("select() needs at least one value")
-        query: Query[Any] = self._with(_selection=values)
+        query: BaseQuery[Any] = self._with(_selection=values)
         return query
 
     def distinct(self) -> Self:
@@ -194,9 +196,9 @@ class Query[T]:
 
     async def to_list(self) -> list[T]:
         """Every result."""
-        table = await self._reader.table(self._model)
-        statement = self._statement(table, self._columns(table))
-        return [self._read(table, row) for row in await self._reader.fetch(statement, table.mapping)]
+        source = await self._open()
+        statement = self._ordered()._statement(source, self._columns(source))
+        return [self._read(source, row) for row in await self._reader.fetch(statement, source.contents)]
 
     async def to_page(self, number: int, size: int) -> Page[T]:
         """One page of the results, starting at 1, and the number of results in total."""
@@ -258,8 +260,8 @@ class Query[T]:
 
     async def to_sql(self) -> str:
         """The SQL that `to_list` runs, to look at or to explain."""
-        table = await self._reader.table(self._model)
-        query, _ = self._reader.compile(self._statement(table, self._columns(table)), table.mapping)
+        source = await self._open()
+        query, _ = self._reader.compile(self._ordered()._statement(source, self._columns(source)), source.contents)
         return query.as_string()
 
     # How it works
@@ -267,47 +269,38 @@ class Query[T]:
     def _filter(self, condition: _Filter) -> Self:
         return self._with(_filters=(*self._filters, condition))
 
-    @property
-    def _mapping(self) -> DocumentMapping[Any]:
-        return self._reader.storage.registry.mapping_for(self._model)
-
-    def _require_soft_deletes(self) -> None:
-        if not self._mapping.soft_deleted:
-            raise ConfigurationError(f"{self._model.__name__} does not use soft deletes")
+    async def _open(self) -> Source:
+        """Make sure that what the query reads exists, and describe it."""
+        raise NotImplementedError
 
     def _require_tenants(self) -> None:
-        if not self._mapping.conjoined:
-            raise ConfigurationError(f"{self._model.__name__} is not multi-tenant")
+        raise NotImplementedError
 
-    def where_clauses(self, source: sa.FromClause, mapping: DocumentMapping[Any]) -> list[Predicate]:
-        """Every condition, beginning with those that keep tenants apart and hide deleted documents."""
-        clauses: list[Predicate] = []
-        if mapping.conjoined and self._tenants is not None:
-            clauses.append(source.c.tenant_id == sa.any_(sa.literal(list(self._tenants), sa.ARRAY(sa.String()))))
-        if mapping.soft_deleted and self._deleted is not None:
-            clauses.append(source.c.mt_deleted == sa.literal(self._deleted, sa.Boolean()))
-        return [*clauses, *(condition(source) for condition in self._filters), *self._conditions]
+    def _ordered(self) -> Self:
+        """This query with an order, if results of its kind have a natural one."""
+        return self
 
-    def _statement(self, table: DocumentTable[Any], columns: list[sa.ColumnElement[Any]]) -> sa.Select[Any]:
-        source = table_clause(table.mapping, table.schema)
-        statement = sa.select(*columns).select_from(source)
-        if clauses := self.where_clauses(source, table.mapping):
+    def _tenant_clauses(self, table: sa.FromClause) -> list[Predicate]:
+        if self._tenants is None:
+            return []
+        return [table.c.tenant_id == sa.any_(sa.literal(list(self._tenants), sa.ARRAY(sa.String())))]
+
+    def _statement(self, source: Source, columns: Sequence[sa.ColumnElement[Any]]) -> sa.Select[Any]:
+        statement = sa.select(*columns).select_from(source.table)
+        if clauses := [*source.clauses, *(condition(source.table) for condition in self._filters), *self._conditions]:
             statement = statement.where(*clauses)
         if self._distinct:
             statement = statement.distinct()
         return statement.order_by(*self._order).limit(self._limit).offset(self._offset)
 
-    def _columns(self, table: DocumentTable[Any]) -> list[sa.ColumnElement[Any]]:
-        if self._selection:
-            return [whole(value) if isinstance(value, Fields | Items | Entries) else value for value in self._selection]
-        return [
-            sa.literal_column(f"{DOCUMENT}.data::text"),
-            *(sa.literal_column(f"{DOCUMENT}.{column}") for column in table.selected),
-        ]
-
-    def _read(self, table: DocumentTable[Any], row: tuple[Any, ...]) -> Any:  # noqa: ANN401
+    def _columns(self, source: Source) -> Sequence[sa.ColumnElement[Any]]:
         if not self._selection:
-            return self._reader.storage.read(table, row)
+            return source.columns
+        return [whole(value) if isinstance(value, Fields | Items | Entries) else value for value in self._selection]
+
+    def _read(self, source: Source, row: tuple[Any, ...]) -> Any:  # noqa: ANN401
+        if not self._selection:
+            return source.read(row)
         values = tuple(self._convert(*pair) for pair in zip(self._selection, row, strict=True))
         return values[0] if len(values) == 1 else values
 
@@ -323,25 +316,101 @@ class Query[T]:
         query = self.limit(count if self._limit is None else min(count, self._limit))
         if columns is None:
             return await query.to_list()
-        table = await self._reader.table(self._model)
-        return await self._reader.fetch(query._statement(table, columns), table.mapping)
+        source = await self._open()
+        return await self._reader.fetch(query._statement(source, columns), source.contents)
 
     async def _aggregate(self, value: sa.ColumnElement[Any] | None, function: sa.ColumnElement[Any]) -> Any:  # noqa: ANN401
         """Apply a function to the results, after any limit and offset."""
-        table = await self._reader.table(self._model)
+        source = await self._open()
         paged = self._limit is not None or self._offset is not None
-        query = self if paged else self._with(_order=())
+        query = self._ordered() if paged else self._with(_order=())
         if value is not None:
             columns: list[sa.ColumnElement[Any]] = [value.label("value")]
         elif self._distinct:
-            columns = [column.label(f"value{i}") for i, column in enumerate(self._columns(table))]
+            columns = [column.label(f"value{i}") for i, column in enumerate(self._columns(source))]
         else:
             columns = [sa.literal_column("1").label("value")]
-        rows = query._statement(table, columns).subquery("results")
-        [[result]] = await self._reader.fetch(sa.select(function).select_from(rows), table.mapping)
+        rows = query._statement(source, columns).subquery("results")
+        [[result]] = await self._reader.fetch(sa.select(function).select_from(rows), source.contents)
         if value is not None and isinstance(value, Field) and result is not None:
             return self._convert(value, result)
         return result
+
+
+class Query[T](BaseQuery[T]):
+    """A query for documents, or for values taken from them::
+
+    await session.query(Order).where(o.total > 100).order_by(o.placed_at.desc()).limit(10).to_list()
+    """
+
+    def __init__(self, reader: Reader, model: type[BaseModel]) -> None:
+        super().__init__(reader, model)
+        self._deleted: bool | None = False
+
+    @override
+    def select(self, *values: Selection) -> Query[Any]:
+        return cast("Query[Any]", super().select(*values))
+
+    def modified_since(self, moment: datetime) -> Self:
+        return self._filter(lambda table: table.c.mt_last_modified > _aware(moment))
+
+    def modified_before(self, moment: datetime) -> Self:
+        return self._filter(lambda table: table.c.mt_last_modified < _aware(moment))
+
+    def include_deleted(self) -> Self:
+        """Also find documents that are soft-deleted."""
+        self._require_soft_deletes()
+        return self._with(_deleted=None)
+
+    def only_deleted(self) -> Self:
+        """Find only documents that are soft-deleted."""
+        self._require_soft_deletes()
+        return self._with(_deleted=True)
+
+    def deleted_since(self, moment: datetime) -> Self:
+        return self.only_deleted()._filter(lambda table: table.c.mt_deleted_at > _aware(moment))
+
+    def deleted_before(self, moment: datetime) -> Self:
+        return self.only_deleted()._filter(lambda table: table.c.mt_deleted_at < _aware(moment))
+
+    @override
+    async def _open(self) -> Source:
+        table: DocumentTable[Any] = await self._reader.table(self._model)
+        target = table_clause(table.mapping, table.schema)
+        return Source(
+            table=target,
+            contents=table.mapping,
+            columns=[
+                sa.literal_column(f"{DOCUMENT}.data::text"),
+                *(sa.literal_column(f"{DOCUMENT}.{column}") for column in table.selected),
+            ],
+            read=lambda row: self._reader.storage.read(table, row),
+            clauses=self._hiding(target, table.mapping),
+        )
+
+    def where_clauses(self, table: sa.FromClause, mapping: DocumentMapping[Any]) -> list[Predicate]:
+        """Every condition, for a statement that is not a query."""
+        return [*self._hiding(table, mapping), *(condition(table) for condition in self._filters), *self._conditions]
+
+    def _hiding(self, table: sa.FromClause, mapping: DocumentMapping[Any]) -> list[Predicate]:
+        """The conditions that keep tenants apart and hide deleted documents."""
+        clauses = self._tenant_clauses(table) if mapping.conjoined else []
+        if mapping.soft_deleted and self._deleted is not None:
+            clauses.append(table.c.mt_deleted == sa.literal(self._deleted, sa.Boolean()))
+        return clauses
+
+    @property
+    def _mapping(self) -> DocumentMapping[Any]:
+        return self._reader.storage.registry.mapping_for(self._model)
+
+    def _require_soft_deletes(self) -> None:
+        if not self._mapping.soft_deleted:
+            raise ConfigurationError(f"{self._model.__name__} does not use soft deletes")
+
+    @override
+    def _require_tenants(self) -> None:
+        if not self._mapping.conjoined:
+            raise ConfigurationError(f"{self._model.__name__} is not multi-tenant")
 
 
 def _aware(moment: datetime) -> datetime:

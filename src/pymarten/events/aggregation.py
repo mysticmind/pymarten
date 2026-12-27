@@ -191,6 +191,13 @@ class Aggregator[T: BaseModel]:
             aggregate = self._stamp(aggregate, "version", version)
         return aggregate
 
+    def fold_query(self, events: Sequence[Event[Any]], start: T | None = None) -> T | None:
+        """Apply events of any streams. As in .NET, the aggregate gets the id of the last one's stream."""
+        if not events:
+            return None
+        aggregate = self.fold(events, start)
+        return self._stamp(aggregate, "id", events[-1].stream_id) if aggregate is not None else None
+
     def fold_to_last_known(self, events: Sequence[Event[Any]]) -> T | None:
         """Like `fold`, but ignoring a deletion at the end."""
         for end in range(len(events), 0, -1):

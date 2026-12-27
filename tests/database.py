@@ -36,9 +36,9 @@ class MartenDatabases:
             self._created.add("empty")
         return self._conninfo("empty")
 
-    def new(self, options: StoreOptions) -> str:
+    def new(self, options: StoreOptions, *, metadata: bool = False) -> str:
         """An empty database for one test, for when it matters what else is stored."""
-        configuration = _configuration(options)
+        configuration = _configuration(options) + ("_metadata" if metadata else "")
         name = f"{configuration}_{uuid4().hex}"
         self._create(name, configuration=configuration)
         return self._conninfo(name)

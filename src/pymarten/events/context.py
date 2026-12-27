@@ -11,7 +11,7 @@ from pydantic import BaseModel
 
 from pymarten.connection import Connect
 from pymarten.errors import ConfigurationError
-from pymarten.events.model import Event
+from pymarten.events.model import Event, StreamState
 from pymarten.events.projections import ProjectionRegistry
 from pymarten.events.registry import EventRegistry
 from pymarten.options import StoreOptions, TenancyStyle
@@ -85,4 +85,18 @@ class EventStoreContext:
             user_name=row["user_name"],
             headers=row["headers"],
             is_archived=row["is_archived"],
+            is_skipped=bool(row["is_skipped"]),
+        )
+
+    def describe_stream(self, row: DictRow) -> StreamState:
+        """A summary of a stream from its row."""
+        return StreamState(
+            id=row["id"],
+            version=row["version"],
+            aggregate_type=row["type"],
+            last_timestamp=row["timestamp"],
+            created=row["created"],
+            is_archived=row["is_archived"],
+            tenant_id=row["tenant_id"],
+            compacted_version=row["compacted_version"],
         )

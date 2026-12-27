@@ -519,6 +519,9 @@ Document writes also need care. Marten 10 no longer creates `mt_upsert_*` functi
 | Turning numeric revisions off | Fails with an SQL error | Gives the documents new versions | Nothing of value is lost |
 | `CREATE_ONLY`, when an existing table differs | Fails | Leaves it alone when it is first used, if it fits; fails when asked to apply all changes | An extra index is no reason to stop |
 | `ALL`, when a column cannot be converted | Fails with an SQL error | Replaces the document table, as documented | Marten's documentation promises this |
+| Tombstones in event queries | Returned as events | Left out | They only mark sequence numbers that a failed save used up |
+| `IsArchived` in a condition on events | Also finds archived events | Refused, unless `include_archived()` is called | A condition should not change which events are looked at |
+| `QueryEventsAsync(EventQuery)` | Takes the filters as an object | Conditions and `to_page()` | One way to query |
 | Conditions on list items | Often `@>` or JSON path | A subquery; only `contains` uses a GIN index | One form that supports every condition |
 
 A flag that is missing counts as not set, as in .NET, and `!=` leaves out missing values, as .NET 10.7.0 does.
