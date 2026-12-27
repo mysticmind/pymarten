@@ -9,6 +9,7 @@ from pydantic import BaseModel
 from pymarten.errors import ConfigurationError, UnknownEventTypeError
 from pymarten.events.binary import EventBinarySerializer, is_binary
 from pymarten.events.model import Archived, SyntheticEvent
+from pymarten.events.tags import Tag, TagRegistry
 from pymarten.naming import event_alias
 
 
@@ -31,7 +32,44 @@ class EventRegistry:
         self._binary_serializers: dict[type[BaseModel], EventBinarySerializer] = {}
         self._by_alias: dict[str, type[BaseModel]] = {}
         self._by_type: dict[type[BaseModel], str] = {}
+        self.tags = TagRegistry()
         self.register(Archived)
+
+    def register_tag(
+        self,
+        tag_type: type[Tag],
+        suffix: str | None = None,
+        *,
+        aggregate: type[BaseModel] | None = None,
+        stream_identity: bool = False,
+        primary: bool = False,
+    ) -> None:
+        """Let events have tags of this type, a `RootModel` of a `UUID`, `str`, `int`, `Int64` or `date`::
+
+            store.events.register_tag(StudentId, "student")
+
+        The `suffix` is that of the table, ``mt_event_tag_student``. By default, it is the name of the class. .NET
+        applications that append to the same store must register the same types with the same suffixes.
+
+        A boundary appends an event to the stream that has a tag of this type as its id if the type is a
+        `stream_identity`, or if it has an `aggregate`, which is what new streams are started for. If an event has
+        several tags with a `stream_identity`, only one of their types may be the `primary` one, and that counts.
+        """
+        self.tags.register(tag_type, suffix, aggregate=aggregate, stream_identity=stream_identity, primary=primary)
+
+    def tag_with[E](self, event_type: type[E], rule: Callable[[E], Tag | Iterable[Tag] | None]) -> None:
+        """Give each event of this type, or derived from it, the tags that a function returns for it::
+
+            store.events.tag_with(InvoiceEvent, lambda event: InvoiceId(event.invoice))
+
+        It can return one tag, several, or `None`. An event that already has a tag of the same type keeps that one.
+        Use `BaseModel` for a function that knows about all events.
+        """
+        self.tags.add_rule(event_type, rule)
+
+    @property
+    def types(self) -> list[type[BaseModel]]:
+        return list(self._by_type)
 
     @property
     def has_own_types(self) -> bool:

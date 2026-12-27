@@ -100,7 +100,8 @@ class Snapshot:
     tables: Mapping[str, Table] = field(default_factory=dict)
     functions: Mapping[str, Function] = field(default_factory=dict)
     """By signature."""
-    sequences: Mapping[str, str] = field(default_factory=dict)
+    sequences: Mapping[str, tuple[str, int]] = field(default_factory=dict)
+    """The quoted name, and the first number."""
 
 
 def _squeeze(text: str) -> str:
@@ -161,7 +162,7 @@ order by p.oid
 """
 # Without those that belong to a column.
 _SEQUENCES = """
-select c.relname, quote_ident(c.relname) from pg_class c
+select c.relname, quote_ident(c.relname), s.seqstart from pg_class c join pg_sequence s on s.seqrelid = c.oid
 where c.relnamespace = %(schema)s and c.relkind = 'S'
     and (%(sequences)s::text[] is null or c.relname = any(%(sequences)s))
     and not exists (select from pg_depend d where d.objid = c.oid and d.classid = 'pg_class'::regclass
@@ -223,7 +224,7 @@ async def take_snapshot(
             Function(name, moved(signature), interface, moved(definition))
             async for name, signature, interface, definition in await cursor.execute(_FUNCTIONS, values)
         ]
-        sequences = {name: quoted async for name, quoted in await cursor.execute(_SEQUENCES, values)}
+        sequences = {name: (quoted, start) async for name, quoted, start in await cursor.execute(_SEQUENCES, values)}
     return Snapshot(
         tables={
             name: Table(quoted, partitioned, columns[name], constraints[name], indexes[name])

@@ -5,7 +5,8 @@ from uuid import uuid4
 
 import pytest
 
-from pymarten import AutoCreate, DocumentStore, StoreOptions, StreamIdentity, TenancyStyle
+from pymarten import AutoCreate, DocumentStore, StoreOptions, StreamIdentity, TagStorage, TenancyStyle
+from tests.compliance.tagging import TagStores
 from tests.database import MartenDatabases
 
 
@@ -41,3 +42,8 @@ async def documents(marten_databases: MartenDatabases) -> AsyncIterator[Document
     options = StoreOptions(schema=f"documents_{uuid4().hex}", auto_create=AutoCreate.CREATE_ONLY)
     async with DocumentStore(marten_databases.empty(), options) as store:
         yield store
+
+
+@pytest.fixture(params=list(TagStorage), ids=lambda storage: storage.name.lower())
+def tag_stores(marten_databases: MartenDatabases, request: pytest.FixtureRequest) -> TagStores:
+    return TagStores(marten_databases.empty(), request.param)

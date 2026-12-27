@@ -4,6 +4,7 @@ from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any, Self, cast, override
 
 import sqlalchemy as sa
+from psycopg import sql
 from pydantic import BaseModel
 
 from pymarten.documents.expressions import DOCUMENT, Predicate, RecordSource
@@ -12,6 +13,9 @@ from pymarten.errors import ConfigurationError, StreamId
 from pymarten.events.context import EventStoreContext
 from pymarten.events.expressions import RECORDS
 from pymarten.events.model import Event, StreamState
+from pymarten.events.tag_storage import TagStore
+from pymarten.events.tags import Tag, text_of
+from pymarten.options import TagStorage
 from pymarten.schema.validation import METADATA
 
 if TYPE_CHECKING:
@@ -24,6 +28,18 @@ _EVENT_COLUMNS = (
 _STREAM_COLUMNS = ("id", "version", "type", "timestamp", "created", "is_archived", "tenant_id", "compacted_version")
 _HIDDEN = "archived events are left out; call include_archived() or only_archived()"
 _NOT_RECORDED = "the event store does not record it"
+
+
+class _TagColumn(sa.types.UserDefinedType[Any]):
+    """The type of the values of a tag table."""
+
+    cache_ok = True
+
+    def __init__(self, name: str) -> None:
+        self.name = name
+
+    def get_col_spec(self, **_: Any) -> str:  # noqa: ANN401
+        return self.name
 
 
 class _RecordQuery[T](BaseQuery[T]):
@@ -61,6 +77,7 @@ class EventQuery[T](_RecordQuery[T]):
         self._data = data
         self._types: tuple[type[BaseModel], ...] | None = (data,) if data else None
         self._archived: bool | None = False
+        self._with_tags = False
 
     @override
     def select(self, *values: Selection) -> EventQuery[Any]:
@@ -79,6 +96,16 @@ class EventQuery[T](_RecordQuery[T]):
     def only_archived(self) -> Self:
         """Find only events that are archived."""
         return self._with(_archived=True)
+
+    def include_tags(self) -> Self:
+        """Also read the tags of the events, into `Event.tags`."""
+        return self._with(_with_tags=True)
+
+    async def positions(self) -> tuple[sql.Composable, dict[str, Any]]:
+        """The query for the sequence numbers and types of these events, for use in another statement."""
+        source = await self._open()
+        columns = [source.table.c.seq_id, source.table.c.type]
+        return self._reader.compile(self._statement(source, columns), source.contents)
 
     async def aggregate_to[A: BaseModel](self, aggregate_type: type[A], state: A | None = None) -> A | None:
         """Build one aggregate from all events that this query finds, even if they are of several streams.
@@ -133,11 +160,24 @@ class EventQuery[T](_RecordQuery[T]):
         binary = self._data is not None and self._context.registry.binary_serializer_for(self._data) is not None
         return Source(
             table=table,
-            contents=RecordSource(self._model, Event, self._unavailable(), has_json=not binary),
+            contents=RecordSource(self._model, Event, self._unavailable(), has_json=not binary, has_tag=self._has_tag),
             columns=[sa.literal_column(f"{DOCUMENT}.data::text"), *(table.c[name] for name in _EVENT_COLUMNS)],
             read=lambda row: dict(zip(("json", *_EVENT_COLUMNS), row, strict=True)),
             clauses=clauses,
         )
+
+    def _has_tag(self, tag: Tag) -> sa.ColumnElement[bool]:
+        tag_type = self._context.tag_types.of(tag)
+        if self._context.options.tag_storage is TagStorage.HSTORE:
+            pair = sa.func.hstore(sa.literal(tag_type.suffix, sa.String()), sa.literal(text_of(tag), sa.String()))
+            return sa.literal_column(f"{DOCUMENT}.tags", sa.String()).op("@>", return_type=sa.Boolean())(pair)
+        names = ("value", "seq_id", "tenant_id")
+        table = sa.table(tag_type.table, *map(sa.column, names), schema=self._context.options.schema).alias("tagged")
+        value = sa.cast(sa.literal(text_of(tag), sa.String()), _TagColumn(tag_type.column_type))
+        found = sa.select(table.c.seq_id).where(table.c.value == value)
+        if self._context.conjoined:
+            found = found.where(table.c.tenant_id == sa.literal_column(f"{DOCUMENT}.tenant_id"))
+        return sa.literal_column(f"{DOCUMENT}.seq_id", sa.BigInteger()).in_(found)
 
     def _unavailable(self) -> dict[str, str]:
         reasons = {} if self._archived is None else {"is_archived": _HIDDEN}
@@ -151,6 +191,9 @@ class EventQuery[T](_RecordQuery[T]):
         if self._selection:
             return found
         events = [await self._context.read_event(row) for row in found]
+        if self._with_tags:
+            async with self._reader.connection() as connection, connection.cursor() as cursor:
+                events = await TagStore(self._context, self._reader.tenant_id).read_tags(cursor, events)
         return [event.data for event in events] if self._data else events
 
     @override

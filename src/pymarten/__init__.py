@@ -17,6 +17,7 @@ from pymarten.documents.query import DocumentMetadata, Page, Query
 from pymarten.documents.search import TextSearch, text_search
 from pymarten.documents.vectors import HybridMatch, VectorMatch
 from pymarten.errors import (
+    AmbiguousTagError,
     ArchivedStreamError,
     CompactingTooEarlyError,
     ConcurrencyError,
@@ -39,11 +40,14 @@ from pymarten.errors import (
     StreamAlreadyExistsError,
     StreamLockedError,
     StreamVersionError,
+    TagConcurrencyError,
     UnknownEventTypeError,
 )
 from pymarten.events.aggregation import applies
 from pymarten.events.binary import EventBinarySerializer, binary_event
+from pymarten.events.boundaries import EventBoundary
 from pymarten.events.daemon import DaemonMode, DaemonOptions, ProjectionDaemon, ProjectionProgress
+from pymarten.events.expressions import has_tag
 from pymarten.events.flat_tables import FlatTableProjection, RowChanges
 from pymarten.events.model import Archived, Compacted, Event, NewEvent, ProjectionDeleted, StreamState, Updated
 from pymarten.events.natural_keys import MappedNaturalKey, NaturalKey, natural_key_source
@@ -69,6 +73,7 @@ from pymarten.events.subscriptions import (
     Subscription,
     SubscriptionController,
 )
+from pymarten.events.tags import EventTag, TagQuery
 from pymarten.events.vectors import Embedder, VectorProjection, VectorTextMatch
 from pymarten.expressions import each, fields
 from pymarten.listeners import ChangeListener, ChangeSet, DeletedDocument, SessionListener
@@ -81,6 +86,7 @@ from pymarten.options import (
     JsonOptions,
     StoreOptions,
     StreamIdentity,
+    TagStorage,
     TenancyStyle,
 )
 from pymarten.schema.migration import Migration
@@ -90,6 +96,7 @@ from pymarten.store import DocumentStore, EventStoreStatistics
 
 __all__ = [
     "DEFAULT_TENANT",
+    "AmbiguousTagError",
     "Archived",
     "ArchivedStreamError",
     "AutoCreate",
@@ -120,6 +127,7 @@ __all__ = [
     "EnumStorage",
     "Event",
     "EventBinarySerializer",
+    "EventBoundary",
     "EventGrouping",
     "EventNotFoundError",
     "EventProjection",
@@ -128,6 +136,7 @@ __all__ = [
     "EventSlice",
     "EventStoreStatistics",
     "EventStream",
+    "EventTag",
     "FlatTableProjection",
     "ForeignKey",
     "FullTextIndex",
@@ -186,6 +195,9 @@ __all__ = [
     "Subscription",
     "SubscriptionController",
     "SubscriptionSession",
+    "TagConcurrencyError",
+    "TagQuery",
+    "TagStorage",
     "TenancyStyle",
     "TextSearch",
     "TextWeight",
@@ -201,6 +213,7 @@ __all__ = [
     "binary_event",
     "each",
     "fields",
+    "has_tag",
     "natural_key_source",
     "projects",
     "text_search",

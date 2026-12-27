@@ -13,14 +13,32 @@ from psycopg.rows import DictRow
 from pydantic import BaseModel
 
 from pymarten.connection import Connect
-from pymarten.errors import ConfigurationError, MartenError, SerializationError
+from pymarten.errors import ConfigurationError, MartenError, SchemaMismatchError, SerializationError
 from pymarten.events.model import Event, StreamState, SyntheticEvent, label
 from pymarten.events.projections import ProjectionRegistry
 from pymarten.events.registry import EventRegistry
-from pymarten.options import StoreOptions, TenancyStyle
+from pymarten.events.tags import Tag, TagTypes, tag_fields
+from pymarten.options import StoreOptions, TagStorage, TenancyStyle
 from pymarten.schema.creation import table_exists
-from pymarten.schema.validation import EventSchema
+from pymarten.schema.tags import HSTORE_PARAMETER
+from pymarten.schema.validation import EventSchema, unknown_tags
 from pymarten.serialization import JsonSerializer
+
+
+def find_tag_types(options: StoreOptions, registry: EventRegistry, projections: ProjectionRegistry) -> TagTypes:
+    """The tag types that a store should have."""
+    discovered: list[tuple[type[Tag], type[BaseModel] | None]] = []
+    if options.auto_discover_tag_types:
+        discovered += projections.typed_ids
+        discovered += [(tag_type, None) for kind in registry.types for tag_type in tag_fields(kind).values()]
+    found = registry.tags.all(discovered)
+    for tag_type in found:
+        if tag_type.stream_identity and not tag_type.names_stream(options.stream_identity):
+            raise ConfigurationError(
+                f"{tag_type.python_type.__name__} cannot identify streams, because this store has"
+                f" {options.stream_identity.name} stream ids"
+            )
+    return found
 
 
 @dataclass(slots=True)
@@ -35,6 +53,7 @@ class EventStoreContext:
     found: EventSchema | None = None
     _lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     _tables: set[str] = field(default_factory=set)
+    _tag_types: tuple[object, TagTypes] | None = None
 
     async def prepare(self) -> None:
         """Make sure there is an event store. A store that only holds documents need not have one."""
@@ -47,6 +66,34 @@ class EventStoreContext:
         if self.found is None:
             raise ConfigurationError("the event store was not prepared")
         return self.found
+
+    @property
+    def tag_types(self) -> TagTypes:
+        """Those that the store has. One that was only discovered does not count if the database lacks it."""
+        state = (len(self.registry.types), self.registry.tags.size, len(self.projections.typed_ids), id(self.found))
+        if self._tag_types is None or self._tag_types[0] != state:
+            types = find_tag_types(self.options, self.registry, self.projections)
+            if self.found is not None:
+                types = self._stored(types, self.found.tag_parameters)
+            self._tag_types = state, types
+        return self._tag_types[1]
+
+    def _stored(self, types: TagTypes, parameters: frozenset[str]) -> TagTypes:
+        hstore = self.options.tag_storage is TagStorage.HSTORE
+        stored = [tag for tag in types if (HSTORE_PARAMETER if hstore else tag.parameter) in parameters]
+        if missing := [tag for tag in types if tag not in stored and not tag.discovered]:
+            names = ", ".join(tag.python_type.__name__ for tag in missing)
+            raise SchemaMismatchError(
+                f"the event store has no place for tags of type {names}; register tag types before the store is first"
+                " used, and create what they need, or let PyMarten do so with"
+                " StoreOptions(auto_create=AutoCreate.CREATE_OR_UPDATE)"
+            )
+        return TagTypes(stored)
+
+    def check_can_append(self) -> None:
+        """Refuse to append events without tags that others of this store expect."""
+        if problem := unknown_tags(self.schema.tag_parameters, self.tag_types, self.options):
+            raise SchemaMismatchError(problem)
 
     @property
     def conjoined(self) -> bool:

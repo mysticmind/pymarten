@@ -397,8 +397,8 @@ class _Changes:
             *self._drop_foreign_keys(),
             *self._write_functions(),
             *(
-                f"create sequence {self._schema}.{name}"
-                for key, name in self._new.sequences.items()
+                f"create sequence {self._schema}.{name}" + (f" start {start}" if start != 1 else "")
+                for key, (name, start) in self._new.sequences.items()
                 if key not in self._old.sequences
             ),
             *(f"drop table {self._table(self._old.tables[name])}" for name in reversed(gone)),
@@ -411,7 +411,7 @@ class _Changes:
             ),
             *(
                 f"drop sequence {self._schema}.{name}"
-                for key, name in self._old.sequences.items()
+                for key, (name, _) in self._old.sequences.items()
                 if key not in self._new.sequences
             ),
             *self._add_foreign_keys(made),

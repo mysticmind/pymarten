@@ -1,8 +1,13 @@
 """Every error PyMarten raises on purpose derives from `MartenError`."""
 
+from collections.abc import Sequence
+from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
-from pydantic import BaseModel
+from pydantic import BaseModel, RootModel
+
+if TYPE_CHECKING:
+    from pymarten.events.tags import TagQuery
 
 type StreamId = UUID | str
 
@@ -69,6 +74,45 @@ class StreamVersionError(ConcurrencyError):
     def __init__(self, stream_id: StreamId | int) -> None:
         super().__init__(f"Another save changed stream {str(stream_id)!r} first.")
         self.stream_id = stream_id
+
+
+class TagConcurrencyError(ConcurrencyError):
+    """The events that a decision was based on have changed. Fetch the boundary again and retry."""
+
+    def __init__(
+        self,
+        query: TagQuery,
+        last_sequence: int,
+        conflicting_tags: Sequence[RootModel[Any]] = (),
+        conflicting_sequence: int | None = None,
+        conflicting_event_type: str | None = None,
+    ) -> None:
+        tags = " and ".join(map(repr, conflicting_tags)) or repr(query)
+        if conflicting_sequence is not None:
+            problem = f"An event with {tags} ({conflicting_event_type}, sequence {conflicting_sequence}) was appended"
+        else:
+            problem = f"The events with {tags} have changed"
+        super().__init__(f"{problem} after sequence {last_sequence}.")
+        self.query = query
+        self.last_sequence = last_sequence
+        """The last event that the decision was based on, or 0."""
+        self.conflicting_tags = tuple(conflicting_tags)
+        """Those tags of the query that others have used in the meantime."""
+        self.conflicting_sequence = conflicting_sequence
+        """The first event that was appended in the meantime, if that is the reason."""
+        self.conflicting_event_type = conflicting_event_type
+
+
+class AmbiguousTagError(MartenError):
+    """The tags of an event name several streams that it could belong to."""
+
+    def __init__(self, event_type: type[BaseModel], candidates: Sequence[RootModel[Any]]) -> None:
+        super().__init__(
+            f"{event_type.__name__} could belong to the stream of {' or '.join(map(repr, candidates))}; register one of"
+            " these tag types with primary=True, or append the event to a stream yourself"
+        )
+        self.event_type = event_type
+        self.candidates = tuple(candidates)
 
 
 class StreamLockedError(ConcurrencyError):

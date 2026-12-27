@@ -125,7 +125,7 @@ Its parameters, in order:
 | `event_ids`, `event_types`, `dotnet_types`, `bodies`, `bdatas` | Always |
 | `causation_ids`, `correlation_ids`, `headers`, `user_names` | Each only if that metadata is enabled |
 | `timestamps` | Only in `QuickWithServerTimestamps`, the Marten 10 default |
-| Tag arrays | Only if DCB tag types are registered |
+| `tag_*_values`, `tag_hstores` | Only if DCB tag types are registered |
 | `expected_version` | Always; defaults to null, meaning no check |
 
 It returns an array: the stream's final version, followed by one sequence number per event.
@@ -206,6 +206,13 @@ not take these locks, so a multi-stream projection that both sides run inline st
 
 **Natural keys** have the same weakness. The table that finds a stream by its key is updated by whoever appends the
 event. If Python appends events that set or change such a key, the aggregate must be registered in Python too.
+
+**Tags** are the ids in Marten's Dynamic Consistency Boundaries. Each tag type has a table, or all of them share an
+`hstore` column. `mt_dcb_tag_version` has a version for each tag, and for each tag together with a type of events. A
+boundary reads the versions before the events. A save compares them, and gives new ones to the tags of the events that it
+appends. Both sides lock the versions in the same order, so that they do not deadlock. This only works if everybody who
+appends knows the same tag types: the append function has a parameter for each. PyMarten therefore refuses to append if
+the function has a parameter for a tag type that is not registered. Reading still works.
 
 The database does not reveal which projections are inline, so PyMarten cannot detect a mistake. As a safeguard, a
 stream type must be explicitly declared safe before Python can append to it:
@@ -563,6 +570,10 @@ see it.
 | Natural keys of a plain `string` or `int` | Read from the only property of that type that the event has, even if the method does something else | The method is called | The only string of an event may be something else |
 | `NaturalKeyFor()` | Sets the key when a projection is registered | A method with `@natural_key_source` that returns the key | One way to say it |
 | Mapped natural keys | Checked when the store is built | The owner must be registered first | Mistakes show at the line that makes them |
+| Tag types | Any type with one public value | A `RootModel` | It is what ids are too |
+| `TagWith`, `TagEventsBy` | Two methods, the second for all events | `tag_with`, also with `BaseModel` | One way to say it |
+| An unknown tag type | Refused when the session is saved | Refused when the event is appended | Mistakes show at the line that makes them |
+| What conflicts with a boundary | `DcbConflictScope` can include all events with a tag, whatever their types | Only events that the query finds | This is the default, and the recommended one |
 | Overwriting an event that does not exist | Does nothing | `EventNotFoundError` | A correction must not get lost |
 | Vector searches | Methods for documents with and without the distance; a wrong length is an error of its own | `vector_search` always returns matches with their `distance` | One way to search |
 | Vector projections | A class with a provider; `MapFromAggregate` must be async | `VectorProjection` with a function that calls the model; may be inline too | Inline projections see the events that are being saved |

@@ -2,6 +2,7 @@
 
 from collections.abc import AsyncGenerator, Awaitable, Callable, Iterable, Sequence
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, overload
 from uuid import UUID, uuid7
@@ -12,6 +13,7 @@ from psycopg.rows import DictRow, dict_row
 from pydantic import BaseModel, RootModel
 
 from pymarten.connection import SessionConnection
+from pymarten.documents.expressions import Predicate
 from pymarten.documents.mapping import plain
 from pymarten.documents.query import Reader
 from pymarten.errors import (
@@ -22,8 +24,10 @@ from pymarten.errors import (
     StreamId,
     StreamLockedError,
     StreamVersionError,
+    TagConcurrencyError,
 )
 from pymarten.events.aggregation import Aggregator
+from pymarten.events.boundaries import EventBoundary, route, with_inferred_tags
 from pymarten.events.compacting import Compaction, check_progress, write_compaction
 from pymarten.events.context import EventStoreContext
 from pymarten.events.key_lookup import KeyLookup, open_lookups
@@ -32,8 +36,11 @@ from pymarten.events.projections import AggregateSource, ProjectionLifecycle
 from pymarten.events.query import EventQuery, StreamQuery
 from pymarten.events.rewriting import EventChange, write_change
 from pymarten.events.runner import fold_onto, open_tables, version_of
+from pymarten.events.tag_storage import NEVER, BoundaryRead, Captured, TagStore, VersionKey, hstore_text
+from pymarten.events.tags import Tag, TagQuery, text_of
 from pymarten.naming import type_alias
-from pymarten.options import StreamIdentity
+from pymarten.options import StreamIdentity, TagStorage
+from pymarten.schema.tags import HSTORE_PARAMETER
 from pymarten.schema.validation import APPEND_FUNCTION
 
 # Raised by the append function itself.
@@ -62,6 +69,7 @@ class QueryEventStore:
         self._reader = reader
         self._tenant_id = reader.tenant_id
         self._session = session
+        self._tags = TagStore(context, reader.tenant_id)
 
     async def fetch_stream(
         self,
@@ -116,6 +124,44 @@ class QueryEventStore:
     def query_stream_states(self) -> StreamQuery:
         """Search the streams, including archived ones. Conditions use the fields of `StreamState`."""
         return StreamQuery(self._reader, self._context)
+
+    async def query_by_tags(self, query: TagQuery, *, include_tags: bool = False) -> list[Event[Any]]:
+        """The events that have any of these tags, from all streams, in the order of the event store::
+
+            await session.events.query_by_tags(TagQuery(student_id, course_id))
+
+        With `include_tags`, `Event.tags` has all tags of each event, not only those that it was found by.
+        """
+        return await self._read_tagged(query, (), include_tags=include_tags)
+
+    async def aggregate_by_tags[T: BaseModel](self, aggregate_type: type[T], query: TagQuery) -> T | None:
+        """Build an aggregate from the events that have any of these tags, or `None` if there are none for it.
+
+        The aggregate does not need an id, and may be of a type that is not registered.
+        """
+        aggregator = self._context.projections.aggregator_of(aggregate_type)
+        return aggregator.fold_query(await self._read_tagged(query, self._relevant(aggregator)))
+
+    async def events_exist(self, query: TagQuery) -> bool:
+        """Whether any event has one of these tags."""
+        await self._context.prepare()
+        async with self._connection() as connection, connection.cursor() as cursor:
+            return await self._tags.exists(cursor, query)
+
+    def _relevant(self, aggregator: Aggregator[Any]) -> list[str]:
+        """The names of the events that an aggregate is built from, or none if it wants all."""
+        kinds = aggregator.handled_types
+        if any(kind in (object, BaseModel) for kind in kinds):
+            return []
+        return self._context.registry.aliases_of(tuple(kinds))
+
+    async def _read_tagged(
+        self, query: TagQuery, event_types: Sequence[str], *, include_tags: bool = False
+    ) -> list[Event[Any]]:
+        await self._context.prepare()
+        async with self._connection() as connection, connection.cursor(row_factory=dict_row) as cursor:
+            events = [await self._context.read_event(row) for row in await self._tags.fetch(cursor, query, event_types)]
+            return await self._tags.read_tags(cursor, events) if include_tags else events
 
     @overload
     async def load(self, event_id: UUID) -> Event[Any] | None: ...
@@ -226,8 +272,15 @@ class QueryEventStore:
 class EventStream[T: BaseModel]:
     """A stream fetched for writing: its aggregate, and a guard on its version."""
 
-    def __init__(self, pending: PendingStream, aggregate: T | None, starting_version: int) -> None:
+    def __init__(
+        self,
+        pending: PendingStream,
+        aggregate: T | None,
+        starting_version: int,
+        complete: Callable[[BaseModel | NewEvent[Any]], NewEvent[Any]],
+    ) -> None:
         self._pending = pending
+        self._complete = complete
         self.aggregate = aggregate
         """The aggregate as it was when fetched, or `None` if it does not exist."""
         self.starting_version = starting_version
@@ -260,7 +313,7 @@ class EventStream[T: BaseModel]:
         """Append events. Saving them fails with `ConcurrencyError` if the stream has changed since it was fetched."""
         if not self._pending.is_open:
             raise ConfigurationError(f"stream {str(self.id)!r} was already saved or ejected; fetch it again")
-        self._pending.events.extend(map(_new_event, events))
+        self._pending.events.extend([self._complete(event) for event in events])
 
 
 class EventStore(QueryEventStore):
@@ -283,6 +336,10 @@ class EventStore(QueryEventStore):
         self._doomed: set[StreamId] = set()
         self._changes: list[EventChange] = []
         self._compactions: list[Compaction] = []
+        self._captured: dict[VersionKey, Captured] = {}
+        """What `fetch_for_writing_by_tags` depends on."""
+        self._reads: list[BoundaryRead] = []
+        self._assignments: list[tuple[Tag, tuple[Predicate, ...]]] = []
 
     def start_stream(
         self,
@@ -302,7 +359,7 @@ class EventStore(QueryEventStore):
         self._pending.append(
             PendingStream(
                 id=stream_id,
-                events=[_new_event(event) for event in events],
+                events=[self._new_event(event) for event in events],
                 is_new=True,
                 aggregate_type=type_alias(aggregate.__name__) if aggregate else None,
                 expected_version=0,
@@ -318,7 +375,7 @@ class EventStore(QueryEventStore):
         """Append events, starting the stream if it does not exist."""
         self._check_identity(stream_id)
         if events:
-            self._pending_stream(stream_id).events.extend(map(_new_event, events))
+            self._pending_stream(stream_id).events.extend([self._new_event(event) for event in events])
 
     def archive_stream(self, stream_id: StreamId) -> None:
         """Set a stream aside: its events are kept, but are no longer read or projected, and none can be appended.
@@ -497,7 +554,77 @@ class EventStore(QueryEventStore):
             pending.expected_version = version
         if pending.aggregate_type is None and version == 0:
             pending.aggregate_type = type_alias(aggregate_type.__name__)
-        return EventStream(pending, aggregate, version)
+        return EventStream(pending, aggregate, version, self._new_event)
+
+    async def fetch_for_writing_by_tags[T: BaseModel](
+        self, aggregate_type: type[T], query: TagQuery
+    ) -> EventBoundary[T]:
+        """Load an aggregate that is built from all events with some tags, in order to append others::
+
+            boundary = await session.events.fetch_for_writing_by_tags(CourseLoad, TagQuery(course_id))
+            if boundary.aggregate is None or boundary.aggregate.students < 30:
+                boundary.append(NewEvent(StudentEnrolled(name="Ann"), tags=[student_id, course_id]))
+            await session.save_changes()
+
+        Saving events, whether with the boundary or not, fails with `TagConcurrencyError` if somebody has saved other
+        events in the meantime that the query finds, or has archived or deleted some. A save without events checks
+        nothing.
+        """
+        aggregator = self._context.projections.aggregator_of(aggregate_type)
+        relevant = tuple(self._relevant(aggregator))
+        await self._context.prepare()
+        async with self._connection() as connection, connection.cursor(row_factory=dict_row) as cursor:
+            # The versions first: if events arrive in between, the save is refused rather than based on old events.
+            versions = await self._tags.capture(cursor, self._tags.keys(query))
+            events = [await self._context.read_event(row) for row in await self._tags.fetch(cursor, query, relevant)]
+        boundary = EventBoundary(query, aggregator.fold_query(events), events, self._append_to_boundary)
+        for key, version in versions.items():
+            known = self._captured.get(key)
+            if known is None:
+                self._captured[key] = Captured(version, query, boundary.last_sequence)
+            elif known.version != version:
+                self._captured[key] = replace(known, version=NEVER)
+        if events and 0 in versions.values():
+            # Events without a version: from before there were any. If they are deleted, no version tells.
+            self._reads.append(BoundaryRead(query, relevant, boundary.last_sequence, len(events)))
+        return boundary
+
+    def _append_to_boundary(self, event: BaseModel | NewEvent[Any]) -> None:
+        known = self._context.tag_types
+        new = with_inferred_tags(self._new_event(event), known)
+        owner = route(new, known, self._context.options.stream_identity)
+        stream_id, aggregate = owner if owner is not None else (self._new_stream_id(), None)
+        stream = self._pending_stream(stream_id)
+        stream.events.append(new)
+        if aggregate is not None and stream.aggregate_type is None:
+            stream.aggregate_type = type_alias(aggregate)
+
+    def assign_tag_where(self, tag: Tag, *conditions: Predicate) -> None:
+        """Give a tag to all stored events that meet these conditions, when the session is saved::
+
+            e = fields(Event)
+            session.events.assign_tag_where(RegionId(east), e.stream_id == stream_id)
+
+        This includes archived events.
+        """
+        if not conditions:
+            raise ConfigurationError("say which events get the tag")
+        self._context.tag_types.of(tag)
+        self._assignments.append((tag, conditions))
+
+    def _new_event(self, event: BaseModel | NewEvent[Any]) -> NewEvent[Any]:
+        """The event with all of its tags."""
+        new = self._context.registry.tags.complete(
+            event if isinstance(event, NewEvent) else NewEvent(event), self._context.tag_types
+        )
+        if self._context.options.tag_storage is TagStorage.HSTORE:
+            for kind in {type(tag) for tag in new.tags}:
+                if len({text_of(tag) for tag in new.tags if type(tag) is kind}) > 1:
+                    raise ConfigurationError(
+                        f"{type(new.data).__name__} has several tags of type {kind.__name__}, which"
+                        " TagStorage.HSTORE cannot store"
+                    )
+        return new
 
     def _pending_stream(self, stream_id: StreamId) -> PendingStream:
         for stream in self._pending:
@@ -525,12 +652,16 @@ class EventStore(QueryEventStore):
             await self._lock_all(cursor)
             await self._write_changes(cursor)
             await self._write_archiving(cursor)
-            return await self._append_all(cursor, drawn)
+            appended = await self._append_all(cursor, drawn)
+            await self._write_tags(cursor, appended)
+            return appended
 
     async def _write_changes(self, cursor: AsyncCursor[Any]) -> None:
         for change in self._changes:
             await write_change(cursor, self._context, self._tenant_id, change)
         for compaction in self._compactions:
+            sequences: dict[str, object] = {"sequences": compaction.sequences}
+            await self._tags.delete_rows(cursor, sql.SQL("select unnest(%(sequences)s::bigint[])"), sequences)
             await write_compaction(cursor, self._context, self._tenant_id, compaction)
 
     async def _lock_all(self, cursor: AsyncCursor[Any]) -> None:
@@ -562,6 +693,27 @@ class EventStore(QueryEventStore):
             await KeyLookup(self._context, key).claim(cursor, appended)
         return appended
 
+    async def _write_tags(self, cursor: AsyncCursor[Any], appended: list[Event[Any]]) -> None:
+        """Write what the append function does not, and make sure that nothing has changed that boundaries have read."""
+        await self._tags.add_surplus(cursor, appended)
+        moves = self._tags.moves_for(appended)
+        own = [event.sequence for event in appended]
+        captured = self._captured if appended else {}
+        if lost := await self._tags.check_and_move(cursor, captured, moves):
+            known = captured[lost[0]]
+            # Whoever changed this has committed it, so it can be seen here.
+            found = await self._tags.find_conflict(cursor, known, lost, own)
+            raise TagConcurrencyError(known.query, known.last_sequence, *found)
+        for read in self._reads if appended else ():
+            if await self._tags.has_lost_events(cursor, read, own):
+                raise TagConcurrencyError(read.query, read.last_sequence)
+        # The save itself does not invalidate what it is based on, so this comes last.
+        for stream_id in self._archiving:
+            await self._tags.move_stream(cursor, stream_id)
+        for tag, conditions in self._assignments:
+            events, values = await self.query_all_raw_events().include_archived().where(*conditions).positions()
+            await self._tags.assign(cursor, tag, events, values)
+
     async def finish(self, connection: AsyncConnection[Any]) -> None:
         """Delete streams, once projections have seen what was appended."""
         async with connection.cursor() as cursor:
@@ -582,6 +734,7 @@ class EventStore(QueryEventStore):
                 query = sql.SQL("update {} set is_archived = false where seq_id = any(%s) and is_archived")
                 table = self._context.table("mt_events")
                 await cursor.execute(query.format(table), ([event.sequence for event in appended],))
+            await self._write_tags(cursor, appended)
         await self.finish(connection)
         self.clear()
         return appended
@@ -595,6 +748,7 @@ class EventStore(QueryEventStore):
             await cursor.execute(query, {"id": stream_id, "tenant": self._tenant_id})
 
     async def _delete_stream(self, cursor: AsyncCursor[Any], stream_id: StreamId) -> None:
+        await self._tags.forget_stream(cursor, stream_id)
         tables = [("mt_events", "stream_id"), ("mt_streams", "id")]
         if await self._context.has_table(cursor.connection, _STREAM_IDENTITIES):
             tables.append((_STREAM_IDENTITIES, "id"))
@@ -621,11 +775,12 @@ class EventStore(QueryEventStore):
             causation_id=event.causation_id or metadata.causation_id,
             user_name=event.user_name or metadata.last_modified_by,
             headers={**metadata.headers, **event.headers} or None,
+            tags=tuple(event.tags),
         )
 
     @property
     def is_pending(self) -> bool:
-        return bool(self._pending or self._archiving or self._doomed or self._changes)
+        return bool(self._pending or self._archiving or self._doomed or self._changes or self._assignments)
 
     @property
     def has_appends(self) -> bool:
@@ -639,6 +794,9 @@ class EventStore(QueryEventStore):
         self._doomed.clear()
         self._changes.clear()
         self._compactions.clear()
+        self._captured.clear()
+        self._reads.clear()
+        self._assignments.clear()
 
     async def _check_version(self, cursor: AsyncCursor[Any], stream: PendingStream) -> None:
         query = sql.SQL("select version from {table} where id = %(id)s{tenant}").format(
@@ -660,6 +818,7 @@ class EventStore(QueryEventStore):
 
     async def _append(self, cursor: AsyncCursor[Any], stream: PendingStream) -> tuple[int, list[int]]:
         """Append one stream's events. Returns its new version, and the sequence number of each event."""
+        self._context.check_can_append()
         events, metadata = stream.events, self._metadata
         empty = [None] * len(events)
         contents = [self._context.write_data(event.data) for event in events]
@@ -680,6 +839,7 @@ class EventStore(QueryEventStore):
             "timestamps": ("timestamptz[]", [event.timestamp for event in events]),
             "expected_version": ("bigint", stream.expected_version),
         }
+        arguments |= self._tag_arguments(events)
         used = {name: value for name, value in arguments.items() if name in self._context.schema.append_parameters}
         query = sql.SQL("select {function}({arguments})").format(
             function=self._context.table(APPEND_FUNCTION),
@@ -693,13 +853,18 @@ class EventStore(QueryEventStore):
         version, *sequences = result
         return version, sequences
 
+    def _tag_arguments(self, events: Sequence[NewEvent[Any]]) -> dict[str, tuple[str, object]]:
+        """The first tag of each type for each event, or `None`."""
+        types = self._context.tag_types
+        tags = [{types.of(tag): text_of(tag) for tag in reversed(event.tags)} for event in events]
+        if self._context.options.tag_storage is TagStorage.HSTORE:
+            texts = [hstore_text({kind.suffix: text for kind, text in found.items()}) or None for found in tags]
+            return {HSTORE_PARAMETER: ("hstore[]", texts)}
+        return {kind.parameter: ("varchar[]", [found.get(kind) for found in tags]) for kind in types}
+
     def _headers(self, event: NewEvent[Any]) -> str | None:
         headers = {**self._metadata.headers, **event.headers}
         return self._context.serializer.dumps(headers) if headers else None
-
-
-def _new_event(event: BaseModel | NewEvent[Any]) -> NewEvent[Any]:
-    return event if isinstance(event, NewEvent) else NewEvent(event)
 
 
 def _translate(error: DatabaseError, stream: PendingStream) -> Exception | None:

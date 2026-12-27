@@ -12,9 +12,9 @@ from types import get_original_bases
 from typing import TYPE_CHECKING, Any, get_args, get_origin, override
 from uuid import UUID, uuid7
 
-from pydantic import BaseModel
+from pydantic import BaseModel, RootModel
 
-from pymarten.documents.mapping import DocumentRegistry, field_type, plain
+from pymarten.documents.mapping import DocumentRegistry, field_type, plain, value_type_of
 from pymarten.documents.storage import DocumentId
 from pymarten.errors import ConfigurationError
 from pymarten.events.aggregation import Aggregator, aggregator_for, event_option, signature_of
@@ -621,6 +621,23 @@ class ProjectionRegistry:
             raise ConfigurationError(f"no registered projection builds {aggregate.__name__}")
         self._events.register_missing(source.aggregator.event_types)
         return source
+
+    def aggregator_of[T: BaseModel](self, aggregate: type[T]) -> Aggregator[T]:
+        """What builds an aggregate from events of any streams."""
+        source = self._aggregates.get(aggregate)
+        aggregator: Aggregator[T] = source.aggregator if source is not None else aggregator_for(aggregate)
+        self._events.register_missing(aggregator.event_types)
+        return aggregator
+
+    @property
+    def typed_ids(self) -> list[tuple[type[RootModel[Any]], type[BaseModel]]]:
+        """The aggregates whose ids have a type of their own, with that type."""
+        found = []
+        for aggregate in self._aggregates:
+            field = self._documents.mapping_for(aggregate).id_field
+            if value_type := value_type_of(aggregate.model_fields[field].annotation):
+                found.append((value_type, aggregate))
+        return found
 
     def source_of[T: BaseModel](self, aggregate: type[T]) -> AggregateSource[T]:
         """How to build an aggregate. One that is not registered is built from its stream whenever it is needed."""

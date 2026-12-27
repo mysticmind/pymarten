@@ -266,7 +266,8 @@ class Aggregator[T: BaseModel]:
 
     def _default(self, event: Event[Any], identity: object) -> T:
         try:
-            return self._type.model_validate({"id": identity}, by_name=True)
+            known = {"id": identity} if "id" in self._type.model_fields else {}
+            return self._type.model_validate(known, by_name=True)
         except ValidationError as error:
             raise ConfigurationError(
                 f"{self._type.__name__} cannot start from {event.type_name!r}: add it to create, or give every field"

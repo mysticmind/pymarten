@@ -10,10 +10,12 @@ from psycopg import AsyncConnection
 from pymarten.documents.mapping import DocumentRegistry
 from pymarten.documents.table import document_parts
 from pymarten.errors import SchemaMigrationError, SchemaMismatchError
+from pymarten.events.context import find_tag_types
 from pymarten.events.flat_tables import TableProjection
 from pymarten.events.projections import ProjectionRegistry, members_of
 from pymarten.events.registry import EventRegistry
 from pymarten.events.subscriptions import DeadLetterEvent, Subscription
+from pymarten.events.tags import TagTypes
 from pymarten.options import AutoCreate, StoreOptions
 from pymarten.schema.creation import event_store
 from pymarten.schema.flat_tables import flat_table
@@ -23,11 +25,11 @@ from pymarten.schema.validation import check_can_update
 from pymarten.serialization import JsonSerializer
 
 
-async def update_event_store(connection: AsyncConnection[Any], options: StoreOptions) -> None:
+async def update_event_store(connection: AsyncConnection[Any], options: StoreOptions, tags: TagTypes) -> None:
     """Create or update the event store as far as the options allow, in the current transaction."""
     if options.auto_create in (AutoCreate.CREATE_OR_UPDATE, AutoCreate.ALL):
-        await check_can_update(connection, options)
-    await bring_up_to_date(connection, options.schema, [event_store(options)], options.auto_create)
+        await check_can_update(connection, options, tags)
+    await bring_up_to_date(connection, options.schema, [event_store(options, tags)], options.auto_create)
 
 
 class MartenStorage:
@@ -113,11 +115,15 @@ class MartenStorage:
         self, connection: AsyncConnection[Any], auto_create: AutoCreate, *, from_nothing: bool = False
     ) -> Migration:
         if self._has_events and not from_nothing:
-            await check_can_update(connection, self._options)
+            await check_can_update(connection, self._options, self._tags)
         migration = Migration()
         for schema, parts in self._parts().items():
             migration += await plan(connection, schema, parts, auto_create, from_nothing=from_nothing)
         return migration
+
+    @property
+    def _tags(self) -> TagTypes:
+        return find_tag_types(self._options, self._events, self._projections)
 
     @property
     def _has_events(self) -> bool:
@@ -126,7 +132,7 @@ class MartenStorage:
     def _parts(self) -> dict[str, list[SchemaPart]]:
         """What each schema should have."""
         options, serializer = self._options, JsonSerializer(self._options.json)
-        parts: list[SchemaPart] = [event_store(options)] if self._has_events else []
+        parts: list[SchemaPart] = [event_store(options, self._tags)] if self._has_events else []
         parts += [key_table(key.table, key.column_type, options) for key in self._projections.natural_keys]
         for model in self._documents.models:
             # Its table is a part of the event store.

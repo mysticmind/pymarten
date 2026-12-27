@@ -249,6 +249,8 @@ class RecordSource:
     unavailable: Mapping[str, str] = field(default_factory=dict)
     """Fields of the record that this query cannot use, and why."""
     has_json: bool = True
+    has_tag: Callable[[Any], sa.ColumnElement[bool]] | None = None
+    """The condition that an event has a tag, if this is about events."""
 
 
 @dataclass(frozen=True, slots=True)

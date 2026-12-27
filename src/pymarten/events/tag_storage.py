@@ -1,0 +1,442 @@
+"""Reads and writes the tags of events, and the versions that guard them.
+
+Whatever changes which events a tag has also gives the tag a new version, in the table `mt_dcb_tag_version`. There is
+one for each tag, and one for each tag together with a type of events. A boundary remembers the versions of what it has
+read, and a save of new events fails if one of them is no longer the same.
+"""
+
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass, replace
+from typing import Any
+
+from psycopg import AsyncCursor, sql
+
+from pymarten.documents.mapping import plain
+from pymarten.errors import StreamId
+from pymarten.events.context import EventStoreContext
+from pymarten.events.model import Event
+from pymarten.events.tags import Tag, TagCondition, TagQuery, TagType, text_of
+from pymarten.options import TagStorage
+
+type VersionKey = tuple[str, str]
+"""The suffix of a tag type, possibly with a type of events, and the tag as text."""
+
+type Values = dict[str, object]
+
+NEVER = -1
+"""Stands for a version that was seen to change, so that no save can match it."""
+
+
+def hstore_text(tags: Mapping[str, str]) -> str:
+    def quote(text: str) -> str:
+        return '"' + text.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+    return ", ".join(f"{quote(key)}=>{quote(value)}" for key, value in tags.items())
+
+
+@dataclass(frozen=True, slots=True)
+class BoundaryRead:
+    """What a boundary has read without finding a version for all of its tags. A save counts these events again."""
+
+    query: TagQuery
+    event_types: tuple[str, ...]
+    last_sequence: int
+    count: int
+
+
+@dataclass(frozen=True, slots=True)
+class Captured:
+    """The version that a tag had when a boundary read it, or 0 if it had none."""
+
+    version: int
+    query: TagQuery
+    last_sequence: int
+
+
+class TagStore:
+    """Works with the tags of one tenant."""
+
+    def __init__(self, context: EventStoreContext, tenant_id: str) -> None:
+        self._context = context
+        self._tenant = tenant_id
+        self._hstore = context.options.tag_storage is TagStorage.HSTORE
+        self._versions = context.table("mt_dcb_tag_version")
+        self._next = sql.SQL("nextval({})").format(sql.Literal(f"{context.options.schema}.mt_dcb_tag_version_sequence"))
+
+    def _own(self, alias: str) -> sql.Composable:
+        return sql.SQL(f" and {alias}.tenant_id = %(tenant)s" if self._context.conjoined else "")
+
+    def _event_types(self, condition: TagCondition) -> list[str]:
+        if condition.event_type is None:
+            return []
+        registry = self._context.registry
+        return registry.aliases_of((condition.event_type,)) or [registry.alias_for(condition.event_type)]
+
+    # Reading
+
+    def matching(self, query: TagQuery, values: Values) -> sql.Composable:
+        """The condition that finds the events of the query in ``mt_events as e``. Adds its parameters to `values`."""
+        found = []
+        for i, condition in enumerate(query.conditions):
+            tag_type = self._context.tag_types.of(condition.tag)
+            names = self._event_types(condition)
+            values |= {f"tag{i}": plain(condition.tag), f"types{i}": names, f"text{i}": text_of(condition.tag)}
+            if self._hstore:
+                clause = sql.SQL("(e.tags @> hstore({}, {}){})").format(
+                    sql.Literal(tag_type.suffix),
+                    sql.Placeholder(f"text{i}"),
+                    sql.SQL(f" and e.type = any(%(types{i})s)" if names else ""),
+                )
+            else:
+                # As in .NET, each condition uses the index of its table. PostgreSQL reads all events for an `or`.
+                by_type = sql.SQL(" join {} x on x.seq_id = t.seq_id and x.type = any({})").format(
+                    self._context.table("mt_events"), sql.Placeholder(f"types{i}")
+                )
+                clause = sql.SQL("select t.seq_id from {table} t{join} where t.value = {value}::{kind}{own}").format(
+                    table=self._context.table(tag_type.table),
+                    join=by_type if names else sql.SQL(""),
+                    value=sql.Placeholder(f"tag{i}"),
+                    kind=sql.SQL(tag_type.column_type),
+                    own=self._own("t"),
+                )
+            found.append(clause)
+        if self._hstore:
+            return sql.SQL("({})").format(sql.SQL(" or ").join(found))
+        return sql.SQL("e.seq_id in ({})").format(sql.SQL(" union all ").join(found))
+
+    def _where(self, query: TagQuery, values: Values, event_types: Sequence[str]) -> sql.Composable:
+        values |= {"tenant": self._tenant, "only": list(event_types)}
+        return sql.SQL("{}{} and not e.is_archived and not coalesce(e.is_skipped, false){}").format(
+            self.matching(query, values),
+            self._own("e"),
+            sql.SQL(" and e.type = any(%(only)s)" if event_types else ""),
+        )
+
+    async def fetch(self, cursor: AsyncCursor[Any], query: TagQuery, event_types: Sequence[str] = ()) -> list[Any]:
+        """The rows of all events that the query finds, in order."""
+        values: Values = {}
+        select = sql.SQL("select e.*, e.data::text as json from {} e where {} order by e.seq_id").format(
+            self._context.table("mt_events"), self._where(query, values, event_types)
+        )
+        await cursor.execute(select, values)
+        return await cursor.fetchall()
+
+    async def exists(self, cursor: AsyncCursor[Any], query: TagQuery) -> bool:
+        values: Values = {}
+        select = sql.SQL("select 1 from {} e where {} limit 1").format(
+            self._context.table("mt_events"), self._where(query, values, ())
+        )
+        await cursor.execute(select, values)
+        return await cursor.fetchone() is not None
+
+    async def read_tags(self, cursor: AsyncCursor[Any], events: Sequence[Event[Any]]) -> list[Event[Any]]:
+        """The events with all tags that are stored for them."""
+        if not events:
+            return []
+        types = {tag_type.suffix: tag_type for tag_type in self._context.tag_types}
+        found: dict[int, list[Tag]] = {}
+        if types:
+            parts = [
+                sql.SQL("select seq_id, {}, {} from {} where seq_id = any(%(sequences)s)").format(
+                    sql.Literal(tag_type.suffix), _text("value", tag_type), self._context.table(tag_type.table)
+                )
+                for tag_type in types.values()
+            ]
+            if self._hstore:
+                hstore = "select e.seq_id, t.key, t.value from {} e, each(e.tags) t where e.seq_id = any(%(sequences)s)"
+                parts = [sql.SQL(hstore).format(self._context.table("mt_events"))]
+            select = sql.SQL("select * from ({}) as t (seq_id, suffix, value) order by 1, 2, 3")
+            await cursor.execute(
+                select.format(sql.SQL(" union all ").join(parts)), {"sequences": [event.sequence for event in events]}
+            )
+            for row in await cursor.fetchall():
+                sequence, suffix, text = row.values() if isinstance(row, dict) else row
+                if suffix in types:
+                    found.setdefault(sequence, []).append(types[suffix].wrap(text))
+        return [replace(event, tags=tuple(found.get(event.sequence, ()))) for event in events]
+
+    # Boundaries
+
+    def keys(self, query: TagQuery) -> list[VersionKey]:
+        """The versions that a boundary with this query depends on."""
+        found: dict[VersionKey, None] = {}
+        for condition in query.conditions:
+            suffix, text = self._context.tag_types.of(condition.tag).suffix, text_of(condition.tag)
+            for name in self._event_types(condition):
+                found[f"{suffix}:{name}", text] = None
+            if condition.event_type is None:
+                found[suffix, text] = None
+        return list(found)
+
+    async def capture(self, cursor: AsyncCursor[Any], keys: Sequence[VersionKey]) -> dict[VersionKey, int]:
+        """The current versions of these tags. Do this before reading their events, so that no change goes unseen."""
+        select = sql.SQL(
+            "select tag_table, tag_value, version from {} where tenant_id = %(tenant)s and (tag_table, tag_value) in"
+            " (select * from unnest(%(tables)s::text[], %(values)s::text[]))"
+        ).format(self._versions)
+        await cursor.execute(select, self._key_values(keys))
+        rows = [tuple(row.values() if isinstance(row, dict) else row) for row in await cursor.fetchall()]
+        found = {(table, value): version for table, value, version in rows}
+        return {key: found.get(key, 0) for key in keys}
+
+    async def check_and_move(
+        self, cursor: AsyncCursor[Any], captured: Mapping[VersionKey, Captured], moves: Iterable[VersionKey]
+    ) -> list[VersionKey]:
+        """Give tags new versions, and return those whose version is no longer as it was captured.
+
+        This locks everything that a save concerns, in the same order as .NET, so that two saves never wait for
+        each other. What is only checked keeps its version, but stays locked until the save is done.
+        """
+        moved = set(moves)
+        if not captured:
+            await self.move(cursor, moved)
+            return []
+        lost = []
+        for key in sorted(captured.keys() | moved):
+            values = {"table": key[0], "value": key[1], "tenant": self._tenant}
+            known = captured.get(key)
+            if known is not None and known.version != 0:
+                query = sql.SQL(
+                    "update {} set version = {} where tag_table = %(table)s and tag_value = %(value)s"
+                    " and tenant_id = %(tenant)s and version = %(version)s returning 1"
+                ).format(self._versions, self._next if key in moved else sql.SQL("version"))
+                values["version"] = known.version  # type: ignore[assignment]
+            else:
+                # Only a save that saw no row may create one. If it carries no such event, the version is 0, which
+                # is what other boundaries that saw none expect.
+                query = sql.SQL(
+                    "insert into {} as v (tag_table, tag_value, tenant_id, version)"
+                    " values (%(table)s, %(value)s, %(tenant)s, {})"
+                    " on conflict (tag_table, tag_value, tenant_id) do update set version = {}{} returning 1"
+                ).format(
+                    self._versions,
+                    self._next if key in moved else sql.SQL("0"),
+                    sql.SQL("excluded.version" if key in moved else "v.version"),
+                    sql.SQL(" where v.version = 0" if known is not None else ""),
+                )
+            await cursor.execute(query, values)
+            if await cursor.fetchone() is None:
+                lost.append(key)
+        return lost
+
+    async def move(self, cursor: AsyncCursor[Any], keys: Iterable[VersionKey]) -> None:
+        """Give tags new versions, also those that have none yet."""
+        if not (ordered := sorted(set(keys))):
+            return
+        query = sql.SQL(
+            "insert into {} (tag_table, tag_value, tenant_id, version) select tag_table, tag_value, %(tenant)s, {}"
+            " from unnest(%(tables)s::text[], %(values)s::text[]) with ordinality as k (tag_table, tag_value, position)"
+            " order by position on conflict (tag_table, tag_value, tenant_id) do update set version = excluded.version"
+        ).format(self._versions, self._next)
+        await cursor.execute(query, self._key_values(ordered))
+
+    async def has_lost_events(self, cursor: AsyncCursor[Any], read: BoundaryRead, own: Sequence[int]) -> bool:
+        """Whether there are fewer events than a boundary has read, apart from those that the save has added."""
+        values: Values = {"own": list(own)}
+        select = sql.SQL("select count(*) from {} e where {} and e.seq_id <> all(%(own)s)").format(
+            self._context.table("mt_events"), self._where(read.query, values, read.event_types)
+        )
+        await cursor.execute(select, values)
+        [[count]] = await cursor.fetchall()
+        return bool(count < read.count)
+
+    async def find_conflict(
+        self, cursor: AsyncCursor[Any], known: Captured, lost: Sequence[VersionKey], own: Sequence[int]
+    ) -> tuple[list[Tag], int | None, str | None]:
+        """What made a save fail: the tags that have changed, and the first event that did this."""
+        moved = [
+            condition
+            for condition in known.query.conditions
+            if any(key in lost for key in self.keys(_query_of([condition])))
+        ]
+        if not moved:
+            return [], None, None
+        values: Values = {"own": list(own), "last": known.last_sequence, "tenant": self._tenant}
+        select = sql.SQL(
+            "select e.seq_id, e.type from {} e where {}{} and not e.is_archived and e.seq_id > %(last)s"
+            " and e.seq_id <> all(%(own)s) order by e.seq_id limit 1"
+        ).format(self._context.table("mt_events"), self.matching(_query_of(moved), values), self._own("e"))
+        await cursor.execute(select, values)
+        sequence, event_type = await cursor.fetchone() or (None, None)
+        tags: list[Tag] = []
+        for condition in moved:
+            if condition.tag not in tags:
+                tags.append(condition.tag)
+        return tags, sequence, event_type
+
+    # Writing
+
+    def moves_for(self, events: Iterable[Event[Any]]) -> set[VersionKey]:
+        """The versions that change because these events are appended."""
+        return {
+            (f"{suffix}:{event.type_name}" if by_type else suffix, text_of(tag))
+            for event in events
+            for tag in event.tags or ()
+            for suffix in [self._context.tag_types.of(tag).suffix]
+            for by_type in (False, True)
+        }
+
+    async def add_surplus(self, cursor: AsyncCursor[Any], events: Iterable[Event[Any]]) -> None:
+        """Write the tags that the append function has no place for: it takes one of each type."""
+        if self._hstore:
+            return
+        for event in events:
+            seen = set[type]()
+            for tag in event.tags or ():
+                if type(tag) in seen:
+                    await self._add(cursor, tag, event.sequence)
+                seen.add(type(tag))
+
+    async def _add(self, cursor: AsyncCursor[Any], tag: Tag, sequence: int) -> None:
+        columns, values = self._tenant_columns()
+        insert = sql.SQL("insert into {} (value{}, seq_id) values (%(tag)s{}, %(sequence)s) on conflict do nothing")
+        await cursor.execute(
+            insert.format(self._context.table(self._context.tag_types.of(tag).table), columns, values),
+            {"tag": plain(tag), "tenant": self._tenant, "sequence": sequence},
+        )
+
+    def _tenant_columns(self) -> tuple[sql.SQL, sql.SQL]:
+        if self._context.conjoined:
+            return sql.SQL(", tenant_id"), sql.SQL(", %(tenant)s")
+        return sql.SQL(""), sql.SQL("")
+
+    async def assign(self, cursor: AsyncCursor[Any], tag: Tag, events: sql.Composable, values: Values) -> None:
+        """Add a tag to events, given by a query for their sequence numbers and types."""
+        tag_type = self._context.tag_types.of(tag)
+        values = values | {"tag": plain(tag), "text": text_of(tag), "tenant": self._tenant}
+        if self._hstore:
+            change = sql.SQL(
+                "update {} e set tags = coalesce(e.tags, '') || hstore({}, %(text)s) from found"
+                " where e.seq_id = found.seq_id"
+            ).format(self._context.table("mt_events"), sql.Literal(tag_type.suffix))
+        else:
+            columns, tenant = self._tenant_columns()
+            change = sql.SQL(
+                "insert into {} (value{}, seq_id) select %(tag)s::{}{}, seq_id from found on conflict do nothing"
+            ).format(self._context.table(tag_type.table), columns, sql.SQL(tag_type.column_type), tenant)
+        query = sql.SQL("with found (seq_id, type) as ({}), tagged as ({}) select distinct type from found")
+        await cursor.execute(query.format(events, change), values)
+        if names := [name for (name,) in await cursor.fetchall()]:
+            suffix, text = tag_type.suffix, text_of(tag)
+            await self.move(cursor, [(suffix, text), *((f"{suffix}:{name}", text) for name in names)])
+
+    # Streams
+
+    async def _stream_keys(self, cursor: AsyncCursor[Any], stream_id: StreamId) -> list[tuple[str, str, str, str]]:
+        """Each tag that the events of a stream have, with their types: suffix, tag as text, event type."""
+        if self._hstore:
+            select = sql.SQL(
+                "select distinct t.key, t.value, e.type from {} e, each(e.tags) t where e.stream_id = %(stream)s{}"
+            ).format(self._context.table("mt_events"), self._own("e"))
+        else:
+            select = sql.SQL(" union ").join(
+                sql.SQL(
+                    "select {}, {}, e.type from {} t join {} e on e.seq_id = t.seq_id where e.stream_id = %(stream)s{}"
+                ).format(
+                    sql.Literal(tag_type.suffix),
+                    _text("t.value", tag_type),
+                    self._context.table(tag_type.table),
+                    self._context.table("mt_events"),
+                    self._own("e"),
+                )
+                for tag_type in self._context.tag_types
+            )
+        await cursor.execute(select, {"stream": stream_id, "tenant": self._tenant})
+        return [(suffix, text, name, f"{suffix}:{name}") for suffix, text, name in await cursor.fetchall()]
+
+    async def move_stream(self, cursor: AsyncCursor[Any], stream_id: StreamId) -> None:
+        """Give all tags of a stream new versions, because it was archived or made active again."""
+        if self._context.tag_types:
+            keys = await self._stream_keys(cursor, stream_id)
+            await self.move(cursor, {(key, text) for suffix, text, _, typed in keys for key in (suffix, typed)})
+
+    async def forget_stream(self, cursor: AsyncCursor[Any], stream_id: StreamId) -> None:
+        """Delete the tags of a stream whose events are about to be deleted.
+
+        A tag can be personal, so nothing keeps the ones that no other stream has. The others get new versions.
+        """
+        if not self._context.tag_types:
+            return
+        values: Values = {"stream": stream_id, "tenant": self._tenant}
+        # This keeps out appends to the stream. They also take this lock before they change a version.
+        lock = sql.SQL("select 1 from {} s where s.id = %(stream)s{} for update")
+        await cursor.execute(lock.format(self._context.table("mt_streams"), self._own("s")), values)
+        found = await self._stream_keys(cursor, stream_id)
+        keys = sorted({(key, text) for suffix, text, _, typed in found for key in (suffix, typed)})
+        change = sql.SQL(
+            "with locked as (select r.ctid as place from {versions} r where (r.tag_table, r.tag_value) in"
+            " (select * from unnest(%(tables)s::text[], %(values)s::text[])){own}"
+            ' order by r.tag_table collate "C", r.tag_value collate "C" for update)'
+            " update {versions} r set version = {next} from locked where r.ctid = locked.place"
+        ).format(versions=self._versions, own=self._own("r"), next=self._next)
+        await cursor.execute(change, self._key_values(keys))
+        # Only now, because whoever had one of these locks may have used the tag for another stream.
+        for tag_type in self._context.tag_types:
+            own = [(text, name, typed) for suffix, text, name, typed in found if suffix == tag_type.suffix]
+            erased = [*{(text, None, tag_type.suffix) for text, _, _ in own}, *own]
+            if erased:
+                await self._erase(cursor, tag_type, erased, values)
+        if not self._hstore:
+            await self.delete_rows(
+                cursor,
+                sql.SQL("select e.seq_id from {} e where e.stream_id = %(stream)s{}").format(
+                    self._context.table("mt_events"), self._own("e")
+                ),
+                values,
+            )
+
+    async def _erase(
+        self,
+        cursor: AsyncCursor[Any],
+        tag_type: TagType,
+        tags: Sequence[tuple[str, str | None, str]],
+        values: Values,
+    ) -> None:
+        """Delete the versions of tags that no other stream has."""
+        if self._hstore:
+            carried = sql.SQL("{} o where o.tags @> hstore({}, k.text)").format(
+                self._context.table("mt_events"), sql.Literal(tag_type.suffix)
+            )
+        else:
+            carried = sql.SQL("{} t join {} o on o.seq_id = t.seq_id where t.value = k.text::{}").format(
+                self._context.table(tag_type.table), self._context.table("mt_events"), sql.SQL(tag_type.column_type)
+            )
+        query = sql.SQL(
+            "delete from {} r using unnest(%(texts)s::text[], %(names)s::text[], %(tables)s::text[])"
+            " as k (text, name, tag_table) where r.tag_table = k.tag_table and r.tag_value = k.text{}"
+            " and not exists (select 1 from {} and o.stream_id <> %(stream)s and (k.name is null or o.type = k.name){})"
+        ).format(self._versions, self._own("r"), carried, self._own("o"))
+        texts, names, tables = (list(column) for column in zip(*tags, strict=True))
+        await cursor.execute(query, values | {"texts": texts, "names": names, "tables": tables})
+
+    async def delete_rows(self, cursor: AsyncCursor[Any], events: sql.Composable, values: Values) -> None:
+        """Delete the tags of events, given by a query for their sequence numbers. Events with tags cannot go."""
+        if self._hstore:
+            return
+        for tag_type in self._context.tag_types:
+            query = sql.SQL("delete from {} t where t.seq_id in ({}){}").format(
+                self._context.table(tag_type.table), events, self._own("t")
+            )
+            await cursor.execute(query, values | {"tenant": self._tenant})
+
+    def _key_values(self, keys: Sequence[VersionKey]) -> Values:
+        return {
+            "tenant": self._tenant,
+            "tables": [table for table, _ in keys],
+            "values": [value for _, value in keys],
+        }
+
+
+def _text(column: str, tag_type: TagType) -> sql.SQL:
+    """The value of a tag in the form of `text_of`, whatever date format the connection has."""
+    return sql.SQL(f"to_char({column}, 'YYYY-MM-DD')" if tag_type.column_type == "date" else f"{column}::text")
+
+
+def _query_of(conditions: Iterable[TagCondition]) -> TagQuery:
+    first, *others = (
+        TagQuery(condition.tag, types=[condition.event_type] if condition.event_type else [])
+        for condition in conditions
+    )
+    for other in others:
+        first |= other
+    return first

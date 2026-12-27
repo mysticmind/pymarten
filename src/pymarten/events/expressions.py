@@ -7,9 +7,10 @@ import sqlalchemy as sa
 from sqlalchemy.engine.interfaces import Dialect
 from sqlalchemy.sql.compiler import SQLCompiler
 
-from pymarten.documents.expressions import DOCUMENT, Field, Instant, MartenDialect, RecordSource
+from pymarten.documents.expressions import DOCUMENT, Expression, Field, Instant, MartenDialect, RecordSource
 from pymarten.errors import ConfigurationError
 from pymarten.events.model import Event, StreamState
+from pymarten.events.tags import Tag
 from pymarten.naming import type_alias
 from pymarten.options import StreamIdentity
 
@@ -83,6 +84,29 @@ class RecordFields:
         if name not in self._columns:
             raise AttributeError(f"queries cannot use {self._record.__name__}.{name}")
         return RecordField(self._record, name, *self._columns[name])
+
+
+class _HasTag(Expression):
+    inherit_cache = False
+    type = sa.Boolean()
+
+    def __init__(self, tag: Tag) -> None:
+        self._tag = tag
+
+    @override
+    def write(self, compiler: SQLCompiler, **kw: Any) -> str:
+        contents = kw.get("contents")
+        if not isinstance(contents, RecordSource) or contents.has_tag is None:
+            raise ConfigurationError("only queries for events can use has_tag()")
+        return compiler.process(contents.has_tag(self._tag), **kw)
+
+
+def has_tag(tag: Tag) -> sa.ColumnElement[bool]:
+    """That an event has this tag, among the conditions of a query for events::
+
+    session.events.query_all_raw_events().where(has_tag(student_id), e.timestamp > yesterday)
+    """
+    return _HasTag(tag)
 
 
 _TEXT, _NUMBER, _FLAG, _MOMENT = sa.String(), sa.BigInteger(), sa.Boolean(), Instant()

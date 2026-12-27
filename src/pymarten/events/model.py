@@ -1,12 +1,12 @@
 """Events, streams and the work waiting to be saved."""
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from typing import Any
 from uuid import UUID, uuid7
 
-from pydantic import BaseModel
+from pydantic import BaseModel, RootModel
 
 from pymarten.errors import StreamId
 from pymarten.naming import type_alias
@@ -49,6 +49,8 @@ class Event[T: BaseModel]:
     is_archived: bool = False
     is_skipped: bool = False
     """Whether the daemon was told to pass over this event."""
+    tags: tuple[RootModel[Any], ...] | None = None
+    """All tags of the event, or `None` if they were not read. Queries only do that if you ask for it."""
 
 
 def label(event: Event[Any]) -> str:
@@ -88,6 +90,8 @@ class NewEvent[T: BaseModel]:
     causation_id: str | None = None
     user_name: str | None = None
     headers: Mapping[str, object] = field(default_factory=dict)
+    tags: Sequence[RootModel[Any]] = ()
+    """Tags of registered types, for example the ids of everything that the event is about."""
 
 
 class Archived(BaseModel):

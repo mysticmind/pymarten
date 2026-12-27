@@ -66,6 +66,15 @@ class EnumStorage(Enum):
     STRING = auto()
 
 
+class TagStorage(Enum):
+    """Where an event store keeps the tags of events. This cannot be changed once it has some."""
+
+    TABLES = auto()
+    """In a table for each type of tags. An event can have several of one type."""
+    HSTORE = auto()
+    """In a column of the events, which needs the extension `hstore`. An event can have one tag of each type."""
+
+
 @dataclass(frozen=True, slots=True, kw_only=True)
 class JsonOptions:
     """Must match the serializer settings of any .NET store that shares the database."""
@@ -102,6 +111,9 @@ class StoreOptions:
     ignored_event_indexes: frozenset[str] = frozenset()
     """Indexes that others have added to `mt_events` or `mt_streams`, and that must stay when the schema is updated."""
 
+    tag_storage: TagStorage = TagStorage.TABLES
+    auto_discover_tag_types: bool = True
+    """Whether typed ids of aggregates, and types of fields marked with `EventTag`, are tag types too."""
     initial_data: tuple[Callable[[DocumentStore], Awaitable[None]], ...] = ()
     """What `DocumentStore.populate_initial_data` calls. These functions must not mind data that is already there."""
 

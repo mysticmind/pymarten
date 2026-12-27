@@ -19,7 +19,7 @@ from pymarten.documents.expressions import Predicate
 from pymarten.documents.mapping import DocumentRegistry
 from pymarten.documents.storage import DocumentStorage
 from pymarten.errors import ConfigurationError, SchemaMismatchError, StreamId
-from pymarten.events.context import EventStoreContext
+from pymarten.events.context import EventStoreContext, find_tag_types
 from pymarten.events.daemon import (
     DaemonOptions,
     ProjectionDaemon,
@@ -309,7 +309,8 @@ class DocumentStore:
 
     async def _open_event_store(self) -> EventSchema:
         async with await AsyncConnection.connect(self._conninfo) as connection:
-            await update_event_store(connection, self.options)
+            tags = find_tag_types(self.options, self.events, self.projections)
+            await update_event_store(connection, self.options, tags)
             if schema := await inspect_schema(connection, self.options):
                 return schema
         raise SchemaMismatchError(

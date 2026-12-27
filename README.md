@@ -395,6 +395,43 @@ await store.storage.assert_database_matches_configuration()  # fails and lists t
 
 None of these need the store to be open. They do need the right to create temporary tables, which users have by default.
 
+## Deciding on events of several streams
+
+A rule such as "a course has at most 30 students, and a student at most 5 courses" concerns events of many streams. Give
+these events tags, and let the save fail if anything has changed that the decision was based on. This is known as a
+Dynamic Consistency Boundary:
+
+```python
+class StudentId(RootModel[UUID]): ...
+
+
+class CourseId(RootModel[UUID]): ...
+
+
+store.events.register_tag(StudentId, "student")
+store.events.register_tag(CourseId, "course")
+
+async with store.lightweight_session() as session:
+    query = TagQuery(student_id) | TagQuery(course_id, types=[StudentEnrolled, CourseClosed])
+    boundary = await session.events.fetch_for_writing_by_tags(Enrollments, query)
+    if boundary.aggregate is None or boundary.aggregate.has_room:
+        boundary.append(NewEvent(StudentEnrolled(name="Asha"), tags=[student_id, course_id]))
+    await session.save_changes()  # TagConcurrencyError if others have appended events that the query finds
+```
+
+`Enrollments` is a class with `@applies` methods, like any aggregate, but needs no id. .NET applications that use the
+same event store must register the same tag types with the same names.
+
+| To | Use |
+| --- | --- |
+| Tag events by a field | `student: Annotated[StudentId, EventTag()]` in the class of the event |
+| Tag events by a rule | `store.events.tag_with(StudentEnrolled, lambda event: CourseId(event.course))` |
+| Tag stored events | `session.events.assign_tag_where(CourseId(id), e.stream_id == id)` |
+| Find events | `await session.events.query_by_tags(TagQuery(student_id))`, or `has_tag(student_id)` as a condition of `query_all_raw_events()` |
+| Build an aggregate, or see if there are events | `await session.events.aggregate_by_tags(Enrollments, query)`, `await session.events.events_exist(query)` |
+| Read the tags too | `query_by_tags(query, include_tags=True)`, or `include_tags()` on a query for events. They are in `event.tags` |
+| Say which stream gets the events of a boundary | `register_tag(StudentId, "student", stream_identity=True)`, or `aggregate=Student` to start streams of that type |
+
 ## Emptying the database
 
 This is for tests and development. It deletes data for good, of all tenants. Stop the daemon first.

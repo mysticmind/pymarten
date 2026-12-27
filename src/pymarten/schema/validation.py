@@ -1,5 +1,7 @@
 """Checks that a database has the event store schema the options expect."""
 
+import re
+from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any
 
@@ -7,13 +9,16 @@ from psycopg import AsyncConnection
 from psycopg.rows import tuple_row
 
 from pymarten.errors import SchemaMismatchError
-from pymarten.options import StoreOptions, StreamIdentity, TenancyStyle
+from pymarten.events.tags import TagTypes
+from pymarten.options import StoreOptions, StreamIdentity, TagStorage, TenancyStyle
+from pymarten.schema.tags import HSTORE_PARAMETER
 
 APPEND_FUNCTION = "mt_quick_append_events"
 
 _REQUIRED = {"stream", "stream_type", "tenantid", "event_ids", "event_types", "dotnet_types", "bodies", "bdatas"}
 METADATA = {"causation_ids", "correlation_ids", "headers", "user_names"}
 _SUPPORTED = _REQUIRED | METADATA | {"timestamps", "expected_version"}
+_TAGS = re.compile(r"tag_(\w+)_values|tag_hstores")
 
 
 @dataclass(frozen=True, slots=True)
@@ -22,8 +27,27 @@ class EventSchema:
 
     append_parameters: frozenset[str]
 
+    @property
+    def tag_parameters(self) -> frozenset[str]:
+        """Those for the tags of events."""
+        return frozenset(filter(_TAGS.fullmatch, self.append_parameters))
 
-async def check_can_update(connection: AsyncConnection[Any], options: StoreOptions) -> None:
+
+def unknown_tags(parameters: Iterable[str], known: TagTypes, options: StoreOptions) -> str | None:
+    """What to tell somebody whose event store has tags that nobody has registered here."""
+    hstore = options.tag_storage is TagStorage.HSTORE
+    expected = {HSTORE_PARAMETER} if hstore else {tag_type.parameter for tag_type in known}
+    problems = []
+    for parameter in sorted(set(parameters) - expected):
+        if parameter == HSTORE_PARAMETER or hstore:
+            storage = TagStorage.TABLES if hstore else TagStorage.HSTORE
+            return f"the event store needs StoreOptions(tag_storage=TagStorage.{storage.name})"
+        suffix = parameter.removeprefix("tag_").removesuffix("_values")
+        problems.append(f"store.events.register_tag(..., {suffix!r})")
+    return f"the event store has tag types that are not registered: call {' and '.join(problems)}" if problems else None
+
+
+async def check_can_update(connection: AsyncConnection[Any], options: StoreOptions, tags: TagTypes) -> None:
     """Refuse to update an event store if that would destroy what PyMarten does not know, or give streams other ids."""
     query = """
         select p.proargnames, format_type(p.proargtypes[0], null) from pg_proc p
@@ -31,7 +55,10 @@ async def check_can_update(connection: AsyncConnection[Any], options: StoreOptio
     """
     functions = await (await connection.execute(query, (options.schema, APPEND_FUNCTION))).fetchall()
     problems = []
-    if extra := {name for names, _ in functions for name in names} - _SUPPORTED:
+    parameters = {name for names, _ in functions for name in names} - _SUPPORTED
+    if problem := unknown_tags(filter(_TAGS.fullmatch, parameters), tags, options):
+        problems.append(problem)
+    if extra := {name for name in parameters if not _TAGS.fullmatch(name)}:
         problems.append(f"{APPEND_FUNCTION} needs unsupported features: {', '.join(sorted(extra))}")
     if functions and options.stream_identity.value not in (types := {kind for _, kind in functions}):
         problems.append(f"stream ids are {StreamIdentity(types.pop()).name}, not {options.stream_identity.name}")
@@ -88,7 +115,7 @@ async def inspect_schema(connection: AsyncConnection[Any], options: StoreOptions
         problems.append("partitioned event tables are not supported yet")
     if absent := _REQUIRED - parameters:
         problems.append(f"{APPEND_FUNCTION} has no parameter {', '.join(sorted(absent))}")
-    if extra := parameters - _SUPPORTED:
+    if extra := {name for name in parameters - _SUPPORTED if not _TAGS.fullmatch(name)}:
         problems.append(f"{APPEND_FUNCTION} needs unsupported features: {', '.join(sorted(extra))}")
     if options.event_metadata and not parameters >= METADATA:
         problems.append("it does not record event metadata")

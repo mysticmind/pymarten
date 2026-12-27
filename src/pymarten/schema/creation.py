@@ -10,9 +10,11 @@ from typing import Any
 
 from psycopg import AsyncConnection
 
-from pymarten.options import StoreOptions, StreamIdentity, TenancyStyle
+from pymarten.events.tags import TagTypes
+from pymarten.options import StoreOptions, StreamIdentity, TagStorage, TenancyStyle
 from pymarten.schema.migration import SchemaPart
 from pymarten.schema.snapshot import TEMPORARY
+from pymarten.schema.tags import with_tags
 
 # Everything in Marten's own schema. The unaccent extension keeps its place.
 _PUBLIC = re.compile(r"\bpublic\b(?!\.unaccent\b)")
@@ -20,8 +22,7 @@ _PUBLIC = re.compile(r"\bpublic\b(?!\.unaccent\b)")
 
 @cache
 def _read(name: str) -> str:
-    script = files("pymarten.schema").joinpath("sql", f"{name}.sql").read_text("utf-8")
-    return _PUBLIC.sub(TEMPORARY, script)
+    return files("pymarten.schema").joinpath("sql", f"{name}.sql").read_text("utf-8")
 
 
 def _event_script(options: StoreOptions) -> str:
@@ -32,17 +33,23 @@ def _event_script(options: StoreOptions) -> str:
     return _read(f"{identity}_{tenancy}{metadata}").partition("$$;")[2]
 
 
-def event_store(options: StoreOptions) -> SchemaPart:
+def event_store(options: StoreOptions, tags: TagTypes) -> SchemaPart:
     """The event store, with the functions that documents need as well."""
-    return SchemaPart((_event_script(options),), ignored_indexes=options.ignored_event_indexes)
+    hstore = bool(tags) and options.tag_storage is TagStorage.HSTORE
+    return SchemaPart(
+        (_PUBLIC.sub(TEMPORARY, with_tags(_event_script(options), options, tags)),),
+        ignored_indexes=options.ignored_event_indexes,
+        extensions=frozenset({"hstore"}) if hstore else frozenset(),
+    )
 
 
 def document_functions(options: StoreOptions) -> SchemaPart:
-    return SchemaPart((_event_script(options).partition("CREATE TABLE")[0],), extensions=options.extensions)
+    functions, *_ = _event_script(options).partition("CREATE TABLE")
+    return SchemaPart((_PUBLIC.sub(TEMPORARY, functions),), extensions=options.extensions)
 
 
 def numeric_ids() -> SchemaPart:
-    return SchemaPart((_read("hilo"),))
+    return SchemaPart((_PUBLIC.sub(TEMPORARY, _read("hilo")),))
 
 
 async def table_exists(connection: AsyncConnection[Any], schema: str, table: str) -> bool:

@@ -18,6 +18,7 @@ _EVENTS = (
     "mt_high_water_skips",
     "mt_high_water_late_events",
     "mt_parked_identities",
+    "mt_dcb_tag_version",
 )
 """The tables of the event store. Those that refer to them are emptied too."""
 
