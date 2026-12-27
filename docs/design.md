@@ -1,9 +1,10 @@
 # PyMarten design
 
 **Status:** in development. Starting streams, appending and reading events work on single and multi-tenant stores with
-Guid or string ids, and `EventAppendCompliance` is ported. Not written yet: tombstones after a failed save, event
-metadata (headers, correlation), append notifications, partitioned tables, and an automated .NET exchange test.
-**Reference:** Marten 10.7.0, commit `f066b68f7`, in `../marten`. File paths below are relative to that repo.
+Guid or string ids, and failed saves write tombstones. `EventAppendCompliance` is ported, and automated tests exchange
+events with .NET. Not written yet: event metadata (headers, correlation), append notifications and partitioned tables.
+**Reference:** the released Marten 10.7.0 package, which the tests run. The source in `../marten` is commit `f066b68f7`,
+49 commits later, so it can describe fixes that 10.7.0 lacks. File paths below are relative to that repo.
 
 PyMarten is Marten for Python: the same features, API concepts and storage as the latest .NET Marten, written in
 modern, idiomatic Python.
@@ -154,7 +155,9 @@ The .NET client does more around an append than call this function. These gaps m
 1. **Inline projections do not run.** See below; this affects the target stores.
 2. **Sequence gaps.** A transaction that fails after drawing sequence numbers leaves a gap that can delay the
    .NET daemon's high-water mark. .NET writes tombstone events to fill such gaps, in the background after the failed
-   save. PyMarten does the same.
+   save. PyMarten writes the same rows. Their timestamp is `-infinity`, which Python's `datetime` cannot hold, so
+   future queries across streams must leave tombstones out or convert it. Released Marten 10.7.0 loses tombstones when
+   the store is disposed straight after a failed save (GH-6453, fixed later). PyMarten waits for them.
 3. **Lock order.** When one save appends to several streams, .NET first locks them in one statement, in stream id
    order (`LockStreamsForAppend`). PyMarten must use the same order to avoid deadlocks.
 4. **Daemon wake-up.** .NET has an optional `pg_notify` when events are appended. Without it, the daemon should still
@@ -424,6 +427,10 @@ reads or writes on request. Tests run against a real Postgres (15 and latest).
 
 These run for each combination of casing, enum storage and stream identity, plus metadata on and off. Values cover the
 hard cases: large and precise decimals, dates with offsets, durations, nulls, enums, nested objects and Unicode.
+
+So far (`tests/compat/test_event_exchange.py`), 1 and 2 run for each stream identity and for single and conjoined
+tenancy, with default JSON settings on the latest Postgres. Tombstone rows are compared too. The rest is still to do,
+including a check that the .NET daemon moves past a failed Python save.
 
 Stored rows and JSON are also compared directly, not only through each side's lenient reader. The schema PyMarten
 creates is compared with Marten's in the same way.

@@ -56,3 +56,4 @@ ignore = ["TRY003"]  # messages belong next to the error they describe
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["S101"]  # pytest uses assert
 "src/pymarten/serialization.py" = ["ANN401"]  # JSON values and type annotations have no narrower type
+"tests/compat/bridge.py" = ["S603"]  # runs the project's own .NET app

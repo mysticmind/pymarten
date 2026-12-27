@@ -7,6 +7,7 @@ from uuid import uuid4
 
 import psycopg
 import pytest
+from psycopg import sql
 from pydantic import BaseModel
 
 from pymarten import (
@@ -140,6 +141,20 @@ async def test_an_archived_stream_refuses_events(marten_databases: MartenDatabas
         session.events.append(stream_id, ISSUED)
         with pytest.raises(ArchivedStreamError):
             await session.save_changes()
+
+
+@pytest.mark.parametrize("column", ["is_archived", "is_skipped"])
+async def test_archived_and_skipped_events_are_left_out(marten_databases: MartenDatabases, column: str) -> None:
+    stream_id = uuid4()
+    conninfo = marten_databases.for_options(StoreOptions())
+    async with DocumentStore(conninfo) as store, store.lightweight_session() as session:
+        session.events.append(stream_id, ISSUED, ISSUED)
+        await session.save_changes()
+        async with await psycopg.AsyncConnection.connect(conninfo) as connection:
+            query = sql.SQL("update mt_events set {} = true where stream_id = %s and version = 1")
+            await connection.execute(query.format(sql.Identifier(column)), (stream_id,))
+
+        assert [event.version for event in await session.events.fetch_stream(stream_id)] == [2]
 
 
 async def test_an_unregistered_event_type_is_reported(marten_databases: MartenDatabases) -> None:

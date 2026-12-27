@@ -8,8 +8,9 @@ from typing import Self
 from psycopg_pool import AsyncConnectionPool
 
 from pymarten.errors import ConfigurationError
-from pymarten.events.operations import EventStoreContext
+from pymarten.events.context import EventStoreContext
 from pymarten.events.registry import EventRegistry
+from pymarten.events.tombstones import TombstoneWriter
 from pymarten.options import DEFAULT_TENANT, StoreOptions, TenancyStyle
 from pymarten.schema.validation import inspect_schema
 from pymarten.serialization import JsonSerializer
@@ -32,6 +33,7 @@ class DocumentStore:
         self.events = EventRegistry()
         self._pool = AsyncConnectionPool(conninfo, open=False)
         self._context: EventStoreContext | None = None
+        self._tombstones: TombstoneWriter | None = None
 
     async def __aenter__(self) -> Self:
         await self._pool.open(wait=True)
@@ -48,28 +50,35 @@ class DocumentStore:
             serializer=JsonSerializer(self.options.json),
             connect=self._pool.connection,
         )
+        self._tombstones = TombstoneWriter(self._context)
         return self
 
     async def __aexit__(
         self, exc_type: type[BaseException] | None, exc: BaseException | None, traceback: TracebackType | None
     ) -> None:
-        self._context = None
-        await self._pool.close()
+        tombstones, self._context, self._tombstones = self._tombstones, None, None
+        try:
+            if tombstones is not None:
+                await tombstones.drain()
+        finally:
+            await self._pool.close()
 
     @asynccontextmanager
     async def lightweight_session(self, *, tenant: str | None = None) -> AsyncGenerator[DocumentSession]:
         """A session that reads and writes. Changes that are not saved are discarded."""
-        yield DocumentSession(self._require_open(), self._tenant(tenant))
+        context, tombstones = self._require_open()
+        yield DocumentSession(context, tombstones, self._tenant(tenant))
 
     @asynccontextmanager
     async def query_session(self, *, tenant: str | None = None) -> AsyncGenerator[QuerySession]:
         """A session that only reads."""
-        yield QuerySession(self._require_open(), self._tenant(tenant))
+        context, _ = self._require_open()
+        yield QuerySession(context, self._tenant(tenant))
 
-    def _require_open(self) -> EventStoreContext:
-        if self._context is None:
+    def _require_open(self) -> tuple[EventStoreContext, TombstoneWriter]:
+        if self._context is None or self._tombstones is None:
             raise ConfigurationError("the store is not open; use it with `async with`")
-        return self._context
+        return self._context, self._tombstones
 
     def _tenant(self, tenant: str | None) -> str:
         if self.options.tenancy is TenancyStyle.SINGLE:
