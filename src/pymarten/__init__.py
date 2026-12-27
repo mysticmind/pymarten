@@ -24,6 +24,7 @@ from pymarten.errors import (
     DocumentNotFoundError,
     DocumentVersionError,
     EmptyEventStreamError,
+    EventNotFoundError,
     MartenError,
     MultipleDocumentsError,
     NoDocumentError,
@@ -55,6 +56,7 @@ from pymarten.events.projections import (
     projects,
 )
 from pymarten.events.query import EventQuery, StreamQuery
+from pymarten.events.rewriting import RewriteCursor, RewriteProgress
 from pymarten.events.side_effects import EventSlice, MessageBatch, MessageMetadata, MessageOutbox
 from pymarten.events.subscriptions import (
     DeadLetterEvent,
@@ -110,6 +112,7 @@ __all__ = [
     "EnumStorage",
     "Event",
     "EventGrouping",
+    "EventNotFoundError",
     "EventProjection",
     "EventQuery",
     "EventRange",
@@ -151,6 +154,8 @@ __all__ = [
     "ProjectionsBehindError",
     "Query",
     "QuerySession",
+    "RewriteCursor",
+    "RewriteProgress",
     "RowChanges",
     "SchemaMigrationError",
     "SchemaMismatchError",

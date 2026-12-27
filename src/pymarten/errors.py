@@ -35,6 +35,14 @@ class UnknownEventTypeError(MartenError):
         self.type_name = type_name
 
 
+class EventNotFoundError(MartenError):
+    """An event that should be changed does not exist, or belongs to another tenant."""
+
+    def __init__(self, sequence: int) -> None:
+        super().__init__(f"There is no event with the sequence number {sequence}.")
+        self.sequence = sequence
+
+
 class EmptyEventStreamError(MartenError):
     """A stream cannot be started without events."""
 

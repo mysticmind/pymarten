@@ -27,6 +27,7 @@ from pymarten.events.context import EventStoreContext
 from pymarten.events.model import Event, NewEvent, PendingStream, StreamState
 from pymarten.events.projections import AggregateSource, ProjectionLifecycle
 from pymarten.events.query import EventQuery, StreamQuery
+from pymarten.events.rewriting import EventChange, write_change
 from pymarten.events.runner import as_stored, fold_onto, open_tables, version_of
 from pymarten.naming import type_alias
 from pymarten.options import StreamIdentity
@@ -261,6 +262,7 @@ class EventStore(QueryEventStore):
         self._archiving: dict[StreamId, bool] = {}
         """The streams to archive, or with `False` to make active again."""
         self._doomed: set[StreamId] = set()
+        self._changes: list[EventChange] = []
 
     def start_stream(
         self,
@@ -317,6 +319,25 @@ class EventStore(QueryEventStore):
         """
         self._check_identity(stream_id)
         self._doomed.add(stream_id)
+
+    def overwrite_event(self, event: Event[Any]) -> None:
+        """Replace the data and headers of a stored event by those of this one, which has the same sequence number::
+
+            session.events.overwrite_event(replace(event, data=corrected))
+
+        This rewrites history. What was built from the event stays as it is until you rebuild it. Properties in the
+        JSON that the class of the event does not have are lost.
+        """
+        self._changes.append(EventChange(event.sequence, event.data, event.headers))
+
+    def completely_replace_event(self, sequence: int, data: BaseModel) -> UUID:
+        """Put another event in the place of a stored one, of which only the stream and version remain.
+
+        Returns its id. The same warnings as for `overwrite_event` apply.
+        """
+        new_id = uuid7()
+        self._changes.append(EventChange(sequence, data, new_id=new_id))
+        return new_id
 
     async def fetch_for_writing[T: BaseModel](
         self, aggregate_type: type[T], stream_id: StreamId, *, expected_version: int | None = None
@@ -419,7 +440,7 @@ class EventStore(QueryEventStore):
 
     async def prepare(self) -> None:
         """Do what cannot be done within the transaction of a save."""
-        if self._pending or self._archiving or self._doomed:
+        if self.is_pending:
             await self._context.prepare()
         if self._pending:
             for projection in self._context.projections.inline:
@@ -433,8 +454,13 @@ class EventStore(QueryEventStore):
         """
         async with connection.cursor() as cursor:
             await self._lock_all(cursor)
+            await self._write_changes(cursor)
             await self._write_archiving(cursor)
             return await self._append_all(cursor, drawn)
+
+    async def _write_changes(self, cursor: AsyncCursor[Any]) -> None:
+        for change in self._changes:
+            await write_change(cursor, self._context, self._tenant_id, change)
 
     async def _lock_all(self, cursor: AsyncCursor[Any]) -> None:
         streams = {stream.id for stream in self._pending if stream.events}
@@ -475,6 +501,7 @@ class EventStore(QueryEventStore):
         """
         async with connection.cursor() as cursor:
             await self._lock_all(cursor)
+            await self._write_changes(cursor)
             appended = await self._append_all(cursor, drawn)
             await self._write_archiving(cursor)
             if appended and self._archiving:
@@ -524,7 +551,7 @@ class EventStore(QueryEventStore):
 
     @property
     def is_pending(self) -> bool:
-        return bool(self._pending or self._archiving or self._doomed)
+        return bool(self._pending or self._archiving or self._doomed or self._changes)
 
     @property
     def has_appends(self) -> bool:
@@ -536,6 +563,7 @@ class EventStore(QueryEventStore):
         self._pending.clear()
         self._archiving.clear()
         self._doomed.clear()
+        self._changes.clear()
 
     async def _check_version(self, cursor: AsyncCursor[Any], stream: PendingStream) -> None:
         query = sql.SQL("select version from {table} where id = %(id)s{tenant}").format(

@@ -24,6 +24,7 @@ class Upcaster:
 class EventRegistry:
     def __init__(self) -> None:
         self._upcasters: dict[str, Upcaster] = {}
+        self._masking_rules: list[tuple[type, Callable[[Any], BaseModel | None]]] = []
         self._by_alias: dict[str, type[BaseModel]] = {}
         self._by_type: dict[type[BaseModel], str] = {}
         self.register(Archived)
@@ -102,6 +103,28 @@ class EventRegistry:
 
     def upcaster_for(self, alias: str) -> Upcaster | None:
         return self._upcasters.get(alias)
+
+    def add_masking_rule[E: BaseModel](self, event_type: type[E], rule: Callable[[E], E | None]) -> None:
+        """Say how to remove protected information from events of this type, or derived from it::
+
+            def forget_name(event: AccountOpened) -> None:
+                event.name = "****"
+
+            store.events.add_masking_rule(AccountOpened, forget_name)
+
+        The rule can change the event, or return another one. Rules only apply when you call
+        `DocumentStore.apply_event_data_masking`. All that fit an event then do.
+        """
+        self._masking_rules.append((event_type, rule))
+
+    def mask(self, data: BaseModel) -> BaseModel | None:
+        """The data without what must be hidden, or `None` if there is no rule for it."""
+        rules = [rule for event_type, rule in self._masking_rules if isinstance(data, event_type)]
+        if not rules:
+            return None
+        for rule in rules:
+            data = rule(data) or data
+        return data
 
     def register_missing(self, types: Iterable[type[BaseModel]]) -> None:
         """Register the event types an aggregate uses, unless their names are taken."""

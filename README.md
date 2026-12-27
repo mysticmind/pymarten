@@ -317,6 +317,10 @@ repeats them.
 An application that only reads must name its event types first: `store.events.register(OrderPlaced, OrderShipped)`.
 When an event type has changed, `store.events.upcast(OldOrderPlaced, OrderPlaced, convert)` reads the old events as new ones.
 
+Stored events can be changed when they must be: `store.apply_event_data_masking` removes personal data,
+`store.rewrite_stored_events` stores old events as they would be stored today, and `session.events.overwrite_event`
+corrects a single one.
+
 ## Listening to changes
 
 A `SessionListener` learns what sessions save, and can add to it first. A `ChangeListener` does the same for the daemon:

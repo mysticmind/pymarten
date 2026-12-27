@@ -1,16 +1,19 @@
 """The entry point: one `DocumentStore` per database and configuration."""
 
-from collections.abc import AsyncGenerator, Collection, Iterable
+from collections.abc import AsyncGenerator, Awaitable, Callable, Collection, Iterable, Mapping
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from datetime import timedelta
 from types import TracebackType
-from typing import Self
+from typing import Any, Self
 from weakref import WeakSet
 
 from psycopg import AsyncConnection, sql
 from psycopg_pool import AsyncConnectionPool
+from pydantic import BaseModel
 
 from pymarten.connection import SessionConnection
+from pymarten.documents.expressions import Predicate
 from pymarten.documents.mapping import DocumentRegistry
 from pymarten.documents.storage import DocumentStorage
 from pymarten.errors import ConfigurationError, SchemaMismatchError, StreamId
@@ -24,6 +27,7 @@ from pymarten.events.daemon import (
 )
 from pymarten.events.projections import ProjectionRegistry
 from pymarten.events.registry import EventRegistry
+from pymarten.events.rewriting import Rewrite, RewriteCursor, RewriteProgress
 from pymarten.events.subscriptions import DeadLetterEvent
 from pymarten.events.tombstones import TombstoneWriter
 from pymarten.listeners import SessionListener
@@ -165,6 +169,70 @@ class DocumentStore:
             query += sql.SQL(" and tenant_id = %(tenant)s")
         async with self._pool.connection() as connection:
             await connection.execute(query, {"sequences": list(sequences), "tenant": tenant and self._tenant(tenant)})
+
+    async def apply_event_data_masking(
+        self, *conditions: Predicate, tenant: str | None = None, headers: Mapping[str, Any] | None = None
+    ) -> int:
+        """Remove protected information from stored events, with the rules of `store.events.add_masking_rule`::
+
+            e = fields(Event)
+            await store.apply_event_data_masking(e.stream_id == customer_id, headers={"masked": "case-17"})
+
+        The conditions use the fields of `Event`, and also find archived and skipped events. Only events with a rule
+        change, and only these get the headers. Returns how many that were. Documents and other projections keep what
+        they were built from until you rebuild them.
+        """
+        if not conditions:
+            raise ConfigurationError("apply_event_data_masking() needs a condition")
+        async with self.lightweight_session(tenant=tenant) as session:
+            count = 0
+            for event in await session.events.query_all_raw_events().include_archived().where(*conditions).to_list():
+                if (data := self.events.mask(event.data)) is not None:
+                    changed = replace(event, data=data, headers={**(event.headers or {}), **(headers or {})} or None)
+                    session.events.overwrite_event(changed)
+                    count += 1
+            await session.save_changes()
+            return count
+
+    async def rewrite_stored_events(
+        self,
+        *event_types: type[BaseModel],
+        transforms: Mapping[type[BaseModel], Callable[[Any], BaseModel]] | None = None,
+        tenant: str | None = None,
+        stop_after: int | None = None,
+        resume_from: RewriteCursor | None = None,
+        batch_size: int = 500,
+        pause: timedelta = timedelta(0),
+        dry_run: bool = False,
+        on_progress: Callable[[RewriteProgress], Awaitable[None]] | None = None,
+    ) -> RewriteProgress:
+        """Store old events in the way they would be stored today::
+
+            await store.rewrite_stored_events(CartOpened)
+            await store.rewrite_stored_events(transforms={PersonMoved: correct_city})
+
+        Events are read as usual, so that this makes an `upcast` permanent. A transform can change them further. Name
+        `BaseModel` for the events of all types. Properties in the JSON that the class of an event does not have are
+        lost, and what was built from the events stays as it is until you rebuild it, so take a backup first.
+
+        Every page is a transaction of its own, and only events that change are written. If this is interrupted, pass
+        the last cursor that `on_progress` was given as `resume_from`, or start again if there are no transforms.
+        `stop_after` is the sequence number of the last event to change.
+        """
+        rewrite = Rewrite(
+            event_types=event_types,
+            transforms=transforms or {},
+            tenant=None if tenant is None else self._tenant(tenant),
+            stop_after=stop_after,
+            batch_size=batch_size,
+            pause=pause,
+            dry_run=dry_run,
+            on_progress=on_progress,
+        )
+        context, _, _ = self._require_open()
+        await context.prepare()
+        async with await AsyncConnection.connect(self._conninfo, autocommit=True) as connection:
+            return await rewrite.run(context, connection, resume_from or RewriteCursor(0))
 
     async def projection_progress(self) -> list[ProjectionProgress]:
         """How far async projections have come, including those of .NET, and the high water mark."""

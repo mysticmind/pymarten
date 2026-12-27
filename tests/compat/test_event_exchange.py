@@ -1,5 +1,6 @@
 """PyMarten and .NET Marten 10.7 share streams, in every configuration."""
 
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from enum import IntEnum
@@ -105,6 +106,27 @@ async def test_python_reads_what_dotnet_wrote(
         OrderShipped(carrier="FedEx"),
         OrderShipped(carrier="DHL"),
     ]
+
+
+async def test_dotnet_reads_events_that_python_changed(
+    dotnet_marten: DotnetMarten, conninfo: str, options: StoreOptions, tenant: str | None, stream_id: StreamId
+) -> None:
+    events = [("order_shipped", {"Carrier": "FedEx"}), ("order_shipped", {"Carrier": "UPS"})]
+    dotnet_marten("append", conninfo, options, tenant=tenant, stream=stream_id, events=events)
+    async with DocumentStore(conninfo, options) as store:
+        store.events.register(OrderPlaced, OrderShipped)
+        async with store.lightweight_session(tenant=tenant) as session:
+            first, second = await session.events.fetch_stream(stream_id)
+            session.events.overwrite_event(replace(first, data=PLACED))
+            session.events.overwrite_event(replace(second, data=OrderShipped(carrier="DHL")))
+            await session.save_changes()
+
+    result = dotnet_marten("read", conninfo, options, tenant=tenant, stream=stream_id)
+    assert [(event["type"], event["data"]) for event in result["events"]] == [
+        ("order_placed", PLACED_JSON),
+        ("order_shipped", {"Carrier": "DHL"}),
+    ]
+    assert result["aggregate"] == {"Total": PLACED.total, "Carrier": "DHL"}
 
 
 async def test_python_refuses_to_start_a_stream_dotnet_started(
