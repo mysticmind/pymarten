@@ -176,6 +176,14 @@ class StoreOptions:
     With `ManagedTenantPartitions`, add tenants before they store anything.
     """
 
+    partition_events_by_tenant: bool = False
+    """Give each tenant partitions for its events and streams, and an event sequence of its own.
+
+    This pays off for many tenants with many events. The daemon then runs each projection once for each tenant, so that
+    none waits for another. It needs `TenancyStyle.CONJOINED`, and `store.storage.add_tenants()` before a tenant can
+    append events. An event store that has events without these partitions cannot get them.
+    """
+
     tag_storage: TagStorage = TagStorage.TABLES
     auto_discover_tag_types: bool = True
     """Whether typed ids of aggregates, and types of fields marked with `EventTag`, are tag types too."""
@@ -198,3 +206,7 @@ class StoreOptions:
         check_schema(self.schema)
         if self.partition_tenants and self.partition_tenants.field is not Metadata.TENANT_ID:
             raise ConfigurationError("the field for `partition_tenants` must be Metadata.TENANT_ID")
+        if self.partition_events_by_tenant and self.tenancy is not TenancyStyle.CONJOINED:
+            raise ConfigurationError("`partition_events_by_tenant` needs tenancy=TenancyStyle.CONJOINED")
+        if self.partition_events_by_tenant and self.partition_archived_streams:
+            raise ConfigurationError("`partition_events_by_tenant` excludes `partition_archived_streams`")

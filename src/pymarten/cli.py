@@ -41,6 +41,7 @@ from pymarten.events.parking import ParkedIdentity, ParkedOutcome
 from pymarten.events.projections import AggregateSource
 from pymarten.events.stepping import AggregateStep
 from pymarten.events.subscriptions import Subscription
+from pymarten.health import partitions_of
 from pymarten.naming import type_alias
 from pymarten.options import DEFAULT_TENANT, StreamIdentity, TenancyStyle
 from pymarten.schema.storage import MartenStorage
@@ -270,10 +271,19 @@ def _kind(projection: object) -> str:
     return "subscription" if isinstance(projection, Subscription) else type(projection).__name__
 
 
-async def _advance(stores: Sequence[tuple[str, DocumentStore]]) -> None:
+async def _partitions(store: DocumentStore, options: Namespace) -> list[str | None]:
+    """The chosen tenants, if each has its own sequence of events. Otherwise only `None`, for the whole store."""
+    if store.options.partition_events_by_tenant and options.tenant:
+        return [options.tenant]
+    return await partitions_of(store)
+
+
+async def _advance(stores: Sequence[tuple[str, DocumentStore]], options: Namespace) -> None:
     for name, store in stores:
-        result = await store.advance_high_water_mark_to_latest()
-        print(f"{name}: the high water mark went from {result.previous} to {result.mark}")
+        for tenant in await _partitions(store, options):
+            result = await store.advance_high_water_mark_to_latest(tenant=tenant)
+            whose = "" if tenant is None else f" of tenant {tenant}"
+            print(f"{name}: the high water mark{whose} went from {result.previous} to {result.mark}")
 
 
 async def _run_projections(store: Store, options: Namespace) -> bool:
@@ -289,14 +299,14 @@ async def _run_projections(store: Store, options: Namespace) -> bool:
             # This also finds databases that are added later.
             async with store:
                 if options.advance:
-                    await _advance([(each.database or "", each) for each in await store.databases()])
+                    await _advance([(each.database or "", each) for each in await store.databases()], options)
                 async with store.projection_daemon(settings):
                     print("Running. Press CTRL + C to stop.", flush=True)
                     await stop.wait()
             return True
         async with _open(store, options) as stores:
             if options.advance:
-                await _advance(stores)
+                await _advance(stores, options)
             daemons = [each.projection_daemon(settings) for _, each in stores]
             try:
                 for daemon in daemons:
@@ -319,22 +329,28 @@ async def _rebuild(store: Store, options: Namespace) -> bool:
     succeeded = True
     async with _open(store, options) as stores:
         if options.advance:
-            await _advance(stores)
+            await _advance(stores, options)
         for database, each in stores:
             daemon, limit = each.projection_daemon(), asyncio.Semaphore(options.max_concurrent)
-            rebuilds = (_rebuild_one(daemon, database, name, limit, options.shard_timeout) for name in names)
+            tenant = options.tenant if each.options.partition_events_by_tenant else None
+            rebuilds = (_rebuild_one(daemon, database, name, limit, options.shard_timeout, tenant) for name in names)
             succeeded &= all(await asyncio.gather(*rebuilds))
     return succeeded
 
 
 async def _rebuild_one(
-    daemon: ProjectionDaemon, database: str, name: str, limit: asyncio.Semaphore, longest: timedelta
+    daemon: ProjectionDaemon,
+    database: str,
+    name: str,
+    limit: asyncio.Semaphore,
+    longest: timedelta,
+    tenant: str | None,
 ) -> bool:
     async with limit:
         start = time.perf_counter()
         try:
             async with asyncio.timeout(longest.total_seconds()):
-                await daemon.rebuild(name)
+                await daemon.rebuild(name, tenant=tenant)
         except TimeoutError:
             print(f"{database}: {name} took longer than {longest}", file=sys.stderr)
         except Exception as error:
@@ -360,16 +376,20 @@ async def _floor(store: Store, options: Namespace) -> bool:
             if not await _confirmed(f"{action} the floor of {names[0]} in {where}", options):
                 return False
             for _, each in stores:
-                floor = None if options.clear else options.set
-                if options.pin_current:
-                    floor = (await each.fetch_event_store_statistics()).event_sequence_number
-                await each.set_projection_floor(names[0], floor)
-        rows = []
+                for tenant in await _partitions(each, options):
+                    floor = None if options.clear else options.set
+                    if options.pin_current and tenant is None:
+                        floor = (await each.fetch_event_store_statistics()).event_sequence_number
+                    elif options.pin_current:
+                        floor = (await each.preview_high_water_advance(tenant=tenant)).ceiling
+                    await each.set_projection_floor(names[0], floor, tenant=tenant)
+        rows: list[list[object]] = []
         for database, each in stores:
-            floors = [await each.fetch_projection_floor(name) for name in names]
-            rows += [
-                [database, name, "none" if floor is None else floor] for name, floor in zip(names, floors, strict=True)
-            ]
+            for tenant in await _partitions(each, options):
+                for name in names:
+                    floor = await each.fetch_projection_floor(name, tenant=tenant)
+                    whose = name if tenant is None else f"{name} of {tenant}"
+                    rows.append([database, whose, "none" if floor is None else floor])
     _table(["Database", "Projection", "Start floor"], rows)
     return True
 
@@ -452,7 +472,7 @@ async def _marten(store: Store, options: Namespace) -> bool:
                 await each.reset_all_data()
                 print(f"{name}: deleted all data, and stored the initial data")
         if options.advance:
-            await _advance(stores)
+            await _advance(stores, options)
     return True
 
 

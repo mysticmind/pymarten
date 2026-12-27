@@ -47,6 +47,7 @@ from pymarten.events.progress import (
     count_events,
     first_events_after,
     last_issued,
+    partitions,
     read_floor,
     read_progress,
     wait_for_all,
@@ -63,6 +64,7 @@ from pymarten.listeners import SessionListener
 from pymarten.metadata import SessionMetadata
 from pymarten.options import DEFAULT_TENANT, AutoCreate, StoreOptions, TenancyStyle
 from pymarten.schema.storage import MartenStorage, update_event_store
+from pymarten.schema.tenants import registered_tenants
 from pymarten.schema.validation import EventSchema, inspect_schema
 from pymarten.serialization import JsonSerializer
 from pymarten.session import DocumentSession, QuerySession
@@ -296,9 +298,12 @@ class DocumentStore:
 
         Aggregates, projections, subscriptions and `fetch_stream` then ignore them. Documents that have been built
         from them stay as they are until you repair them, for example with `rebuild_single_stream`. With a tenant,
-        only events of that tenant are marked.
+        only events of that tenant are marked. With `partition_events_by_tenant`, that is required, because each tenant
+        has events with the same numbers.
         """
         context, _, _ = self._require_open()
+        if tenant is None and self.options.partition_events_by_tenant:
+            raise ConfigurationError("name the tenant, because each has events with these sequence numbers")
         await context.prepare()
         query = sql.SQL("update {} set is_skipped = true where seq_id = any(%(sequences)s)").format(
             context.table("mt_events")
@@ -355,8 +360,11 @@ class DocumentStore:
 
         Every page is a transaction of its own, and only events that change are written. If this is interrupted, pass
         the last cursor that `on_progress` was given as `resume_from`, or start again if there are no transforms.
-        `stop_after` is the sequence number of the last event to change.
+        `stop_after` is the sequence number of the last event to change. With `StoreOptions.partition_events_by_tenant`,
+        it needs a `tenant`.
         """
+        if stop_after is not None:
+            self._check_names_tenant(tenant)
         rewrite = Rewrite(
             event_types=event_types,
             transforms=transforms or {},
@@ -512,10 +520,13 @@ class DocumentStore:
         """Count the events and streams of all tenants, with those that are archived. This can be slow."""
         context, _, _ = self._require_open()
         await context.prepare()
+        last = sql.SQL("(select last_value from {})").format(context.table("mt_events_sequence"))
+        if self.options.partition_events_by_tenant:
+            last = sql.SQL("(select coalesce(max(seq_id), 0) from {})").format(context.table("mt_events"))
         query = sql.SQL(
             "select (select count(*) from {}) as event_count, (select count(*) from {}) as stream_count,"
-            " last_value as event_sequence_number from {}"
-        ).format(*map(context.table, ("mt_events", "mt_streams", "mt_events_sequence")))
+            " {} as event_sequence_number"
+        ).format(context.table("mt_events"), context.table("mt_streams"), last)
         async with self._pool.connection() as connection, connection.cursor(row_factory=dict_row) as cursor:
             [row] = await (await cursor.execute(query)).fetchall()
             return EventStoreStatistics(**row)
@@ -553,24 +564,50 @@ class DocumentStore:
         async with self._pool.connection() as connection:
             return await fetch_index_usage(connection, self.options.schema, table)
 
-    async def preview_high_water_advance(self) -> HighWaterPreview:
+    async def preview_high_water_advance(self, *, tenant: str | None = None) -> HighWaterPreview:
         """What `advance_high_water_mark_to_latest` would do now, without doing it."""
         context, _, _ = self._require_open()
         await context.prepare()
         async with self._pool.connection() as connection:
-            return await HighWaterDetector(context, timedelta(0), []).preview(connection)
+            return await self._detector(context, tenant).preview(connection)
 
-    async def advance_high_water_mark_to_latest(self, *, expected: int | None = None) -> HighWaterAdvance:
+    async def advance_high_water_mark_to_latest(
+        self, *, tenant: str | None = None, expected: int | None = None
+    ) -> HighWaterAdvance:
         """Let daemons take all events up to the last one as complete.
 
         This saves the first daemon of a large event store the search for missing events. An event that is being saved
         meanwhile can be lost to projections, so do this while nothing is appended. Nothing happens if the mark is not
         the `expected` one, such as that of `preview_high_water_advance`.
+
+        With `StoreOptions.partition_events_by_tenant`, each tenant has a mark, so this needs a tenant.
         """
         context, _, _ = self._require_open()
         await context.prepare()
         async with await AsyncConnection.connect(self._conninfo, autocommit=True) as connection:
-            return await HighWaterDetector(context, timedelta(0), []).jump(connection, expected)
+            return await self._detector(context, tenant).jump(connection, expected)
+
+    def _detector(self, context: EventStoreContext, tenant: str | None) -> HighWaterDetector:
+        return HighWaterDetector(context, timedelta(0), [], tenant=self._partition(tenant))
+
+    def _partition(self, tenant: str | None) -> str | None:
+        """The tenant whose own sequence, marks and floors are meant, or `None` in a store that has only one."""
+        self._check_names_tenant(tenant)
+        if self.options.partition_events_by_tenant and tenant is not None:
+            return self._tenant(tenant)
+        if tenant is not None:
+            raise ConfigurationError("tenants only have this of their own with partition_events_by_tenant=True")
+        return None
+
+    def _check_names_tenant(self, tenant: str | None) -> None:
+        if tenant is None and self.options.partition_events_by_tenant:
+            raise ConfigurationError("name the tenant, because each has an event sequence of its own")
+
+    async def fetch_tenants(self) -> dict[str, str]:
+        """The tenants that `store.storage.add_tenants` has given partitions, with the ends of the names of these."""
+        self._require_open()
+        async with self._pool.connection() as connection:
+            return await registered_tenants(connection, self.options)
 
     async def projection_progress(self) -> list[ProjectionProgress]:
         """How far async projections have come, including those of .NET, and the high water mark.
@@ -607,34 +644,43 @@ class DocumentStore:
         context, _, _ = self._require_open()
         if not projections:
             raise ValueError("name the projections to wait for")
-        names = {shard_name(context.projections.find_async(each)): None for each in projections}
+        partition = context.partition_of(position.tenant_id) if position.tenant_id is not None else None
+        if partition is None and self.options.partition_events_by_tenant:
+            raise ConfigurationError("the position needs a tenant, because each has an event sequence of its own")
+        names = {shard_name(context.projections.find_async(each), partition): None for each in projections}
         return await wait_for_position(
             context, position, names, timeout, lambda: {name: state for name, (state, _) in self._states().items()}
         )
 
     async def projection_statuses(self) -> list[ProjectionStatus]:
-        """What the daemons of this process do with each registered projection. This starts none."""
+        """What the daemons of this process do with each registered projection. This starts none.
+
+        With `StoreOptions.partition_events_by_tenant`, there is one entry for each projection and tenant.
+        """
         context, _, _ = self._require_open()
         progress = {row.name: row.sequence for row in await read_progress(context)}
         async with context.connect() as connection:
-            head = await last_issued(context, connection)
+            heads = {
+                tenant: await last_issued(context, connection, tenant)
+                for tenant in await partitions(context, connection)
+            }
         states = self._states()
-        result = []
-        for lifecycle, projection in context.projections.stored:
-            name = shard_name(projection)
-            state, error = states.get(name, (ShardState.UNKNOWN, None))
-            result.append(
-                ProjectionStatus(
-                    name=projection.name,
-                    lifecycle=lifecycle,
-                    shard_name=name,
-                    state=state,
-                    processed_sequence=progress.get(name, 0) if lifecycle is ProjectionLifecycle.ASYNC else 0,
-                    event_store_sequence=head,
-                    error=error,
-                )
+        return [
+            ProjectionStatus(
+                name=projection.name,
+                lifecycle=lifecycle,
+                shard_name=name,
+                state=state,
+                processed_sequence=progress.get(name, 0) if lifecycle is ProjectionLifecycle.ASYNC else 0,
+                event_store_sequence=head,
+                error=error,
+                tenant_id=tenant,
             )
-        return result
+            for lifecycle, projection in context.projections.stored
+            for tenant, head in heads.items()
+            for name in [shard_name(projection, tenant)]
+            for state, error in [states.get(name, (ShardState.UNKNOWN, None))]
+        ]
 
     def _states(self) -> dict[str, tuple[ShardState, Exception | None]]:
         return {name: state for daemon in self._daemons for name, state in daemon.states.items()}
@@ -654,14 +700,21 @@ class DocumentStore:
         """
         return await count_events(self._require_open()[0], spans)
 
-    async def fetch_projection_floor(self, projection: str | type) -> int | None:
-        """The event after which an async projection or subscription starts, if this is stored in the database."""
+    async def fetch_projection_floor(self, projection: str | type, *, tenant: str | None = None) -> int | None:
+        """The event after which an async projection or subscription starts, if this is stored in the database.
+
+        With `StoreOptions.partition_events_by_tenant`, each tenant has its own.
+        """
         context, _, _ = self._require_open()
         await context.prepare()
         async with context.connect() as connection:
-            return await read_floor(context, connection, context.projections.find_async(projection).name)
+            return await read_floor(
+                context, connection, context.projections.find_async(projection).name, self._partition(tenant)
+            )
 
-    async def set_projection_floor(self, projection: str | type, floor: int | None) -> None:
+    async def set_projection_floor(
+        self, projection: str | type, floor: int | None, *, tenant: str | None = None
+    ) -> None:
         """Let an async projection or subscription, in all of its versions, only see the events after this one.
 
         This wins over its `start_from`, and holds for rebuilds. It applies from the next start of a daemon, and to a
@@ -670,7 +723,9 @@ class DocumentStore:
         context, _, _ = self._require_open()
         await context.prepare()
         async with context.connect() as connection:
-            await write_floor(context, connection, context.projections.find_async(projection).name, floor)
+            await write_floor(
+                context, connection, context.projections.find_async(projection).name, floor, self._partition(tenant)
+            )
 
     async def _open_event_store(self) -> EventSchema:
         async with await AsyncConnection.connect(self._conninfo) as connection:

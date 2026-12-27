@@ -231,6 +231,12 @@ With `StoreOptions(partition_tenants=ManagedTenantPartitions())`, each tenant ha
 with `await store.storage.add_tenants(["acme", "globex"])` before they store anything, at any time.
 `store.clean.delete_all_tenant_data("acme")` deletes all documents and events of a tenant, with or without partitions.
 
+`StoreOptions(tenancy=TenancyStyle.CONJOINED, partition_events_by_tenant=True)` does the same for the events, which is
+`UseTenantPartitionedEvents` in .NET. Every tenant then has a sequence of its own, so no tenant waits for the events of
+another, and the daemon keeps the progress of each projection for every tenant. Whatever takes a sequence number needs the
+tenant too, and `daemon.rebuild(Order, tenant="acme")` rebuilds the documents of one. Decide this before the first event:
+an event store that exists cannot be split, only copied into a new one.
+
 ## Events
 
 | To | Write |
@@ -632,7 +638,7 @@ latter, for when an application starts.
 
 ## Not there yet
 
-Event stores with partitions for tenants.
+Pools of databases that .NET assigns tenants to by itself (sharded tenancy), and projections that are global in .NET.
 
 ## Development
 

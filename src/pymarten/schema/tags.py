@@ -37,7 +37,7 @@ def with_tags(script: str, options: StoreOptions, tags: Iterable[TagType]) -> st
     script = _replace(script, _LAST_PARAMETER, parameters + _LAST_PARAMETER)
     inserts = "".join(_insert(tag, conjoined=conjoined) for tag in types)
     script = _replace(script, _END_OF_LOOP, inserts + _END_OF_LOOP)
-    tables = [_table(tag, conjoined=conjoined, partitioned=options.partition_archived_streams) for tag in types]
+    tables = [_table(tag, options) for tag in types]
     return script + "".join(tables) + _VERSIONS
 
 
@@ -57,9 +57,11 @@ def _insert(tag: TagType, *, conjoined: bool) -> str:
     )
 
 
-def _table(tag: TagType, *, conjoined: bool, partitioned: bool) -> str:
+def _table(tag: TagType, options: StoreOptions) -> str:
+    conjoined, partitioned = options.tenancy is TenancyStyle.CONJOINED, options.partition_archived_streams
     column, key = ("tenant_id varchar NOT NULL DEFAULT '*DEFAULT*',", "tenant_id, ") if conjoined else ("", "")
     archived, by_flag = ("seq_id, is_archived", "_is_archived") if partitioned else ("seq_id", "")
+    event = "seq_id, tenant_id" if options.partition_events_by_tenant else archived
     foreign_key = shorten(f"fkey_{tag.table}_seq_id{by_flag}")
     body = f"""
     value {tag.column_type} NOT NULL,
@@ -71,7 +73,7 @@ def _table(tag: TagType, *, conjoined: bool, partitioned: bool) -> str:
     return f"""
 {";\n".join(create)};
 ALTER TABLE public.{tag.table} ADD CONSTRAINT {foreign_key}
-    FOREIGN KEY ({archived}) REFERENCES public.mt_events({archived});
+    FOREIGN KEY ({event}) REFERENCES public.mt_events({event});
 CREATE INDEX {shorten(f"idx_{tag.table}_seq_id")} ON public.{tag.table} USING btree (seq_id);
 """
 

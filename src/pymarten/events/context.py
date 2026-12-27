@@ -13,14 +13,23 @@ from psycopg.rows import DictRow
 from pydantic import BaseModel
 
 from pymarten.connection import Connect
-from pymarten.errors import ConfigurationError, MartenError, SchemaMismatchError, SerializationError
+from pymarten.errors import (
+    NO_PARTITION,
+    ConfigurationError,
+    MartenError,
+    SchemaMismatchError,
+    SerializationError,
+    UnknownTenantError,
+)
 from pymarten.events.model import Event, NewEvent, StreamState, SyntheticEvent, blame, label
 from pymarten.events.projections import ProjectionRegistry
 from pymarten.events.registry import EventRegistry
 from pymarten.events.tags import Tag, TagTypes, tag_fields, text_of
 from pymarten.options import StoreOptions, TagStorage, TenancyStyle
 from pymarten.schema.creation import table_exists
+from pymarten.schema.partitions import tenant_sequence
 from pymarten.schema.tags import HSTORE_PARAMETER
+from pymarten.schema.tenants import registered_tenants
 from pymarten.schema.validation import EventSchema, unknown_tags
 from pymarten.serialization import JsonSerializer
 
@@ -112,8 +121,21 @@ class EventStoreContext:
     def conjoined(self) -> bool:
         return self.options.tenancy is TenancyStyle.CONJOINED
 
+    def partition_of(self, tenant: str) -> str | None:
+        """The tenant, if its events have their own sequence, and projections their own progress for it."""
+        return tenant if self.options.partition_events_by_tenant else None
+
     def table(self, name: str) -> sql.Identifier:
         return sql.Identifier(self.options.schema, name)
+
+    async def sequence_of(self, connection: AsyncConnection[Any], tenant: str) -> sql.Identifier:
+        """The sequence that numbers the events of a tenant."""
+        if not self.options.partition_events_by_tenant:
+            return self.table("mt_events_sequence")
+        suffix = (await registered_tenants(connection, self.options)).get(tenant)
+        if suffix is None:
+            raise UnknownTenantError(tenant, NO_PARTITION)
+        return self.table(tenant_sequence(suffix))
 
     async def has_table(self, connection: AsyncConnection[Any], name: str) -> bool:
         """Whether the schema has a table that early versions of Marten 10 did not create."""

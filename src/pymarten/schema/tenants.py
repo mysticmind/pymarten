@@ -8,12 +8,12 @@ from uuid import UUID
 
 from psycopg import AsyncConnection, sql
 
-from pymarten.errors import ConfigurationError
+from pymarten.errors import NO_PARTITION, ConfigurationError, SchemaMismatchError, UnknownTenantError
 from pymarten.naming import MAX_IDENTIFIER
 from pymarten.options import AutoCreate, StoreOptions
 from pymarten.partitioning import ManagedTenantPartitions
 from pymarten.schema.migration import SchemaPart, bring_up_to_date
-from pymarten.schema.partitions import listed_values
+from pymarten.schema.partitions import BY_TENANT, EVENT_TABLES, listed_values, tenant_sequence
 from pymarten.schema.snapshot import TEMPORARY
 
 TENANTS_TABLE = "mt_tenant_partitions"
@@ -37,9 +37,9 @@ where p.relnamespace = (select oid from pg_namespace where nspname = %s) and p.r
 def tenant_registry(options: StoreOptions) -> dict[str, SchemaPart]:
     """The table with the tenants, by its schema, if the store has one."""
     managed = options.partition_tenants
-    if not isinstance(managed, ManagedTenantPartitions):
-        return {}
-    return {managed.schema or options.schema: _TABLE}
+    if isinstance(managed, ManagedTenantPartitions):
+        return {managed.schema or options.schema: _TABLE}
+    return {options.schema: _TABLE} if options.partition_events_by_tenant else {}
 
 
 async def registered_tenants(connection: AsyncConnection[Any], options: StoreOptions) -> dict[str, str]:
@@ -56,6 +56,22 @@ async def registered_tenants(connection: AsyncConnection[Any], options: StoreOpt
             table = sql.Identifier(schema, TENANTS_TABLE)
             return dict(await (await connection.execute(query.format(table))).fetchall())
     return {}
+
+
+async def hold_tenant(connection: AsyncConnection[Any], options: StoreOptions, tenant: str) -> None:
+    """Make sure that a tenant has partitions, and is not removed until the transaction ends."""
+    for schema in tenant_registry(options):
+        query = sql.SQL("select from {} where partition_value = %s for key share")
+        cursor = await connection.execute(query.format(sql.Identifier(schema, TENANTS_TABLE)), (tenant,))
+        if await cursor.fetchone() is None:
+            raise UnknownTenantError(tenant, NO_PARTITION)
+
+
+async def _take_tenants(connection: AsyncConnection[Any], options: StoreOptions, tenants: Collection[str]) -> None:
+    """Wait for daemons that work for these tenants. This comes first, so that nobody waits for each other."""
+    for schema in tenant_registry(options):
+        query = sql.SQL("select from {} where partition_value = any(%s) order by partition_value for update")
+        await connection.execute(query.format(sql.Identifier(schema, TENANTS_TABLE)), (list(tenants),))
 
 
 async def open_registry(
@@ -92,6 +108,22 @@ def check_suffixes(suffixes: Collection[str], tables: Collection[str]) -> None:
         )
 
 
+async def check_can_partition(connection: AsyncConnection[Any], options: StoreOptions) -> None:
+    """Refuse to split the tables of events that others have made without partitions."""
+    query = """
+        select c.relname from pg_class c where c.relnamespace = (select oid from pg_namespace where nspname = %s)
+        and c.relname = any(%s) and coalesce(pg_get_partkeydef(c.oid), '') <> %s order by 1
+    """
+    if not options.partition_events_by_tenant:
+        return
+    rows = await (await connection.execute(query, (options.schema, list(EVENT_TABLES), BY_TENANT))).fetchall()
+    if rows:
+        raise SchemaMismatchError(
+            f"{' and '.join(name for (name,) in rows)} in schema {options.schema!r} cannot be split by tenant, because"
+            " each tenant has its own sequence then; copy the events into a new event store"
+        )
+
+
 async def register_tenants(
     connection: AsyncConnection[Any], options: StoreOptions, tenants: Mapping[str, str], tables: Sequence[str]
 ) -> None:
@@ -115,6 +147,14 @@ async def drop_partitions(
 ) -> None:
     """Remove partitions with all that is in them, and their tenants. Tables that refer to others come first."""
     lowered = {suffix.lower() for suffix in suffixes}
+    registered = await registered_tenants(connection, options)
+    gone = [tenant for tenant, suffix in registered.items() if suffix.lower() in lowered]
+    await _take_tenants(connection, options, gone)
+    if options.partition_events_by_tenant:
+        # What belongs to events has no partitions, but can refer to them.
+        for table in tables:
+            if table not in EVENT_TABLES and not table.startswith("mt_doc_"):
+                await _delete_rows(connection, options, table, gone)
     found: dict[str, list[str]] = defaultdict(list)
     for table, partition, _ in await (await connection.execute(_PARTITIONS, (options.schema, list(tables)))).fetchall():
         if partition.removeprefix(f"{table}_") in lowered:
@@ -133,6 +173,32 @@ async def drop_partitions(
             ),
             (list(lowered),),
         )
+    if options.partition_events_by_tenant:
+        await _forget_progress(connection, options, gone)
+        for suffix in {registered[tenant] for tenant in gone}:
+            sequence = sql.Identifier(options.schema, tenant_sequence(suffix))
+            await connection.execute(sql.SQL("drop sequence if exists {}").format(sequence))
+
+
+async def _delete_rows(
+    connection: AsyncConnection[Any], options: StoreOptions, table: str, tenants: Collection[str]
+) -> None:
+    query = sql.SQL("delete from {} where tenant_id = any(%s)").format(sql.Identifier(options.schema, table))
+    await connection.execute(query, (list(tenants),))
+
+
+async def _forget_progress(connection: AsyncConnection[Any], options: StoreOptions, tenants: Collection[str]) -> None:
+    """Delete how far projections have come for tenants, whose events would start from 1 again."""
+    table = sql.Identifier(options.schema, "mt_event_progression")
+    rows = await (await connection.execute(sql.SQL("select name from {}").format(table))).fetchall()
+    names = [name for (name,) in rows if _tenant_of_progress(name) in tenants]
+    await connection.execute(sql.SQL("delete from {} where name = any(%s)").format(table), (names,))
+
+
+def _tenant_of_progress(name: str) -> str | None:
+    """Whose progress this is: `HighWaterMark:acme`, `Orders:All:acme` or `Orders:V2:All:acme`."""
+    found = re.fullmatch(r"(?:HighWaterMark|[^:]+(?::V\d+)?:(?!V\d+:)[^:]+):(.+)", name, re.DOTALL)
+    return found and found[1]
 
 
 _TENANT_TABLES = r"""
@@ -165,14 +231,16 @@ async def delete_tenant(connection: AsyncConnection[Any], options: StoreOptions,
     tables = await tables_of_tenants(connection, options.schema)
     tenants = await registered_tenants(connection, options)
     if (suffix := tenants.pop(tenant, None)) is not None:
+        await _take_tenants(connection, options, [tenant])
         if suffix.lower() not in {other.lower() for other in tenants.values()}:
             await drop_partitions(connection, options, [suffix], tables)
         for schema in tenant_registry(options):
             table = sql.Identifier(schema, TENANTS_TABLE)
             await connection.execute(sql.SQL("delete from {} where partition_value = %s").format(table), (tenant,))
     for name in tables:
-        table = sql.Identifier(options.schema, name)
-        await connection.execute(sql.SQL("delete from {} where tenant_id = %s").format(table), (tenant,))
+        await _delete_rows(connection, options, name, [tenant])
+    if options.partition_events_by_tenant and tables:
+        await _forget_progress(connection, options, [tenant])
     return tables
 
 
@@ -182,3 +250,12 @@ def bounds_of(tenants: Mapping[str, str]) -> dict[str, list[str]]:
     for tenant, suffix in tenants.items():
         result[suffix.lower()].append(tenant)
     return dict(result)
+
+
+def tenant_bounds(tenants: Mapping[str, str]) -> dict[str, str]:
+    """What belongs in each partition, as PostgreSQL wants it."""
+
+    def quoted(tenant: str) -> str:
+        return "'" + tenant.replace("'", "''") + "'"
+
+    return {name: f"FOR VALUES IN ({', '.join(map(quoted, group))})" for name, group in bounds_of(tenants).items()}

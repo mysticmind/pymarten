@@ -27,6 +27,7 @@ from pymarten.events.base import shard_name
 from pymarten.events.context import EventStoreContext
 from pymarten.events.model import blamed_event
 from pymarten.events.projections import ProjectionLifecycle
+from pymarten.schema.tenants import registered_tenants
 
 _POLLING = 0.1
 _FLOORS = "mt_event_projection_floors"
@@ -129,6 +130,8 @@ class ProjectionStatus:
     event_store_sequence: int
     """The last event in the store."""
     error: Exception | None
+    tenant_id: str | None = None
+    """Whose events this is about, if each tenant has a sequence of its own."""
 
 
 class WaitOutcome(Enum):
@@ -182,23 +185,36 @@ async def read_progress(context: EventStoreContext) -> list[ProjectionProgress]:
         ]
 
 
+async def partitions(context: EventStoreContext, connection: AsyncConnection[Any]) -> list[str | None]:
+    """The tenants whose events have a sequence of their own, or only `None`, which stands for all events."""
+    if not context.options.partition_events_by_tenant:
+        return [None]
+    return [*await registered_tenants(connection, context.options)]
+
+
 async def wait_for_all(context: EventStoreContext, limit: timedelta) -> None:
     """Wait until all async projections have applied the events that are stored now."""
-    names = {shard_name(projection) for projection in context.projections.asynchronous}
     await context.prepare()
     async with context.connect() as connection:
-        target = await last_event(context, connection)
+        targets = {
+            shard_name(projection, tenant): last
+            for tenant in await partitions(context, connection)
+            for last in [await last_event(context, connection, tenant)]
+            for projection in context.projections.asynchronous
+        }
     behind: dict[str, int] = {}
     try:
         async with asyncio.timeout(limit.total_seconds()):
             while True:
                 progress = {row.name: row.sequence for row in await read_progress(context)}
-                behind = {name: progress.get(name, 0) for name in sorted(names) if progress.get(name, 0) < target}
+                behind = {
+                    name: progress.get(name, 0) for name in sorted(targets) if progress.get(name, 0) < targets[name]
+                }
                 if not behind:
                     return
                 await asyncio.sleep(_POLLING)
     except TimeoutError:
-        raise ProjectionsBehindError(target, behind) from None
+        raise ProjectionsBehindError(max(targets[name] for name in behind), behind) from None
 
 
 async def wait_for_position(
@@ -327,81 +343,101 @@ async def count_events(context: EventStoreContext, spans: Sequence[EventSpan]) -
         return await cursor.fetchall()
 
 
-async def read_floor(context: EventStoreContext, connection: AsyncConnection[Any], name: str) -> int | None:
+async def read_floor(
+    context: EventStoreContext, connection: AsyncConnection[Any], name: str, tenant: str | None = None
+) -> int | None:
     """The event after which a projection starts, if someone stored that in the database."""
     if not await context.has_table(connection, _FLOORS):
         return None
-    query = sql.SQL("select floor from {} where name = %s and tenant_id = ''").format(context.table(_FLOORS))
+    query = sql.SQL("select floor from {} where name = %s and tenant_id = %s").format(context.table(_FLOORS))
     async with connection.cursor(row_factory=scalar_row) as cursor:
-        await cursor.execute(query, (name,))
+        await cursor.execute(query, (name, tenant or ""))
         floor: int | None = await cursor.fetchone()
     return floor
 
 
-async def pin_floor(context: EventStoreContext, connection: AsyncConnection[Any], name: str, floor: int) -> int | None:
+async def pin_floor(
+    context: EventStoreContext, connection: AsyncConnection[Any], name: str, floor: int, tenant: str | None = None
+) -> int | None:
     """Store where a projection starts, unless that is known. Returns the result, which can be from another process."""
-    query = sql.SQL("insert into {} (name, tenant_id, floor) values (%s, '', %s) on conflict do nothing")
-    await connection.execute(query.format(context.table(_FLOORS)), (name, floor))
+    query = sql.SQL("insert into {} (name, tenant_id, floor) values (%s, %s, %s) on conflict do nothing")
+    await connection.execute(query.format(context.table(_FLOORS)), (name, tenant or "", floor))
     # Not in one statement, which would not see the floor of another process that was faster.
-    return await read_floor(context, connection, name)
+    return await read_floor(context, connection, name, tenant)
 
 
-async def pin_mark(context: EventStoreContext, connection: AsyncConnection[Any], key: str, mark: int) -> int:
+async def pin_mark(
+    context: EventStoreContext, connection: AsyncConnection[Any], key: str, mark: int, tenant: str | None = None
+) -> int:
     """Store a place in the event sequence under a name, unless there is one. Returns the one that is stored."""
     if not await context.has_table(connection, _MARKS):
         raise ConfigurationError(f"the event store has no table {_MARKS}; update it with a current version of .NET")
     table = context.table(_MARKS)
-    query = sql.SQL("insert into {} (name, tenant_id, mark) values (%s, '', %s) on conflict do nothing").format(table)
-    await connection.execute(query, (key, mark))
+    query = sql.SQL("insert into {} (name, tenant_id, mark) values (%s, %s, %s) on conflict do nothing").format(table)
+    await connection.execute(query, (key, tenant or "", mark))
     async with connection.cursor(row_factory=scalar_row) as cursor:
-        await cursor.execute(sql.SQL("select mark from {} where name = %s and tenant_id = ''").format(table), (key,))
+        find = sql.SQL("select mark from {} where name = %s and tenant_id = %s").format(table)
+        await cursor.execute(find, (key, tenant or ""))
         return int(await cursor.fetchone() or 0)
 
 
-async def read_mark(context: EventStoreContext, connection: AsyncConnection[Any], key: str) -> int | None:
+async def read_mark(
+    context: EventStoreContext, connection: AsyncConnection[Any], key: str, tenant: str | None = None
+) -> int | None:
     """The place in the event sequence that is stored under a name."""
     if not await context.has_table(connection, _MARKS):
         return None
-    query = sql.SQL("select mark from {} where name = %s and tenant_id = ''").format(context.table(_MARKS))
+    query = sql.SQL("select mark from {} where name = %s and tenant_id = %s").format(context.table(_MARKS))
     async with connection.cursor(row_factory=scalar_row) as cursor:
-        await cursor.execute(query, (key,))
+        await cursor.execute(query, (key, tenant or ""))
         mark = await cursor.fetchone()
         return None if mark is None else int(mark)
 
 
-async def write_mark(context: EventStoreContext, connection: AsyncConnection[Any], key: str, mark: int) -> None:
+async def write_mark(
+    context: EventStoreContext, connection: AsyncConnection[Any], key: str, mark: int, tenant: str | None = None
+) -> None:
     """Store a place in the event sequence under a name, in the place of any other."""
-    await pin_mark(context, connection, key, mark)
-    query = sql.SQL("update {} set mark = %s where name = %s and tenant_id = ''").format(context.table(_MARKS))
-    await connection.execute(query, (mark, key))
+    await pin_mark(context, connection, key, mark, tenant)
+    query = sql.SQL("update {} set mark = %s where name = %s and tenant_id = %s").format(context.table(_MARKS))
+    await connection.execute(query, (mark, key, tenant or ""))
 
 
 async def write_floor(
-    context: EventStoreContext, connection: AsyncConnection[Any], name: str, floor: int | None
+    context: EventStoreContext,
+    connection: AsyncConnection[Any],
+    name: str,
+    floor: int | None,
+    tenant: str | None = None,
 ) -> None:
     if not await context.has_table(connection, _FLOORS):
         raise ConfigurationError(f"the event store has no table {_FLOORS}; update it with a current version of .NET")
     table = context.table(_FLOORS)
     if floor is None:
-        await connection.execute(sql.SQL("delete from {} where name = %s and tenant_id = ''").format(table), (name,))
+        forget = sql.SQL("delete from {} where name = %s and tenant_id = %s").format(table)
+        await connection.execute(forget, (name, tenant or ""))
         return
     query = sql.SQL(
-        "insert into {} (name, tenant_id, floor) values (%s, '', %s) on conflict (name, tenant_id)"
+        "insert into {} (name, tenant_id, floor) values (%s, %s, %s) on conflict (name, tenant_id)"
         " do update set floor = excluded.floor, last_updated = transaction_timestamp()"
     )
-    await connection.execute(query.format(table), (name, floor))
+    await connection.execute(query.format(table), (name, tenant or "", floor))
 
 
-async def last_issued(context: EventStoreContext, connection: AsyncConnection[Any]) -> int:
+async def last_issued(context: EventStoreContext, connection: AsyncConnection[Any], tenant: str | None = None) -> int:
     """The last number that the event sequence has given out, even if the event was never saved."""
+    sequence = context.table("mt_events_sequence") if tenant is None else await context.sequence_of(connection, tenant)
     query = sql.SQL("select case when is_called then last_value else 0 end from {}")
     async with connection.cursor(row_factory=scalar_row) as cursor:
-        await cursor.execute(query.format(context.table("mt_events_sequence")))
+        await cursor.execute(query.format(sequence))
         return int(await cursor.fetchone() or 0)
 
 
-async def last_event(context: EventStoreContext, connection: AsyncConnection[Any]) -> int:
+async def last_event(context: EventStoreContext, connection: AsyncConnection[Any], tenant: str | None = None) -> int:
+    """The number of the last event in the store, or of a tenant."""
     query = sql.SQL("select coalesce(max(seq_id), 0) from {}").format(context.table("mt_events"))
+    if tenant is not None:
+        query += sql.SQL(" where tenant_id = %(tenant)s")
     async with connection.cursor(row_factory=scalar_row) as cursor:
-        await cursor.execute(query)
+        await cursor.execute(query, {"tenant": tenant})
         return int(await cursor.fetchone() or 0)

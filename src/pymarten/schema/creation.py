@@ -4,7 +4,7 @@ The SQL is .NET Marten's own, exported by tests/compat/dotnet/SchemaExport.
 """
 
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from functools import cache
 from importlib.resources import files
 from typing import Any
@@ -14,9 +14,19 @@ from psycopg import AsyncConnection
 from pymarten.events.tags import TagTypes
 from pymarten.options import StoreOptions, StreamIdentity, TagStorage, TenancyStyle
 from pymarten.schema.migration import SchemaPart
-from pymarten.schema.partitions import IDENTITIES, fill_identities, with_partitions, with_strict_ids
+from pymarten.schema.partitions import (
+    EVENT_TABLES,
+    IDENTITIES,
+    REGISTRY,
+    fill_identities,
+    tenant_partitions,
+    with_partitions,
+    with_strict_ids,
+    with_tenants,
+)
 from pymarten.schema.snapshot import TEMPORARY
 from pymarten.schema.tags import with_tags
+from pymarten.schema.tenants import TENANTS_TABLE, tenant_bounds, tenant_registry
 
 # Everything in Marten's own schema. The unaccent extension keeps its place.
 _PUBLIC = re.compile(r"\bpublic\b(?!\.unaccent\b)")
@@ -35,8 +45,13 @@ def _event_script(options: StoreOptions) -> str:
     return _read(f"{identity}_{tenancy}{metadata}").partition("$$;")[2]
 
 
-def event_store(options: StoreOptions, tags: TagTypes, key_tables: Iterable[str] = ()) -> SchemaPart:
-    """The event store, with the functions that documents need as well. `key_tables` are those of natural keys."""
+def event_store(
+    options: StoreOptions, tags: TagTypes, key_tables: Iterable[str] = (), tenants: Mapping[str, str] | None = None
+) -> SchemaPart:
+    """The event store, with the functions that documents need as well.
+
+    `key_tables` are those of natural keys. `tenants` are those with partitions, and the ends of the names of these.
+    """
     hstore = bool(tags) and options.tag_storage is TagStorage.HSTORE
     script = with_tags(_event_script(options), options, tags)
     fills, archived = {}, {}
@@ -49,8 +64,16 @@ def event_store(options: StoreOptions, tags: TagTypes, key_tables: Iterable[str]
     if options.has_strict_stream_ids:
         script = with_strict_ids(script, options)
         fills[IDENTITIES] = _PUBLIC.sub(TEMPORARY, fill_identities(options))
+    own: list[str] = []
+    if options.partition_events_by_tenant:
+        script = with_tenants(script)
+        own = tenant_partitions(TEMPORARY, tenant_bounds(tenants or {}), (tenants or {}).values())
+    script = _PUBLIC.sub(TEMPORARY, script)
+    for schema in tenant_registry(options):
+        script = script.replace(REGISTRY, f"{TEMPORARY if schema == options.schema else schema}.{TENANTS_TABLE}")
     return SchemaPart(
-        (_PUBLIC.sub(TEMPORARY, script),),
+        (script, *own),
+        tenant_tables=EVENT_TABLES if options.partition_events_by_tenant else frozenset(),
         fills=fills,
         archived=archived,
         ignored_indexes=options.ignored_event_indexes,

@@ -25,8 +25,10 @@ from pymarten.schema.creation import event_store
 from pymarten.schema.flat_tables import flat_table
 from pymarten.schema.migration import Migration, SchemaPart, apply, bring_up_to_date, lock_schema, plan
 from pymarten.schema.natural_keys import key_table
+from pymarten.schema.partitions import EVENT_TABLES, tenant_sequence
 from pymarten.schema.slice_index import slice_index_table
 from pymarten.schema.tenants import (
+    check_can_partition,
     check_suffixes,
     drop_partitions,
     open_registry,
@@ -51,13 +53,18 @@ async def update_event_store(
     """Create or update the event store as far as the options allow, in the current transaction."""
     if options.auto_create in (AutoCreate.CREATE_OR_UPDATE, AutoCreate.ALL):
         await check_can_update(connection, options, tags)
-    await bring_up_to_date(connection, options.schema, _event_parts(options, tags, natural_keys), options.auto_create)
+        await check_can_partition(connection, options)
+    tenants = await open_registry(connection, options, options.auto_create)
+    parts = _event_parts(options, tags, natural_keys, tenants)
+    await bring_up_to_date(connection, options.schema, parts, options.auto_create)
 
 
-def _event_parts(options: StoreOptions, tags: TagTypes, natural_keys: Iterable[LookupKey]) -> list[SchemaPart]:
+def _event_parts(
+    options: StoreOptions, tags: TagTypes, natural_keys: Iterable[LookupKey], tenants: Mapping[str, str]
+) -> list[SchemaPart]:
     keys = list(natural_keys)
     return [
-        event_store(options, tags, [key.table for key in keys]),
+        event_store(options, tags, [key.table for key in keys], tenants),
         *(key_table(key.table, key.column_type, options) for key in keys),
     ]
 
@@ -149,27 +156,41 @@ class MartenStorage:
         return dropped
 
     async def add_tenants(self, tenants: Iterable[str | UUID] | Mapping[str, str] | Mapping[UUID, str]) -> None:
-        """Give tenants partitions of their own, for `ManagedTenantPartitions`. Those that have one keep it.
+        """Give tenants partitions of their own. Those that have some keep them.
+
+        This is for `ManagedTenantPartitions`, and for events with `partition_events_by_tenant`, where a tenant gets a
+        sequence too.
 
         Partitions are named after the tenants. If these are not made of letters, digits and _, or if some should share
         a partition, give a mapping instead: ``{"tenant-1": "tenant_1"}``. The names for UUIDs lack the hyphens.
 
-        This also brings the tables of the multi-tenant documents up to date, whatever `auto_create` says.
+        This also brings the tables that have such partitions up to date, whatever `auto_create` says. With events,
+        that is the whole event store.
         """
         wanted = with_suffixes(self._options, tenants)
         managed = self._managed()
-        check_suffixes(wanted.values(), [mapping.table for mapping in managed])
+        tables = [mapping.table for mapping in managed]
+        if by_events := self._options.partition_events_by_tenant:
+            tables += [*EVENT_TABLES, tenant_sequence("").removesuffix("_")]
+        check_suffixes(wanted.values(), tables)
         async with self._connect() as connection:
             await lock_schema(connection)
             await open_registry(connection, self._options, AutoCreate.CREATE_OR_UPDATE)
-            await register_tenants(connection, self._options, wanted, [mapping.table for mapping in managed])
+            if by_events:
+                await check_can_update(connection, self._options, self._tags)
+                await check_can_partition(connection, self._options)
+            await register_tenants(connection, self._options, wanted, tables)
+            if by_events:
+                tenants = await registered_tenants(connection, self._options)
+                parts = _event_parts(self._options, self._tags, self._projections.natural_keys, tenants)
+                await bring_up_to_date(connection, self._options.schema, parts, AutoCreate.CREATE_OR_UPDATE)
             await self._update(connection, managed)
 
     async def remove_tenants(self, suffixes: Iterable[str]) -> None:
-        """Drop partitions of `ManagedTenantPartitions`, **with all documents in them**, and forget their tenants.
+        """Drop the partitions that `add_tenants` made, **with all documents and events in them**, and their tenants.
 
         These are the names of partitions, which are not always those of tenants. To delete the rest that a tenant has
-        too, such as its events, use `store.clean.delete_all_tenant_data()`.
+        too, such as documents in tables without partitions, use `store.clean.delete_all_tenant_data()`.
         """
         self._managed()
         async with self._connect() as connection:
@@ -179,8 +200,11 @@ class MartenStorage:
             await drop_partitions(connection, self._options, list(suffixes), tables)
 
     def _managed(self) -> list[DocumentMapping[Any]]:
-        if not isinstance(self._options.partition_tenants, ManagedTenantPartitions):
-            raise ConfigurationError("this needs StoreOptions(partition_tenants=ManagedTenantPartitions())")
+        if not tenant_registry(self._options):
+            raise ConfigurationError(
+                "this needs StoreOptions with partition_tenants=ManagedTenantPartitions() or"
+                " partition_events_by_tenant=True"
+            )
         mappings = [self._documents.mapping_for(model) for model in self._documents.models]
         return [mapping for mapping in mappings if isinstance(mapping.partitions, ManagedTenantPartitions)]
 
@@ -233,6 +257,7 @@ class MartenStorage:
     ) -> Migration:
         if self._has_events and not from_nothing:
             await check_can_update(connection, self._options, self._tags)
+            await check_can_partition(connection, self._options)
         migration = Migration()
         tenants = {} if from_nothing else await registered_tenants(connection, self._options)
         for schema, parts in self._parts(tenants).items():
@@ -245,12 +270,14 @@ class MartenStorage:
 
     @property
     def _has_events(self) -> bool:
-        return self._events.has_own_types or bool(self._projections.inline or self._projections.asynchronous)
+        used = self._events.has_own_types or bool(self._projections.inline or self._projections.asynchronous)
+        return used or self._options.partition_events_by_tenant
 
     def _parts(self, tenants: Mapping[str, str]) -> dict[str, list[SchemaPart]]:
         """What each schema should have."""
         options, serializer = self._options, JsonSerializer(self._options.json)
-        parts = _event_parts(options, self._tags, self._projections.natural_keys) if self._has_events else []
+        keys = self._projections.natural_keys
+        parts = _event_parts(options, self._tags, keys, tenants) if self._has_events else []
         for source in (*self._projections.inline, *self._projections.asynchronous):
             if isinstance(source, AggregateSource) and source.grouping is not None and source.grouping.slice_index:
                 id_type = self._documents.mapping_for(source.aggregate_type).id_type

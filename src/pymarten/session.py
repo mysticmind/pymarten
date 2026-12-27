@@ -519,7 +519,8 @@ class DocumentSession(QuerySession):
     def last_appended_position(self) -> EventPosition | None:
         """The last event that a save of this session has appended, in order to wait for projections of it.
 
-        See `DocumentStore.wait_for_projections`.
+        See `DocumentStore.wait_for_projections`. With `StoreOptions.partition_events_by_tenant`, each tenant has
+        positions of its own. If a save was for several tenants, this is that of the last one.
         """
         return self._last_appended
 
@@ -560,8 +561,11 @@ class DocumentSession(QuerySession):
             raise
         self._changes.saved()
         self._clear()
-        if self._log.events:
-            last = max(self._log.events, key=lambda event: event.sequence)
+        if events := self._log.events:
+            if self._context.options.partition_events_by_tenant:
+                # The numbers of different tenants cannot be compared.
+                events = [event for event in events if event.tenant_id == events[-1].tenant_id]
+            last = max(events, key=lambda event: event.sequence)
             self._last_appended = EventPosition(last.sequence, last.tenant_id, self._context.database)
         return effects
 

@@ -38,6 +38,7 @@ def versioned_name(projection: Versioned) -> str:
     return projection.name if projection.version == 1 else f"{projection.name}:V{projection.version}"
 
 
-def shard_name(projection: Versioned) -> str:
-    """The name under which .NET records progress."""
-    return f"{versioned_name(projection)}:All"
+def shard_name(projection: Versioned, tenant: str | None = None) -> str:
+    """The name under which .NET records progress. With a tenant, it is that of its own events."""
+    name = f"{versioned_name(projection)}:All"
+    return name if tenant is None else f"{name}:{tenant}"

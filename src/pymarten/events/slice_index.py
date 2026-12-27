@@ -28,7 +28,11 @@ class SliceIndex:
     It has every event that the projection has applied after the mark, which is 0 if none is missing.
     """
 
-    def __init__(self, context: EventStoreContext, projection: Versioned, id_type: str) -> None:
+    def __init__(
+        self, context: EventStoreContext, projection: Versioned, id_type: str, partition: str | None = None
+    ) -> None:
+        """Only for one tenant if there is a `partition`, because its events have their own numbers."""
+        self._partition = partition
         self._context = context
         self._id_type = id_type
         self.name = slice_index_name(projection)
@@ -51,23 +55,26 @@ class SliceIndex:
 
     async def clear(self, connection: AsyncConnection[Any]) -> None:
         """Forget everything, because the projection is about to apply all of its events again."""
-        await connection.execute(sql.SQL("delete from {}").format(self.table))
-        await write_mark(self._context, connection, self.mark_key, 0)
+        query = sql.SQL("delete from {} where %(tenant)s::text is null or tenant_id = %(tenant)s").format(self.table)
+        await connection.execute(query, {"tenant": self._partition})
+        await write_mark(self._context, connection, self.mark_key, 0, self._partition)
 
     async def starts_after(self, connection: AsyncConnection[Any]) -> int | None:
         """The mark, or `None` if the projection has never run with this index."""
-        return await read_mark(self._context, connection, self.mark_key)
+        return await read_mark(self._context, connection, self.mark_key, self._partition)
 
     async def prune(self, connection: AsyncConnection[Any], up_to: int, older_than: timedelta) -> None:
         """Forget events of this age, but none after a sequence number."""
         query = sql.SQL(
-            "with deleted as (delete from {} i where i.seq_id <= %s and not exists"
-            " (select from {} e where e.seq_id = i.seq_id and e.timestamp >= transaction_timestamp() - %s)"
+            "with deleted as (delete from {} i where i.seq_id <= %(up_to)s"
+            " and (%(tenant)s::text is null or i.tenant_id = %(tenant)s) and not exists"
+            " (select from {} e where e.seq_id = i.seq_id and e.tenant_id = i.tenant_id"
+            " and e.timestamp >= transaction_timestamp() - %(age)s)"
             " returning i.seq_id) select max(seq_id) from deleted"
         ).format(self.table, self._context.table("mt_events"))
         async with connection.cursor(row_factory=scalar_row) as cursor:
-            await cursor.execute(query, (up_to, older_than))
+            await cursor.execute(query, {"up_to": up_to, "tenant": self._partition, "age": older_than})
             highest = await cursor.fetchone()
         if highest is not None:
             mark = await self.starts_after(connection) or 0
-            await write_mark(self._context, connection, self.mark_key, max(mark, highest))
+            await write_mark(self._context, connection, self.mark_key, max(mark, highest), self._partition)

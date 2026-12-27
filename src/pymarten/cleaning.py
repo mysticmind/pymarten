@@ -10,7 +10,8 @@ from pymarten.documents.mapping import DocumentRegistry
 from pymarten.errors import ConfigurationError
 from pymarten.options import StoreOptions
 from pymarten.schema.migration import lock_schema
-from pymarten.schema.tenants import TENANTS_TABLE, delete_tenant, tenant_registry
+from pymarten.schema.partitions import tenant_sequence
+from pymarten.schema.tenants import TENANTS_TABLE, delete_tenant, registered_tenants, tenant_registry
 
 _DOCUMENTS = r"mt\_doc\_%"
 _EVENTS = (
@@ -102,6 +103,10 @@ class DatabaseCleaner:
                 await connection.execute(sql.SQL("delete from {} where name like 'slice-index:%'").format(marks))
             sequence = sql.Identifier(self._options.schema, "mt_events_sequence")
             await connection.execute(sql.SQL("alter sequence if exists {} restart with 1").format(sequence))
+            if self._options.partition_events_by_tenant:
+                for suffix in set((await registered_tenants(connection, self._options)).values()):
+                    sequence = sql.Identifier(self._options.schema, tenant_sequence(suffix))
+                    await connection.execute(sql.SQL("alter sequence if exists {} restart with 1").format(sequence))
 
     async def delete_all_tenant_data(self, tenant: str) -> None:
         """Delete all documents, events and streams of a tenant, whoever stored them, and its partition if it has one.

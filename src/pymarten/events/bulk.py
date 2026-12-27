@@ -21,6 +21,7 @@ from pymarten.events.tag_storage import TagStore, hstore_text
 from pymarten.events.tags import text_of
 from pymarten.naming import type_alias
 from pymarten.options import StreamIdentity, TagStorage
+from pymarten.schema.tenants import hold_tenant
 
 _METADATA = {
     "causation_ids": "causation_id",
@@ -63,6 +64,8 @@ class BulkEvents:
 
     async def insert_streams(self, streams: Iterable[NewStream] | AsyncIterable[NewStream]) -> int:
         self.context.check_can_append()
+        if self.context.options.partition_events_by_tenant:
+            await hold_tenant(self.connection, self.context.options, self.tenant)
         guids = self.context.options.stream_identity is StreamIdentity.GUID
         count = 0
         async for batch in batches(streams, 200):
@@ -91,6 +94,8 @@ class BulkEvents:
         keep_sequences: bool,
     ) -> int:
         self.context.check_can_append()
+        if self.context.options.partition_events_by_tenant:
+            await hold_tenant(self.connection, self.context.options, self.tenant)
         async for states in batches(streams):
             for state in states:
                 self._check_id(state.id)
@@ -182,8 +187,9 @@ class BulkEvents:
         return tuple(tags.values())
 
     async def _number(self, events: list[Event[Any]]) -> list[Event[Any]]:
-        query = sql.SQL("select nextval({}) from generate_series(1, %s)").format(
-            sql.Literal(f"{self.context.options.schema}.mt_events_sequence")
+        sequence = await self.context.sequence_of(self.connection, self.tenant)
+        query = sql.SQL("select nextval({}::regclass) from generate_series(1, %s)").format(
+            sql.Literal(sequence.as_string())
         )
         async with self.connection.cursor(row_factory=scalar_row) as cursor:
             await cursor.execute(query, (len(events),))
@@ -255,8 +261,11 @@ class BulkEvents:
 
     async def _go_on_after(self, last: int) -> None:
         """Number new events after those that kept their numbers, and do not wait for those that are missing."""
-        sequence = self.context.table("mt_events_sequence")
-        name = sql.Literal(f"{self.context.options.schema}.mt_events_sequence")
-        query = sql.SQL("select setval({}, %(last)s) from {} where last_value <= %(last)s").format(name, sequence)
+        sequence = await self.context.sequence_of(self.connection, self.tenant)
+        name = sql.Literal(sequence.as_string())
+        query = sql.SQL("select setval({}::regclass, %(last)s) from {} where last_value <= %(last)s").format(
+            name, sequence
+        )
         await self.connection.execute(query, {"last": last})
-        await HighWaterDetector(self.context, timedelta(0), []).advance(self.connection, last)
+        partition = self.context.partition_of(self.tenant)
+        await HighWaterDetector(self.context, timedelta(0), [], tenant=partition).advance(self.connection, last)

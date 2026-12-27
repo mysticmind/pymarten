@@ -118,7 +118,9 @@ def _squeeze(text: str) -> str:
 
 def rename_schema(text: str, schema: str) -> str:
     """Move SQL that was written for the temporary schema to another one, whose name is quoted if it needs to be."""
-    return _TEMPORARY.sub(lambda _: f"{schema}.", text)
+    plain = schema[1:-1].replace('""', '"') if schema.startswith('"') else schema
+    literal = "'" + plain.replace("'", "''") + "'"
+    return _TEMPORARY.sub(lambda _: f"{schema}.", text).replace(f"'{TEMPORARY}'", literal)
 
 
 _TABLES = """

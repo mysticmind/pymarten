@@ -79,6 +79,7 @@ public static class Bridge
             else if (request.Command == "typed_ids") TypedIds.Configure(opts, request);
             else if (request.Command == "foreign_keys") ForeignKeys.Configure(opts, request);
             else if (request.Command == "partitions") Partitions.Configure(opts, request);
+            else if (request.Command == "tenant_events") TenantEvents.Configure(opts, request);
             else if (request.Command == "metadata") MappedMetadata.Configure(opts, request);
             else if (request.Command == "indexes") Indexes.Configure(opts, request);
             else if (request.Command == "vectors") Vectors.Configure(opts, request);
@@ -320,6 +321,9 @@ public static class Bridge
 
             case "partitions":
                 return await Partitions.HandleAsync(store, session, request);
+
+            case "tenant_events":
+                return await TenantEvents.HandleAsync(store, session, request);
 
             case "typed_ids":
                 return await TypedIds.HandleAsync(session, request);

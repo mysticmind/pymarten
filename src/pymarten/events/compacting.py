@@ -57,7 +57,7 @@ async def check_progress(
         if skip is not None:
             raise OpenSkipError(last.stream_id, skip.sequences, skip.starting_sequence, skip.ending_sequence)
     names = [
-        shard_name(projection)
+        shard_name(projection, context.partition_of(last.tenant_id))
         for projection in context.projections.asynchronous
         # This one can start from the snapshot.
         if not (

@@ -14,7 +14,7 @@ from psycopg import AsyncConnection, sql
 from pymarten.errors import SchemaMigrationError, SchemaMismatchError
 from pymarten.options import AutoCreate
 from pymarten.partitioning import PartitionOwner
-from pymarten.schema.partitions import BY_ARCHIVED, listed_values
+from pymarten.schema.partitions import BY_ARCHIVED, BY_TENANT, EVENT_TABLES, listed_values
 from pymarten.schema.snapshot import (
     Column,
     Constraint,
@@ -64,6 +64,8 @@ class SchemaPart:
     archived: Mapping[str, str] = field(default_factory=dict)
     """For tables with a copy of `is_archived`: the SQL expression for it, when all rows move from the table `old`."""
     partition_owner: PartitionOwner = PartitionOwner.STORE
+    tenant_tables: frozenset[str] = frozenset()
+    """Those of several tables that have partitions for the tenants that are registered."""
     ignored_indexes: frozenset[str] = frozenset()
     references: tuple[Reference, ...] = ()
     extensions: frozenset[str] = frozenset()
@@ -257,6 +259,8 @@ def _check_supported(schema: str, wanted: Snapshot, actual: Snapshot) -> None:
         # It can get other partitions, but only a store that knows of them may remove them.
         if table.partition_key and not wanted.tables[name].partition_key:
             hint = "partition_archived_streams" if table.partition_key == BY_ARCHIVED else "partition_by"
+            if name in EVENT_TABLES and table.partition_key == BY_TENANT:
+                hint = "partition_events_by_tenant"
             problems.append(f"{name} is partitioned by {table.partition_key}; use `{hint}`")
         extra = table.columns.keys() - wanted.tables[name].columns.keys()
         problems += [f"{name} {problem}" for column, problem in _NEVER_DROPPED.items() if column in extra]
@@ -300,6 +304,8 @@ def _with_sources(
     for part in parts:
         for name, expression in part.archived.items():
             tables[name] = replace(tables[name], archived=rename_schema(expression, schema))
+        for name in part.tenant_tables:
+            tables[name] = replace(tables[name], partition_owner=PartitionOwner.TENANTS)
         if part.table is None:
             continue
         table = tables[part.table]

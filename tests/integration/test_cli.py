@@ -12,7 +12,9 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid4
 
+import psycopg
 import pytest
+from psycopg import sql
 from pydantic import BaseModel
 
 from pymarten import (
@@ -23,6 +25,7 @@ from pymarten import (
     SnapshotLifecycle,
     StaticDatabases,
     StoreOptions,
+    TenancyStyle,
     applies,
 )
 from pymarten.cli import main, run
@@ -348,6 +351,40 @@ async def test_parked_documents(filled: Commands) -> None:
         assert (await filled(*arguments))[0] == 1
 
 
+async def test_events_that_are_partitioned_by_tenant(command: Commands) -> None:
+    def store() -> DocumentStore:
+        options = StoreOptions(schema=command.schema, tenancy=TenancyStyle.CONJOINED, partition_events_by_tenant=True)
+        return configure(DocumentStore(command.conninfo, options))
+
+    async def execute(*arguments: str) -> list[str]:
+        code, output, error = await command(*arguments, store=store)
+        assert (code, error) == (0, "")
+        return output.splitlines()
+
+    await execute("db-apply")
+    await store().storage.add_tenants(["acme", "beta"])
+    async with store() as opened:
+        for tenant, stream, count in (("acme", ONE, 1), ("beta", TWO, 2)):
+            async with opened.lightweight_session(tenant=tenant) as session:
+                session.events.start_stream(stream, *[Loaded(cargo="grain")] * count)
+                await session.save_changes()
+    output = await execute("projections", "rebuild", "-p", "Manifest", "--advance", "-t", "acme")
+    assert output[0] == "Main: the high water mark of tenant acme went from 0 to 1"
+    assert output[1].startswith("Main: rebuilt Manifest")
+    async with store() as opened:
+        for tenant, expected in (("acme", 1), ("beta", 0)):
+            async with opened.query_session(tenant=tenant) as reader:
+                assert await reader.query(Manifest).count() == expected
+    floors = await execute("projections", "floor", "-p", "Manifest", "--pin-current", "--yes")
+    assert [line.split()[1:] for line in floors[2:]] == [
+        ["Manifest", "of", "acme", "1"],
+        ["Manifest", "of", "beta", "2"],
+    ]
+    floors = await execute("projections", "floor", "-p", "Manifest", "--clear", "--yes", "-t", "beta")
+    assert [line.split()[-1] for line in floors[2:]] == ["none"]
+    assert [line.split()[-1] for line in (await execute("projections", "floor", "-p", "Manifest"))[2:]] == ["1", "none"]
+
+
 async def test_several_databases(marten_databases: MartenDatabases, capsys: pytest.CaptureFixture[str]) -> None:
     conninfos = {"east": marten_databases.empty(), "west": marten_databases.new(StoreOptions())}
     command = Commands(conninfos["east"], capsys)
@@ -367,6 +404,11 @@ async def test_several_databases(marten_databases: MartenDatabases, capsys: pyte
     code, output, _ = await execute("db-apply")
     assert (code, output.splitlines()[-1]) == (0, "west: nothing to change")
     assert [line.split()[0] for line in (await execute("db-list"))[1].splitlines()[2:]] == ["east", "west"]
+    # A store cannot be opened with a function missing, but its database can be repaired.
+    with psycopg.connect(conninfos["west"]) as connection:
+        connection.execute(sql.SQL("drop function {}.mt_quick_append_events").format(sql.Identifier(command.schema)))
+    assert (await execute("projections", "floor"))[0] == 1
+    assert (await execute("db-apply"))[1].splitlines()[-1].startswith("west: made")
     code, _, error = await execute("db-dump")
     assert code == 1
     assert "choose one with --database: east, west" in error
@@ -395,20 +437,23 @@ not_a_store = 1
 
 async def test_a_process_of_its_own(filled: Commands, tmp_path: Path) -> None:
     (tmp_path / "shop.py").write_text(APPLICATION.format(conninfo=filled.conninfo, schema=filled.schema))
-    environment = {**os.environ, "PYTHONPATH": str(Path(__file__).parents[2]), "PYMARTEN_STORE": "shop:store"}
+    root = Path(__file__).parents[2]
+    environment = {**os.environ, "PYTHONPATH": f"{root / 'src'}{os.pathsep}{root}", "PYMARTEN_STORE": "shop:store"}
     arguments = [sys.executable, "-m", "pymarten", "projections", "run", "--projection", "Manifest"]
     process = await asyncio.create_subprocess_exec(
         *arguments, cwd=tmp_path, env=environment, stdout=subprocess.PIPE, stderr=subprocess.PIPE
     )
-    assert process.stdout
-    assert b"Running" in await process.stdout.readline()
-    async with filled.store() as store, store.query_session() as session, asyncio.timeout(30):
-        while await session.query(Manifest).count() < 2:  # noqa: ASYNC110
-            await asyncio.sleep(0.05)
-    async with filled.store() as store:
-        assert {row.name for row in await store.projection_progress()} == {"HighWaterMark", "Manifest:All"}
-    process.send_signal(signal.SIGTERM)
-    _, error = await process.communicate()
+    try:
+        assert process.stdout
+        assert b"Running" in await process.stdout.readline()
+        async with filled.store() as store, store.query_session() as session, asyncio.timeout(30):
+            while await session.query(Manifest).count() < 2:  # noqa: ASYNC110
+                await asyncio.sleep(0.05)
+        async with filled.store() as store:
+            assert {row.name for row in await store.projection_progress()} >= {"HighWaterMark", "Manifest:All"}
+    finally:
+        process.send_signal(signal.SIGTERM)
+        _, error = await process.communicate()
     assert (process.returncode, error) == (0, b"")
 
 

@@ -65,10 +65,13 @@ class KeyLookup:
                 if owner != event.stream_id:
                     raise DuplicateNaturalKeyError(self._key.aggregate_type, value, owner, event.stream_id)
 
-    async def clear(self, connection: AsyncConnection[Any]) -> None:
-        """Empty the table. Nobody else can write to it until the transaction ends."""
+    async def clear(self, connection: AsyncConnection[Any], tenant: str | None = None) -> None:
+        """Empty the table, or forget the keys of one tenant. Nobody else can write to it until the transaction ends."""
         await connection.execute(sql.SQL("lock table {} in share row exclusive mode").format(self._name))
-        await connection.execute(sql.SQL("delete from {}").format(self._name))
+        query = sql.SQL("delete from {}").format(self._name)
+        if tenant is not None:
+            query += sql.SQL(" where tenant_id = %(tenant)s")
+        await connection.execute(query, {"tenant": tenant})
 
     async def replay(self, connection: AsyncConnection[Any], events: Iterable[Event[Any]]) -> None:
         """Do again what stored events did. If two streams have the same key, the last one gets it."""

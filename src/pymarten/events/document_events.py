@@ -40,12 +40,15 @@ class DocumentEvents:
 
 
 def slice_index_of(
-    context: EventStoreContext, registry: DocumentRegistry, source: AggregateSource[Any]
+    context: EventStoreContext, registry: DocumentRegistry, source: AggregateSource[Any], partition: str | None = None
 ) -> SliceIndex | None:
-    """Where the daemon notes the documents of events. Projections that are not async have none, as in .NET."""
+    """Where the daemon notes the documents of events. Projections that are not async have none, as in .NET.
+
+    `partition` is the tenant, if each has its own sequence.
+    """
     if source.grouping is None or source.grouping.slice_index is None or source not in context.projections.asynchronous:
         return None
-    return SliceIndex(context, source, registry.mapping_for(source.aggregate_type).id_type)
+    return SliceIndex(context, source, registry.mapping_for(source.aggregate_type).id_type, partition)
 
 
 async def find_events(

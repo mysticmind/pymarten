@@ -1,7 +1,7 @@
 # PyMarten design
 
 **Status:** in development. The document store and the event store are usable; the README shows how. Phase 2 lacks some
-suites, append notifications and per-tenant event partitions. `tests/parity/plan.toml` lists the suites that are ported
+suites and append notifications. `tests/parity/plan.toml` lists the suites that are ported
 in full.
 **Reference:** the released Marten 10.7.0 package, which the tests run. The source in `../marten` is commit `f066b68f7`,
 49 commits later, so it can describe fixes that 10.7.0 lacks. File paths below are relative to that repo.
@@ -281,7 +281,7 @@ Sessions carry a tenant: `store.lightweight_session(tenant="acme")`. "Multi-tena
 |---|---|---|
 | Conjoined: shared tables with `tenant_id` | Pass the tenant on writes, filter by it on every read | Yes |
 | Database per tenant | `MultiDatabaseStore` with a `Tenancy`: `StaticDatabases`, `SingleServer` or `DatabaseTable` | Yes |
-| Per-tenant event partitions | Same append function; it raises `MT002` for an unregistered tenant | If needed |
+| Per-tenant event partitions | `partition_events_by_tenant`; a sequence, a mark and progress for each tenant | Yes |
 | Sharded database pool | Read Marten's tenant assignment tables | If needed |
 
 Rules:
@@ -670,6 +670,11 @@ row has not changed, and both use the same advisory locks to divide the work. Th
 - With partitions for archived streams, an id can belong to an archived stream and a live one, if strict ids are off. The
   append function may then find either, so PyMarten inserts such events itself. .NET only does so when it starts a stream.
   PyMarten never removes partitions, because a store in Python that lacks the setting would do that to one of .NET.
+- With `partition_events_by_tenant`, each projection runs once for every tenant, and the names of its progress end with
+  that, such as `Orders:All:acme`. As in .NET, one lock is for all tenants of a projection. One query reads the marks of
+  all tenants, and new tenants are found while the daemon runs. A batch locks the row of its tenant, so removing one waits
+  for that batch, and nothing is written for it afterwards. .NET 10.7 leaves the sequences of removed tenants behind, and
+  reports them as missing when it checks a schema, even its own.
 - What was missing when the mark went on is noted as in .NET. With `late_events`, the daemon with the first shard looks for
   events that turn up there, and each daemon repairs its own projections of single streams. The other side can do either.
 - A projection that fails parks the document, with the rows and rules of .NET. What is parked is read from

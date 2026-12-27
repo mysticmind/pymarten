@@ -17,7 +17,7 @@ from psycopg.rows import dict_row, scalar_row
 
 from pymarten.documents.storage import DocumentId
 from pymarten.errors import ConfigurationError, SerializationError
-from pymarten.events.base import Versioned, versioned_name
+from pymarten.events.base import Versioned, shard_name
 from pymarten.events.context import EventStoreContext
 from pymarten.events.model import Event
 from pymarten.events.slice_index import SliceIndex
@@ -159,13 +159,15 @@ class ParkingLot:
                 for row in await cursor.fetchall()
             ]
 
-    async def held(self, connection: AsyncConnection[Any], projection: Versioned) -> set[tuple[str, str]]:
-        """The tenants and ids of the documents of a projection that are parked."""
+    async def held(
+        self, connection: AsyncConnection[Any], projection: Versioned, tenant: str | None = None
+    ) -> set[tuple[str, str]]:
+        """The tenants and ids of the documents of a projection that are parked, or only those of a tenant."""
         if not await self.exists(connection):
             return set()
-        query = sql.SQL("select tenant_id, identity from {} where {}").format(self._table, _OWN)
+        query = sql.SQL("select tenant_id, identity from {} where {}").format(self._table, _own(tenant))
         async with connection.cursor(row_factory=dict_row) as cursor:
-            await cursor.execute(query, _key(projection))
+            await cursor.execute(query, {**_key(projection), "tenant": tenant})
             return {(row["tenant_id"], row["identity"]) for row in await cursor.fetchall()}
 
     async def find(
@@ -205,19 +207,21 @@ class ParkingLot:
                 for failure in failures
             ]
             await cursor.executemany(query, values)
-        await self._count(connection, projection)
+        for tenant in {self._context.partition_of(failure.event.tenant_id) for failure in failures}:
+            await self._count(connection, projection, tenant)
 
     async def unpark(
         self, connection: AsyncConnection[Any], projection: Versioned, tenant: str, identity: DocumentId
     ) -> None:
         query = sql.SQL("delete from {} where {}").format(self._table, _ONE)
         await connection.execute(query, {**_key(projection), "tenant": tenant, "identity": str(identity)})
-        await self._count(connection, projection)
+        await self._count(connection, projection, self._context.partition_of(tenant))
 
-    async def clear(self, connection: AsyncConnection[Any], projection: Versioned) -> None:
+    async def clear(self, connection: AsyncConnection[Any], projection: Versioned, tenant: str | None = None) -> None:
         if await self.exists(connection):
-            await connection.execute(sql.SQL("delete from {} where {}").format(self._table, _OWN), _key(projection))
-            await self._count(connection, projection)
+            query = sql.SQL("delete from {} where {}").format(self._table, _own(tenant))
+            await connection.execute(query, {**_key(projection), "tenant": tenant})
+            await self._count(connection, projection, tenant)
 
     async def note_attempt(
         self,
@@ -253,13 +257,13 @@ class ParkingLot:
     async def exists(self, connection: AsyncConnection[Any]) -> bool:
         return await self._context.has_table(connection, _TABLE)
 
-    async def _count(self, connection: AsyncConnection[Any], projection: Versioned) -> None:
+    async def _count(self, connection: AsyncConnection[Any], projection: Versioned, tenant: str | None) -> None:
         """Keep the number that .NET shows with the progress."""
         query = sql.SQL(
             "update {} set parked_count = (select count(*) from {} where {}) where name = %(shard)s"
-        ).format(self._context.table("mt_event_progression"), self._table, _OWN)
+        ).format(self._context.table("mt_event_progression"), self._table, _own(tenant))
         async with connection.cursor(row_factory=scalar_row) as cursor:
-            await cursor.execute(query, {**_key(projection), "shard": f"{versioned_name(projection)}:All"})
+            await cursor.execute(query, {**_key(projection), "tenant": tenant, "shard": shard_name(projection, tenant)})
 
     @property
     def _table(self) -> sql.Identifier:
@@ -277,6 +281,10 @@ def _kind(identity: DocumentId) -> str:
             return "int" if -(2**31) <= identity < 2**31 else "long"
         case _:
             return "string"
+
+
+def _own(tenant: str | None) -> sql.SQL:
+    return _OWN if tenant is None else sql.SQL(_OWN.as_string() + " and tenant_id = %(tenant)s")
 
 
 def _key(projection: Versioned | None) -> dict[str, object]:

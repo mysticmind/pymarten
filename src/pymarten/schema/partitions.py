@@ -1,4 +1,4 @@
-"""Keeps archived streams in partitions of their own. All of it is as .NET Marten makes it.
+"""Keeps archived streams, or the events of each tenant, in partitions of their own, as .NET Marten does.
 
 PostgreSQL wants the column that decides about the partition in every key. So the id of an archived stream would be free
 again, which is why a separate table can remember all ids.
@@ -14,6 +14,10 @@ from pymarten.options import StoreOptions, StreamIdentity, TagStorage, TenancySt
 IDENTITIES = "mt_streams_identity"
 BY_ARCHIVED = "LIST (is_archived)"
 """How PostgreSQL describes the key of the partitions."""
+BY_TENANT = "LIST (tenant_id)"
+EVENT_TABLES = frozenset({"mt_streams", "mt_events"})
+REGISTRY = "@registry@"
+"""Stands for the table with the tenants, which can be in another schema."""
 
 _METADATA = {"correlation_id", "causation_id", "headers", "user_name"}
 _TABLE = re.compile(
@@ -74,6 +78,54 @@ def with_partitions(script: str, options: StoreOptions, tags: Iterable[TagType],
         pattern = rf"(FUNCTION public\.{name}\([^$]*\$function\$)[^$]*(\$function\$)"
         script = _replace(script, pattern, partial(_with_body, body))
     return script
+
+
+_LOOK_UP_SEQUENCE = f"""
+    select partition_suffix into tenant_seq_suffix from {REGISTRY} where partition_value = tenantid;
+    if tenant_seq_suffix IS NULL then
+        RAISE EXCEPTION 'Tenant ''%'' has no registered partition. Call AddMartenManagedTenantsAsync before appending events.', tenantid USING ERRCODE = 'MT002';
+    end if;
+    tenant_seq_name := format('%I.%I', 'public', 'mt_events_sequence_' || tenant_seq_suffix);
+"""  # noqa: E501
+_DRAW = "        execute 'select nextval(''' || tenant_seq_name || ''')' into seq;"
+
+
+def with_tenants(script: str) -> str:
+    """The script that creates an event store, for one with partitions for tenants. It has its tags already."""
+
+    def split(found: re.Match[str]) -> str:
+        table, body, key, names = found.groups()
+        if table == "mt_events":
+            body = _replace(body, r"(tenant_id +varchar +)NULL", r"\1NOT NULL")
+            key, names = f"{key}_tenant_id", f"{names}, tenant_id"
+        create = f"CREATE TABLE IF NOT EXISTS public.{table} ({body}\nCONSTRAINT {key} PRIMARY KEY ({names})\n)"
+        return f"{create} PARTITION BY {BY_TENANT};"
+
+    script = _TABLE.sub(split, script)
+    # PostgreSQL would repeat the foreign key for each partition of the streams, and could not drop these any more.
+    script = _replace(script, r"DO \$do\$[^$]*fkey_mt_events_stream_id_tenant_id[^$]*\$do\$;", "")
+    variables = "    tenant_seq_suffix varchar;\n    tenant_seq_name varchar;\n"
+    script = _replace(
+        script, r"(\treturn_value bigint\[\];\n)BEGIN\n", lambda found: f"{found[1]}{variables}BEGIN{_LOOK_UP_SEQUENCE}"
+    )
+    return _replace(script, r" *seq := nextval\('public\.mt_events_sequence'\);", _DRAW)
+
+
+def tenant_sequence(suffix: str) -> str:
+    """The name of the event sequence of the tenants in a partition."""
+    return f"mt_events_sequence_{suffix}"
+
+
+def tenant_partitions(schema: str, partitions: Mapping[str, str], suffixes: Iterable[str]) -> list[str]:
+    """What an event store needs for its tenants, given the bounds of their partitions."""
+    return [
+        *(
+            f'CREATE TABLE {schema}."{table}_{name}" PARTITION OF {schema}.{table} {bound}'
+            for table in sorted(EVENT_TABLES)
+            for name, bound in partitions.items()
+        ),
+        *(f'CREATE SEQUENCE {schema}."{tenant_sequence(suffix)}"' for suffix in sorted(set(suffixes))),
+    ]
 
 
 def _with_body(body: str, found: re.Match[str]) -> str:

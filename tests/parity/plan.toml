@@ -125,6 +125,7 @@ ported = [
     "StrongTypedIdentityCompliance",
     "SubscriptionCompliance",
     "TagValueListingCompliance",
+    "TenantPartitionedEventsCompliance",
     "TransientBatchBuildCompliance",
     "UpcastingCompliance",
 ]
@@ -291,7 +292,6 @@ an_ancillary_store_registers_a_marker_typed_coordinator = "Python has no contain
 a_mode_that_hosts_nothing_registers_no_coordinator_and_projects_nothing = "A daemon that should not run is not started"
 supplying_both_tag_spellings_is_refused = "has_tag() takes both, and conditions can always be combined"
 the_event_query_commands_tags_flag_builds_a_filter_this_store_can_answer = "There is no command line for queries"
-a_named_tenant_is_refused_where_the_database_keeps_one_mark = "The mark is that of the store, so no tenant can be given"
 a_shard_that_has_never_committed_is_refused = "This works; the projection goes on after the rebuilt document"
 a_shard_in_rebuild_mode_is_refused = "A rebuild is one transaction, and the other one waits for it"
 an_unknown_type_is_null = "The document type is given as a class, not by name"

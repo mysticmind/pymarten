@@ -30,9 +30,13 @@ class EventChange:
     headers: Mapping[str, Any] | None = None
     new_id: UUID | None = None
     """Makes this another event, which happens now and has no metadata yet."""
+    tenant_id: str | None = None
+    """Whose event it must be, if that is known. Tenants can have events with the same number."""
 
 
 async def write_change(cursor: AsyncCursor[Any], context: EventStoreContext, tenant: str, change: EventChange) -> None:
+    if context.conjoined and change.tenant_id not in (None, tenant):
+        raise EventNotFoundError(change.sequence)
     recorded = context.schema.append_parameters
     changes = [f"mt_dotnet_type = {_DOTNET_TYPE.format(table='', new='%(type)s')}"]
     if "headers" in recorded:

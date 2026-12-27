@@ -19,7 +19,7 @@ from collections.abc import Callable, Hashable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from enum import Enum
-from itertools import groupby
+from itertools import groupby, product
 from typing import TYPE_CHECKING, override
 
 from pymarten.events.base import shard_name
@@ -68,6 +68,11 @@ class HealthCheck(ABC):
     async def _check(self) -> HealthReport: ...
 
 
+async def partitions_of(store: DocumentStore) -> list[str | None]:
+    """The tenants that have a high water mark of their own, or only `None`, which stands for the whole store."""
+    return [*await store.fetch_tenants()] if store.options.partition_events_by_tenant else [None]
+
+
 class _Stopwatch:
     """Tells for how long something has been at the same place, as far as it was looked at."""
 
@@ -108,15 +113,20 @@ class ProjectionLagCheck(HealthCheck):
     @override
     async def _check(self) -> HealthReport:
         progress = {row.name: row.sequence for row in await self._store.projection_progress()}
-        if HIGH_WATER_MARK not in progress:
+        marks = {
+            tenant: progress[name]
+            for tenant in await partitions_of(self._store)
+            for name in [HIGH_WATER_MARK if tenant is None else f"{HIGH_WATER_MARK}:{tenant}"]
+            if name in progress
+        }
+        if not marks:
             return HealthReport(HealthStatus.HEALTHY, "no daemon has run yet")
-        limit, late = progress[HIGH_WATER_MARK] - self._max_event_lag, []
-        for projection in self._store.projections.asynchronous:
-            if isinstance(projection, Subscription):
-                continue
-            name = shard_name(projection)
+        late = []
+        projections = [each for each in self._store.projections.asynchronous if not isinstance(each, Subscription)]
+        for projection, (tenant, mark) in product(projections, marks.items()):
+            name = shard_name(projection, tenant)
             sequence = progress.get(name, 0)
-            if sequence > limit:
+            if sequence > mark - self._max_event_lag:
                 self._stopwatch.reset(name)
             elif (
                 self._max_same_lag_time is None or self._stopwatch.stuck_for(name, sequence) >= self._max_same_lag_time
@@ -155,14 +165,18 @@ class HighWaterCheck(HealthCheck):
     async def _check(self) -> HealthReport:
         if not self._store.projections.asynchronous:
             return HealthReport(HealthStatus.HEALTHY, "nothing here needs a daemon")
-        seen = await self._store.preview_high_water_advance()
-        is_behind = seen.ceiling - seen.mark > self._minimum_gap
-        if is_behind and self._stopwatch.stuck_for(HIGH_WATER_MARK, seen.mark) >= self._stale_after:
-            return HealthReport(
-                HealthStatus.UNHEALTHY,
-                f"the high water mark has been at {seen.mark} for {self._stale_after} or longer, but there are events"
-                f" up to {seen.ceiling}; is there a daemon?",
-            )
+        stuck = []
+        for tenant in await partitions_of(self._store):
+            seen = await self._store.preview_high_water_advance(tenant=tenant)
+            is_behind = seen.ceiling - seen.mark > self._minimum_gap
+            if is_behind and self._stopwatch.stuck_for(tenant, seen.mark) >= self._stale_after:
+                whose = "" if tenant is None else f" of tenant {tenant}"
+                stuck.append(
+                    f"the high water mark{whose} has been at {seen.mark} for {self._stale_after} or longer, but there"
+                    f" are events up to {seen.ceiling}"
+                )
+        if stuck:
+            return HealthReport(HealthStatus.UNHEALTHY, f"{'; '.join(stuck)}; is there a daemon?")
         return HealthReport(HealthStatus.HEALTHY, "the high water mark keeps up")
 
 

@@ -48,19 +48,25 @@ class DeadLetterEvent(BaseModel):
 
 
 async def forget_dead_letters(
-    context: EventStoreContext, connection: AsyncConnection[Any], projection: str, after: int = 0
+    context: EventStoreContext,
+    connection: AsyncConnection[Any],
+    projection: str,
+    after: int = 0,
+    tenant: str | None = None,
 ) -> None:
     """Delete what is stored about skipped events, because the projection is about to see them again."""
     name = "mt_doc_deadletterevent"
     if not await context.has_table(connection, name):
         return
     casing = context.options.json.casing
-    query = sql.SQL("delete from {} where data ->> {} = %s and (data ->> {})::bigint > %s").format(
+    query = sql.SQL("delete from {} where data ->> {} = %(name)s and (data ->> {})::bigint > %(after)s").format(
         context.table(name),
         sql.Literal(json_name("projection_name", casing)),
         sql.Literal(json_name("event_sequence", casing)),
     )
-    await connection.execute(query, (projection, after))
+    if tenant is not None:
+        query += sql.SQL(" and data ->> {} = %(tenant)s").format(sql.Literal(json_name("tenant_id", casing)))
+    await connection.execute(query, {"name": projection, "after": after, "tenant": tenant})
 
 
 def dead_letter(projection: str, event: Event[Any], error: Exception) -> DeadLetterEvent:

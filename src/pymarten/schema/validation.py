@@ -11,7 +11,7 @@ from psycopg.rows import tuple_row
 from pymarten.errors import SchemaMismatchError
 from pymarten.events.tags import TagTypes
 from pymarten.options import StoreOptions, StreamIdentity, TagStorage, TenancyStyle
-from pymarten.schema.partitions import BY_ARCHIVED
+from pymarten.schema.partitions import BY_ARCHIVED, BY_TENANT
 from pymarten.schema.tags import HSTORE_PARAMETER
 
 APPEND_FUNCTION = "mt_quick_append_events"
@@ -115,8 +115,12 @@ async def inspect_schema(connection: AsyncConnection[Any], options: StoreOptions
         actual = (TenancyStyle.CONJOINED if conjoined else TenancyStyle.SINGLE).name
         problems.append(f"event tenancy is {actual}, not {options.tenancy.name}")
     partition_keys = {partition_key for partition_key, _ in tables.values()}
-    if partition_keys not in ({None}, {BY_ARCHIVED}):
-        problems.append("event tables with partitions by tenant are not supported yet")
+    if options.partition_events_by_tenant != (partition_keys == {BY_TENANT}):
+        problems.append(
+            f"it has {'no ' if options.partition_events_by_tenant else ''}partitions for the events of each tenant"
+        )
+    elif partition_keys not in ({None}, {BY_ARCHIVED}, {BY_TENANT}):
+        problems.append(f"the event tables have unknown partitions: {', '.join(map(str, partition_keys))}")
     if absent := _REQUIRED - parameters:
         problems.append(f"{APPEND_FUNCTION} has no parameter {', '.join(sorted(absent))}")
     if extra := {name for name in parameters - _SUPPORTED if not _TAGS.fullmatch(name)}:

@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Any, LiteralString, overload
 from uuid import UUID, uuid7
 
 from psycopg import AsyncConnection, AsyncCursor, sql
-from psycopg.errors import DatabaseError, LockNotAvailable, UniqueViolation
+from psycopg.errors import CheckViolation, DatabaseError, LockNotAvailable, UndefinedTable, UniqueViolation
 from psycopg.rows import DictRow, dict_row
 from pydantic import BaseModel, RootModel
 
@@ -19,6 +19,7 @@ from pymarten.documents.mapping import plain
 from pymarten.documents.query import Reader
 from pymarten.documents.storage import DocumentId
 from pymarten.errors import (
+    NO_PARTITION,
     ArchivedStreamError,
     ConfigurationError,
     EmptyEventStreamError,
@@ -27,6 +28,7 @@ from pymarten.errors import (
     StreamLockedError,
     StreamVersionError,
     TagConcurrencyError,
+    UnknownTenantError,
 )
 from pymarten.events.aggregation import Aggregator
 from pymarten.events.boundaries import EventBoundary, route, with_inferred_tags
@@ -54,6 +56,7 @@ from pymarten.telemetry import measure_fetch
 # Raised by the append function itself.
 _LIVE_STREAM = "MT004"
 _ARCHIVED_STREAM = "MT001"
+_UNKNOWN_TENANT = "MT002"
 _VERSION_MISMATCH = "MT003"
 
 _NO_END = 2**63 - 1
@@ -68,7 +71,6 @@ _LOCK_TIMEOUT = "30s"
 _EMPTY = UUID(int=0)
 _STREAM_IDENTITIES = "mt_streams_identity"
 """Only there with strict stream ids."""
-_STREAM_TABLES = ("mt_streams", "mt_streams_default", _STREAM_IDENTITIES)
 """Those of which one refuses a stream that is there already."""
 
 
@@ -264,7 +266,9 @@ class QueryEventStore:
                     events = await TagStore(self._context, self._reader.tenant_id).read_tags(cursor, events)
             chosen = await self._chosen(source.grouping, identity, events)
             return DocumentEvents(chosen[:limit], is_complete=len(rows) < scan_window)
-        index = slice_index_of(self._context, self._reader.storage.registry, source)
+        index = slice_index_of(
+            self._context, self._reader.storage.registry, source, self._context.partition_of(self._tenant_id)
+        )
         by_index = index is not None and not source.grouping.can_be_reversed
         if by_index and index is not None:
             await self._reader.storage.slice_index(index.name, self._reader.storage.registry.mapping_for(model).id_type)
@@ -566,7 +570,7 @@ class EventStore(QueryEventStore):
         This rewrites history. What was built from the event stays as it is until you rebuild it. Properties in the
         JSON that the class of the event does not have are lost.
         """
-        self._changes.append(EventChange(event.sequence, event.data, event.headers))
+        self._changes.append(EventChange(event.sequence, event.data, event.headers, tenant_id=event.tenant_id))
 
     def completely_replace_event(self, sequence: int, data: BaseModel) -> UUID:
         """Put another event in the place of a stored one, of which only the stream and version remain.
@@ -902,7 +906,7 @@ class EventStore(QueryEventStore):
             try:
                 version, sequences = await self._append(cursor, stream)
             except DatabaseError as error:
-                if translated := _translate(error, stream):
+                if translated := _translate(error, stream, self._tenant_id):
                     raise translated from error
                 raise
             drawn += sequences
@@ -953,9 +957,11 @@ class EventStore(QueryEventStore):
             appended = await self._append_all(cursor, drawn)
             await self._write_archiving(cursor)
             if appended and self._archiving and not self._context.schema.partitioned:
-                query = sql.SQL("update {} set is_archived = false where seq_id = any(%s) and is_archived")
-                table = self._context.table("mt_events")
-                await cursor.execute(query.format(table), ([event.sequence for event in appended],))
+                query = sql.SQL(
+                    "update {} set is_archived = false where seq_id = any(%s) and tenant_id = %s and is_archived"
+                )
+                table, own = self._context.table("mt_events"), [event.sequence for event in appended]
+                await cursor.execute(query.format(table), (own, self._tenant_id))
             await self._write_tags(cursor, appended)
         await self.finish(connection)
         self.clear()
@@ -1130,11 +1136,17 @@ class EventStore(QueryEventStore):
         return self._context.serializer.dumps(headers) if headers else None
 
 
-def _translate(error: DatabaseError, stream: PendingStream) -> Exception | None:
+def _translate(error: DatabaseError, stream: PendingStream, tenant: str) -> Exception | None:
+    # Without its partitions or sequence, the tenant is removed at this moment.
+    is_gone = isinstance(error, CheckViolation) or (
+        isinstance(error, UndefinedTable) and "mt_events_sequence_" in str(error)
+    )
+    if error.sqlstate == _UNKNOWN_TENANT or is_gone:
+        return UnknownTenantError(tenant, NO_PARTITION)
     if error.sqlstate == _ARCHIVED_STREAM:
         return ArchivedStreamError(stream.id)
-    # Two sessions can both find the id free. The later one then fails on the primary key instead.
-    lost_race = isinstance(error, UniqueViolation) and error.diag.table_name in _STREAM_TABLES
+    # Two sessions can both find the id free. The later one then fails on the primary key instead, maybe of a partition.
+    lost_race = isinstance(error, UniqueViolation) and (error.diag.table_name or "").startswith("mt_streams")
     if error.sqlstate == _VERSION_MISMATCH or lost_race:
         return StreamAlreadyExistsError(stream.id) if stream.is_new else StreamVersionError(stream.id)
     return None

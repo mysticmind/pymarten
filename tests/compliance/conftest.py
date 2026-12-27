@@ -1,6 +1,7 @@
 """Stores for the ported suites, one for each kind of configuration they need."""
 
 from collections.abc import AsyncIterator
+from dataclasses import replace
 from uuid import uuid4
 
 import pytest
@@ -29,10 +30,19 @@ async def string_store(marten_databases: MartenDatabases) -> AsyncIterator[Docum
         yield store
 
 
-@pytest.fixture
-async def conjoined_store(marten_databases: MartenDatabases) -> AsyncIterator[DocumentStore]:
+@pytest.fixture(params=["together", "by_tenant"])
+async def conjoined_store(
+    marten_databases: MartenDatabases, request: pytest.FixtureRequest
+) -> AsyncIterator[DocumentStore]:
+    """The events of all tenants are in the same tables, or in partitions with sequences of their own."""
     options = StoreOptions(tenancy=TenancyStyle.CONJOINED)
-    async with DocumentStore(marten_databases.for_options(options), options) as store:
+    conninfo = marten_databases.for_options(options)
+    if request.param == "by_tenant":
+        conninfo = marten_databases.empty()
+        options = replace(options, schema=f"by_tenant_{uuid4().hex}", partition_events_by_tenant=True)
+        tenants = ["a", "b", "acme", "globex", "initech", "umbrella", "red", "blue"]
+        await DocumentStore(conninfo, options).storage.add_tenants(tenants)
+    async with DocumentStore(conninfo, options) as store:
         yield store
 
 

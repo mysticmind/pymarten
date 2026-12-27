@@ -86,6 +86,10 @@ class TagStore:
     def _own(self, alias: str) -> sql.Composable:
         return sql.SQL(f" and {alias}.tenant_id = %(tenant)s" if self._context.conjoined else "")
 
+    def _joined(self, first: str, second: str) -> sql.Composable:
+        """Tenants can have events with the same sequence number."""
+        return sql.SQL(f" and {first}.tenant_id = {second}.tenant_id" if self._context.conjoined else "")
+
     def _event_types(self, condition: TagCondition) -> list[str]:
         if condition.event_type is None:
             return []
@@ -109,8 +113,8 @@ class TagStore:
                 )
             else:
                 # As in .NET, each condition uses the index of its table. PostgreSQL reads all events for an `or`.
-                by_type = sql.SQL(" join {} x on x.seq_id = t.seq_id and x.type = any({})").format(
-                    self._context.table("mt_events"), sql.Placeholder(f"types{i}")
+                by_type = sql.SQL(" join {} x on x.seq_id = t.seq_id{} and x.type = any({})").format(
+                    self._context.table("mt_events"), self._joined("x", "t"), sql.Placeholder(f"types{i}")
                 )
                 clause = sql.SQL("select t.seq_id from {table} t{join} where t.value = {value}::{kind}{own}").format(
                     table=self._context.table(tag_type.table),
@@ -167,26 +171,39 @@ class TagStore:
         if not events:
             return []
         types = {tag_type.suffix: tag_type for tag_type in self._context.tag_types}
-        found: dict[int, list[Tag]] = {}
+        found: dict[tuple[str | None, int], list[Tag]] = {}
+        conjoined = self._context.conjoined
+        # A daemon reads the events of all tenants at once.
+        tenant = "tenant_id" if conjoined else "null::text"
+        own = "(seq_id, tenant_id) in (select number, tenant" if conjoined else "seq_id in (select number"
+        own += " from unnest(%(sequences)s::bigint[], %(tenants)s::text[]) as own (number, tenant))"
         if types:
             parts = [
-                sql.SQL("select seq_id, {}, {} from {} where seq_id = any(%(sequences)s)").format(
-                    sql.Literal(tag_type.suffix), _text("value", tag_type), self._context.table(tag_type.table)
+                sql.SQL("select {}, seq_id, {}, {} from {} where {}").format(
+                    sql.SQL(tenant),
+                    sql.Literal(tag_type.suffix),
+                    _text("value", tag_type),
+                    self._context.table(tag_type.table),
+                    sql.SQL(own),
                 )
                 for tag_type in types.values()
             ]
             if self._hstore:
-                hstore = "select e.seq_id, t.key, t.value from {} e, each(e.tags) t where e.seq_id = any(%(sequences)s)"
-                parts = [sql.SQL(hstore).format(self._context.table("mt_events"))]
-            select = sql.SQL("select * from ({}) as t (seq_id, suffix, value) order by 1, 2, 3")
+                hstore = sql.SQL("select {}, seq_id, t.key, t.value from {} e, each(e.tags) t where {}")
+                parts = [hstore.format(sql.SQL(tenant), self._context.table("mt_events"), sql.SQL(own))]
+            select = sql.SQL("select * from ({}) as t (tenant, seq_id, suffix, value) order by 1, 2, 3, 4")
             await cursor.execute(
-                select.format(sql.SQL(" union all ").join(parts)), {"sequences": [event.sequence for event in events]}
+                select.format(sql.SQL(" union all ").join(parts)),
+                {"sequences": [each.sequence for each in events], "tenants": [each.tenant_id for each in events]},
             )
             for row in await cursor.fetchall():
-                sequence, suffix, text = row.values() if isinstance(row, dict) else row
+                owner, sequence, suffix, text = row.values() if isinstance(row, dict) else row
                 if suffix in types:
-                    found.setdefault(sequence, []).append(types[suffix].wrap(text))
-        return [replace(event, tags=tuple(found.get(event.sequence, ()))) for event in events]
+                    found.setdefault((owner, sequence), []).append(types[suffix].wrap(text))
+        return [
+            replace(event, tags=tuple(found.get((event.tenant_id if conjoined else None, event.sequence), ())))
+            for event in events
+        ]
 
     async def list_values(
         self,
@@ -202,7 +219,9 @@ class TagStore:
         events = self._context.table("mt_events")
         name = sql.Literal(tag_type.suffix)
         column, kind = sql.SQL("t.value"), sql.SQL(tag_type.column_type)
-        source = sql.SQL("{} t join {} e on e.seq_id = t.seq_id").format(self._context.table(tag_type.table), events)
+        source = sql.SQL("{} t join {} e on e.seq_id = t.seq_id{}").format(
+            self._context.table(tag_type.table), events, self._joined("e", "t")
+        )
         text = _text("t.value", tag_type)
         if self._hstore:
             source = sql.SQL("{} e cross join lateral (select e.tags -> {} as value) t").format(events, name)
@@ -405,8 +424,8 @@ class TagStore:
         if self._hstore:
             change = sql.SQL(
                 "update {} e set tags = coalesce(e.tags, '') || hstore({}, %(text)s) from found"
-                " where e.seq_id = found.seq_id"
-            ).format(self._context.table("mt_events"), sql.Literal(tag_type.suffix))
+                " where e.seq_id = found.seq_id{}"
+            ).format(self._context.table("mt_events"), sql.Literal(tag_type.suffix), self._own("e"))
         else:
             columns, others = self._other_columns("found.seq_id")
             change = sql.SQL(
@@ -429,12 +448,14 @@ class TagStore:
         else:
             select = sql.SQL(" union ").join(
                 sql.SQL(
-                    "select {}, {}, e.type from {} t join {} e on e.seq_id = t.seq_id where e.stream_id = %(stream)s{}"
+                    "select {}, {}, e.type from {} t join {} e on e.seq_id = t.seq_id{}"
+                    " where e.stream_id = %(stream)s{}"
                 ).format(
                     sql.Literal(tag_type.suffix),
                     _text("t.value", tag_type),
                     self._context.table(tag_type.table),
                     self._context.table("mt_events"),
+                    self._joined("e", "t"),
                     self._own("e"),
                 )
                 for tag_type in self._context.tag_types
@@ -496,8 +517,11 @@ class TagStore:
                 self._context.table("mt_events"), sql.Literal(tag_type.suffix)
             )
         else:
-            carried = sql.SQL("{} t join {} o on o.seq_id = t.seq_id where t.value = k.text::{}").format(
-                self._context.table(tag_type.table), self._context.table("mt_events"), sql.SQL(tag_type.column_type)
+            carried = sql.SQL("{} t join {} o on o.seq_id = t.seq_id{} where t.value = k.text::{}").format(
+                self._context.table(tag_type.table),
+                self._context.table("mt_events"),
+                self._joined("o", "t"),
+                sql.SQL(tag_type.column_type),
             )
         query = sql.SQL(
             "delete from {} r using unnest(%(texts)s::text[], %(names)s::text[], %(tables)s::text[])"
