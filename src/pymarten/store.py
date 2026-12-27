@@ -2,6 +2,7 @@
 
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
+from datetime import timedelta
 from types import TracebackType
 from typing import Self
 
@@ -13,6 +14,13 @@ from pymarten.documents.mapping import DocumentRegistry
 from pymarten.documents.storage import DocumentStorage
 from pymarten.errors import ConfigurationError, SchemaMismatchError
 from pymarten.events.context import EventStoreContext
+from pymarten.events.daemon import (
+    DaemonOptions,
+    ProjectionDaemon,
+    ProjectionProgress,
+    read_progress,
+    wait_for_projections,
+)
 from pymarten.events.projections import ProjectionRegistry
 from pymarten.events.registry import EventRegistry
 from pymarten.events.tombstones import TombstoneWriter
@@ -92,6 +100,22 @@ class DocumentStore:
         """A session that only reads."""
         context, storage, _ = self._require_open()
         yield QuerySession(context, storage, SessionConnection(context.connect), self._tenant(tenant))
+
+    def projection_daemon(self, options: DaemonOptions | None = None) -> ProjectionDaemon:
+        """Runs the async projections that are registered by now."""
+        context, storage, tombstones = self._require_open()
+        return ProjectionDaemon(self._conninfo, context, storage, tombstones, options or DaemonOptions())
+
+    async def projection_progress(self) -> list[ProjectionProgress]:
+        """How far async projections have come, including those of .NET, and the high water mark."""
+        return await read_progress(self._require_open()[0])
+
+    async def wait_for_non_stale_projection_data(self, timeout: timedelta) -> None:  # noqa: ASYNC109
+        """Wait until a daemon, in any process, has applied the events that are stored now.
+
+        Fails with `ProjectionsBehindError` if that takes too long.
+        """
+        await wait_for_projections(self._require_open()[0], timeout)
 
     async def _open_event_store(self) -> EventSchema:
         async with await AsyncConnection.connect(self._conninfo) as connection:

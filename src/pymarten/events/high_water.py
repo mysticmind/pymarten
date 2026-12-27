@@ -1,0 +1,216 @@
+"""The high water mark: the sequence number up to which every event is known, so that the daemon can apply it.
+
+Sequence numbers are drawn before their events are committed. A number that is missing can therefore still turn up, and
+an event that the daemon has already gone past would be lost. So the mark waits at a gap, until no transaction is left
+that could fill it. This follows ``HighWaterDetector`` in Marten, and shares its rows in the database.
+"""
+
+import logging
+from collections import deque
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from typing import Any
+
+from psycopg import AsyncConnection, sql
+from psycopg.rows import dict_row, scalar_row
+
+from pymarten.events.context import EventStoreContext
+
+logger = logging.getLogger(__name__)
+
+HIGH_WATER_MARK = "HighWaterMark"
+_FENCE = "HighWaterAllocationFence"
+_STEP = 10_000
+
+# The time is that of the start of the statement, so it is never later than the reading of the sequence. The fence is
+# the last time at which no number after the mark was drawn. An older one, or one for a lower mark, is just as true.
+_READING = """
+select coalesce(mark.last_seq_id, 0) as mark, transaction_timestamp() as now, fence.last_updated as fence,
+       (select case when is_called then last_value else last_value - 1 end from {sequence}) as allocated
+from (select 1) as one
+left join {progression} as mark on mark.name = %(mark_name)s
+left join {progression} as fence on fence.name = %(fence_name)s and fence.last_seq_id <= coalesce(mark.last_seq_id, 0)
+"""
+
+# The last event before the first gap. Those before it have consecutive numbers.
+_CONTIGUOUS = """
+select coalesce(max(seq_id), %(mark)s)
+from (select seq_id, row_number() over (order by seq_id) as position
+      from {events} where seq_id > %(mark)s order by seq_id limit %(step)s) as following
+where seq_id = %(mark)s + position
+"""
+
+# Other daemons may have moved the mark further already.
+_ADVANCE = """
+insert into {progression} as p (name, last_seq_id, last_updated)
+values (%(mark_name)s, %(mark)s, transaction_timestamp())
+on conflict (name) do update set last_seq_id = greatest(p.last_seq_id, excluded.last_seq_id),
+                                 last_updated = excluded.last_updated
+returning last_seq_id
+"""
+
+_TOUCH = "update {progression} set last_updated = transaction_timestamp() where name = %(mark_name)s"
+
+_REMEMBER_FENCE = """
+insert into {progression} as p (name, last_seq_id, last_updated)
+select %(fence_name)s, allocated.high, transaction_timestamp()
+from (select case when is_called then last_value else last_value - 1 end as high from {sequence}) as allocated
+where allocated.high <= %(mark)s
+on conflict (name) do update set last_seq_id = excluded.last_seq_id, last_updated = excluded.last_updated
+where excluded.last_updated > p.last_updated
+"""
+
+_SKIP = "select {skip}(%(mark_name)s, %(target)s, %(mark)s)"
+
+# What was missing when it was skipped, so that .NET can notice if it turns up after all.
+_EXPLAIN_SKIP = """
+update {skips} set reason = 'Proven', gaps = (
+    select coalesce(array_agg(bound.number order by gap.low, bound.place), '{{}}'::bigint[])
+    from (select previous + 1 as low, seq_id - 1 as high
+          from (select seq_id, coalesce(lag(seq_id) over (order by seq_id), %(mark)s::bigint) as previous
+                from (select seq_id from {events} where seq_id > %(mark)s and seq_id <= %(target)s
+                      union all select %(target)s::bigint + 1) as present) as pairs
+          where seq_id - previous > 1) as gap
+    cross join lateral (values (gap.low, 0), (gap.high, 1)) as bound (number, place))
+where ending_sequence = %(target)s and tenant_id = '' and starting_sequence = %(mark)s and gaps is null
+"""
+
+_OBSERVE = "select clock_timestamp() as since, pg_snapshot_xmax(pg_current_snapshot())::text::bigint as xmax"
+
+# How many transactions could still fill a gap that was first seen at a certain time. They hold a lock on the events,
+# they began before that time, or their id is older. The last one finds transactions of other roles, whose start
+# Postgres hides. Prepared transactions have no session, and may have got their id after the gap was seen. Nothing tells
+# when they began, so all of them count.
+# Two kinds of sessions are left out: those that did nothing since before the gap existed, and those that hold a lock
+# for a daemon and have written nothing.
+_CANDIDATES = """
+with activity as (
+    select pid, backend_xid, state, state_change, xact_start, backend_type from pg_stat_activity
+    where datname = current_database() and pid <> pg_backend_pid()
+),
+excluded as (
+    select pid, backend_xid from activity
+    where state in ('idle in transaction', 'idle in transaction (aborted)') and state_change < %(fence)s::timestamptz
+    union
+    select a.pid, a.backend_xid from activity a join pg_locks l using (pid)
+    where l.locktype = 'advisory' and l.granted and l.objsubid = 1 and a.backend_xid is null
+      and l.database = (select oid from pg_database where datname = current_database())
+      and ((l.classid::bigint << 32) | l.objid::bigint) = any(%(lock_ids)s::bigint[])
+),
+local_transactions as (
+    select l.transactionid::text::bigint as xid from activity join pg_locks l using (pid)
+    where l.locktype = 'transactionid' and l.granted and l.mode = 'ExclusiveLock'
+      and pid not in (select pid from excluded)
+)
+select (
+    select count(*) from activity
+    where xact_start <= %(since)s and pid not in (select pid from excluded)
+      and (backend_type = 'client backend' or exists (
+          select from pg_locks l where l.pid = activity.pid and l.locktype = 'relation' and l.granted
+             and l.mode = 'RowExclusiveLock' and l.relation = %(events)s::regclass))
+) + (
+    select count(*) from pg_snapshot_xip(pg_current_snapshot()) as running (xid)
+    where running.xid::text::bigint < %(xmax)s
+      and mod(running.xid::text::bigint, 4294967296) in (select xid from local_transactions)
+) + (
+    select count(*) from pg_prepared_xacts where database = current_database()
+)
+"""
+
+
+@dataclass(frozen=True, slots=True)
+class _Gap:
+    """A gap that the mark waits for."""
+
+    mark: int
+    since: datetime
+    xmax: int
+    ceiling: int
+    """The highest number drawn when the gap was found. Later ones belong to transactions we know nothing about."""
+
+
+class HighWaterDetector:
+    """Moves the mark forward. Any number of daemons can do so at once, because each only relies on what it saw."""
+
+    def __init__(self, context: EventStoreContext, stale_after: timedelta, lock_ids: list[int]) -> None:
+        self._stale_after = stale_after
+        self._gap: _Gap | None = None
+        self._readings: deque[tuple[datetime, int]] = deque(maxlen=128)
+        self._events = f"{context.options.schema}.mt_events"
+        self._values: dict[str, Any] = {
+            "mark_name": HIGH_WATER_MARK,
+            "fence_name": _FENCE,
+            "lock_ids": lock_ids,
+            "events": self._events,
+            "step": _STEP,
+        }
+        self._names = {
+            "progression": context.table("mt_event_progression"),
+            "events": context.table("mt_events"),
+            "sequence": context.table("mt_events_sequence"),
+            "skips": context.table("mt_high_water_skips"),
+            "skip": context.table("mt_mark_progression_with_skip"),
+        }
+
+    async def detect(self, connection: AsyncConnection[Any]) -> int:
+        """Move the mark as far as is safe, and return it. The connection must commit each statement by itself."""
+        [reading] = await self._fetch(connection, _READING)
+        mark, allocated = reading["mark"], reading["allocated"]
+        self._readings.append((reading["now"], allocated))
+        if allocated <= mark:
+            self._gap = None
+            if mark:
+                await self._execute(connection, _TOUCH)
+                await self._execute(connection, _REMEMBER_FENCE, mark=mark)
+            return int(mark)
+
+        reached = mark
+        while (following := await self._scalar(connection, _CONTIGUOUS, mark=reached)) > reached:
+            reached = following
+        if reached > mark:
+            self._gap = None
+            return await self._scalar(connection, _ADVANCE, mark=reached)
+
+        if self._gap is None or self._gap.mark != mark:
+            # After the reading, so that every transaction that drew one of its numbers began before this time.
+            [seen] = await self._fetch(connection, _OBSERVE)
+            self._gap = _Gap(mark, seen["since"], seen["xmax"], allocated)
+        elif reading["now"] - self._gap.since >= self._stale_after:
+            return await self._try_to_skip(connection, self._gap, reading["fence"])
+        return int(mark)
+
+    async def _try_to_skip(self, connection: AsyncConnection[Any], gap: _Gap, stored_fence: datetime | None) -> int:
+        fences = [moment for moment, allocated in self._readings if allocated <= gap.mark]
+        fence = max([*fences, *([stored_fence] if stored_fence else [])], default=None)
+        candidates = await self._scalar(connection, _CANDIDATES, since=gap.since, xmax=gap.xmax, fence=fence)
+        if candidates:
+            logger.warning(
+                "The daemon waits for a gap after event %s, which %s open transactions could still fill, since %s",
+                gap.mark,
+                candidates,
+                gap.since,
+            )
+            return gap.mark
+        # Every number that was drawn by then has now been committed, or never will be.
+        logger.warning("The daemon skips a gap after event %s, up to %s at most", gap.mark, gap.ceiling)
+        async with connection.transaction():
+            mark = await self._scalar(connection, _SKIP, mark=gap.mark, target=gap.ceiling)
+            await self._execute(connection, _EXPLAIN_SKIP, mark=gap.mark, target=gap.ceiling)
+        self._gap = None
+        return mark
+
+    def _query(self, query: str) -> sql.Composed:
+        return sql.SQL(query).format(**self._names)
+
+    async def _fetch(self, connection: AsyncConnection[Any], query: str) -> list[dict[str, Any]]:
+        async with connection.cursor(row_factory=dict_row) as cursor:
+            await cursor.execute(self._query(query), self._values)
+            return await cursor.fetchall()
+
+    async def _scalar(self, connection: AsyncConnection[Any], query: str, **values: object) -> int:
+        async with connection.cursor(row_factory=scalar_row) as cursor:
+            await cursor.execute(self._query(query), {**self._values, **values})
+            return int(await cursor.fetchone() or 0)
+
+    async def _execute(self, connection: AsyncConnection[Any], query: str, **values: object) -> None:
+        await connection.execute(self._query(query), {**self._values, **values})

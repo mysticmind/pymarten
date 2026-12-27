@@ -39,6 +39,10 @@ class EventRegistry:
             self.register(event_type)
         return self._by_type[event_type]
 
+    def aliases_of(self, types: tuple[type, ...]) -> list[str]:
+        """The stored names of all registered event types that derive from any of these."""
+        return [alias for alias, event_type in self._by_alias.items() if issubclass(event_type, types)]
+
     def type_for(self, alias: str) -> type[BaseModel]:
         try:
             return self._by_alias[alias]

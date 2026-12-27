@@ -14,6 +14,7 @@ from pymarten.errors import (
     MartenError,
     MultipleDocumentsError,
     NoDocumentError,
+    ProjectionsBehindError,
     SchemaMismatchError,
     SerializationError,
     StreamAlreadyExistsError,
@@ -22,6 +23,7 @@ from pymarten.errors import (
     UnknownEventTypeError,
 )
 from pymarten.events.aggregation import applies
+from pymarten.events.daemon import DaemonMode, DaemonOptions, ProjectionDaemon, ProjectionProgress
 from pymarten.events.model import Event, NewEvent, StreamState
 from pymarten.events.operations import EventStream
 from pymarten.events.projections import (
@@ -54,6 +56,8 @@ __all__ = [
     "Concurrency",
     "ConcurrencyError",
     "ConfigurationError",
+    "DaemonMode",
+    "DaemonOptions",
     "DocumentAlreadyExistsError",
     "DocumentMetadata",
     "DocumentNotFoundError",
@@ -75,7 +79,10 @@ __all__ = [
     "NewEvent",
     "NoDocumentError",
     "Page",
+    "ProjectionDaemon",
     "ProjectionLifecycle",
+    "ProjectionProgress",
+    "ProjectionsBehindError",
     "Query",
     "QuerySession",
     "SchemaMismatchError",

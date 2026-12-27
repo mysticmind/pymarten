@@ -64,6 +64,7 @@ def _configuration(options: StoreOptions) -> str:
 def _postgres() -> PostgresContainer:
     # The data is thrown away, so it need not survive a crash. Deadlocks are found sooner than after the usual second.
     settings = "-c fsync=off -c synchronous_commit=off -c full_page_writes=off -c deadlock_timeout=50ms"
+    settings += " -c max_prepared_transactions=8"
     return PostgresContainer("postgres:18-alpine", driver=None).with_command(f"postgres {settings}")
 
 

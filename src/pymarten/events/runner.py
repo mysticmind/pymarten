@@ -1,4 +1,4 @@
-"""Runs inline projections, in the transaction of a save that has just appended events."""
+"""Applies events to projected documents, in a transaction of the caller."""
 
 from collections.abc import Sequence
 from dataclasses import replace
@@ -13,7 +13,7 @@ from pymarten.documents.storage import DocumentId, check_id, known_version, reme
 from pymarten.errors import StreamId
 from pymarten.events.aggregation import Aggregator
 from pymarten.events.model import Event
-from pymarten.events.projections import AggregateSource, EventProjection, MultiStreamProjection
+from pymarten.events.projections import AggregateSource, EventProjection, MultiStreamProjection, Runnable
 from pymarten.serialization import JsonSerializer
 
 if TYPE_CHECKING:
@@ -45,17 +45,19 @@ def fold_onto[T: BaseModel](
     return result
 
 
-class InlineProjections:
-    """The changes that one save makes to projected documents."""
+class ProjectionRunner:
+    """The changes that some events make to projected documents."""
 
-    def __init__(self, session: DocumentSession, reader: Reader, connection: AsyncConnection[Any]) -> None:
+    def __init__(
+        self, session: DocumentSession, reader: Reader, connection: AsyncConnection[Any], *, inline: bool
+    ) -> None:
         self._session = session
         self._reader = reader
         self._connection = connection
+        self._inline = inline
+        """Whether the events were appended just now, by this transaction. Otherwise, they come from the daemon."""
 
-    async def run(
-        self, projection: AggregateSource[Any] | EventProjection, events: Sequence[Event[Any]]
-    ) -> list[Change]:
+    async def run(self, projection: Runnable, events: Sequence[Event[Any]]) -> list[Change]:
         """Run one projection, and return the changes it asks for. An event projection makes them in the session."""
         serializer = self._reader.storage.serializer
         if isinstance(projection, EventProjection):
@@ -73,20 +75,26 @@ class InlineProjections:
     async def _streams[T: BaseModel](self, source: AggregateSource[T], events: list[Event[Any]]) -> list[Change]:
         """Documents built from one stream each.
 
-        The append has locked the streams, so nobody else can change these documents until the transaction ends.
+        Nobody else can change these documents until the transaction ends. An append has locked the streams, and the
+        daemon has locked the progress of the projection.
         """
         aggregator, streams = source.aggregator, dict[StreamId, list[Event[Any]]]()
         for event in events:
             streams.setdefault(event.stream_id, []).append(event)
         streams = {stream_id: group for stream_id, group in streams.items() if any(map(aggregator.handles, group))}
-        existing = [stream_id for stream_id, group in streams.items() if group[0].version > 1]
+        existing = [stream_id for stream_id, group in streams.items() if group[0].version > 1 or not self._inline]
         stored = await self._stored(source.aggregate_type, existing)
 
         changes: list[Change] = []
         for stream_id, group in streams.items():
             before = stored.get(stream_id)
             known = version_of(self._reader, before) if before is not None else 0
-            if known + 1 < group[0].version:
+            if not self._inline:
+                # A document that was inline before can be ahead of the daemon.
+                group = [event for event in group if event.version > known]
+                if not group:
+                    continue
+            elif known + 1 < group[0].version:
                 # The snapshot lacks earlier events, perhaps because they were saved before it was registered.
                 group = await self._session.events.fetch_stream(stream_id, from_version=known + 1)
             after = fold_onto(self._reader, aggregator, before, group)
@@ -107,14 +115,17 @@ class InlineProjections:
             check_id(mapping, document_id)
         # Saves to other streams can change the same documents, which may not exist yet. In .NET, these can overwrite
         # each other. Sorted, so that saves which share several documents do not deadlock.
-        names = sorted(f"{mapping.table}/{self._session.tenant_id}/{document_id}" for document_id in groups)
-        await self._connection.execute(_LOCK, (names,))
+        if self._inline:
+            names = sorted(f"{mapping.table}/{self._session.tenant_id}/{document_id}" for document_id in groups)
+            await self._connection.execute(_LOCK, (names,))
         stored = await self._stored(source.aggregate_type, list(groups))
 
         changes: list[Change] = []
         for document_id, group in groups.items():
             before = stored.get(document_id)
             version = version_of(self._reader, before) + 1 if before is not None else 1
+            if not self._inline:
+                version = max(version, group[-1].sequence)  # as the daemon in .NET does
             after = source.aggregator.fold_as(document_id, group, before)
             if after is not None:
                 remember_version(mapping, after, version)

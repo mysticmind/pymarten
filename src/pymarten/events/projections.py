@@ -10,7 +10,7 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from enum import Enum, auto
 from types import get_original_bases
-from typing import TYPE_CHECKING, Any, get_args, get_origin
+from typing import TYPE_CHECKING, Any, get_args, get_origin, override
 from uuid import UUID, uuid7
 
 from pydantic import BaseModel
@@ -36,7 +36,7 @@ class SnapshotLifecycle(Enum):
     INLINE = auto()
     """In the transaction that saves the events."""
     ASYNC = auto()
-    """Later, by the async daemon. Only .NET has one so far, so PyMarten reads these documents but never writes them."""
+    """Later, by the async daemon: `ProjectionDaemon`, or the one in .NET."""
 
 
 class ProjectionLifecycle(Enum):
@@ -45,7 +45,7 @@ class ProjectionLifecycle(Enum):
     INLINE = auto()
     """In the transaction that saves the events."""
     ASYNC = auto()
-    """Later, by the async daemon. Only .NET has one so far, so PyMarten reads these documents but never writes them."""
+    """Later, by the async daemon: `ProjectionDaemon`, or the one in .NET."""
     LIVE = auto()
     """Only when asked for, storing nothing. For single-stream projections."""
 
@@ -55,11 +55,17 @@ class Projection:
 
     @property
     def name(self) -> str:
-        """Must be unique in the store."""
+        """Must be unique in the store, and the same as in .NET if both run the projection."""
         return type(self).__name__
 
 
 class _AggregateProjection[T: BaseModel](Projection):
+    @property
+    @override
+    def name(self) -> str:
+        """The name of the document type, as in .NET."""
+        return self.aggregate_type.__name__
+
     @property
     def aggregate_type(self) -> type[T]:
         for cls in type(self).__mro__:
@@ -69,7 +75,9 @@ class _AggregateProjection[T: BaseModel](Projection):
                     [model] = get_args(base)
                     if isinstance(model, type) and issubclass(model, BaseModel):
                         return model  # type: ignore[return-value]
-        raise ConfigurationError(f"{self.name} must name its document type, as in SingleStreamProjection[Order]")
+        raise ConfigurationError(
+            f"{type(self).__name__} must name its document type, as in SingleStreamProjection[Order]"
+        )
 
 
 class SingleStreamProjection[T: BaseModel](_AggregateProjection[T]):
@@ -213,6 +221,12 @@ class MultiStreamProjection[T: BaseModel](_AggregateProjection[T]):
             await grouper(session, events, grouping)
         return [(document_id, self._expand(group, before_grouping=False)) for document_id, group in grouping]
 
+    @property
+    def event_types(self) -> list[type]:
+        """What the rules need to see. A function that groups events may look at any of them."""
+        rules = [*self._identities, *self._fan_outs[True], *self._fan_outs[False]]
+        return [BaseModel] if self._groupers else [rule.event_type for rule in rules]
+
     def _expand(self, events: Sequence[Event[Any]], *, before_grouping: bool) -> list[Event[Any]]:
         result = []
         for event in events:
@@ -261,6 +275,18 @@ class EventProjection(Projection):
         The changes are only seen by this projection. They are not stored.
         """
 
+    def teardown_documents(self) -> list[type[BaseModel]]:
+        """The document types that a rebuild empties first. Override this if some must survive, or are missing.
+
+        These are the types that the `@projects` methods declare to return. Types they only store in the session are
+        not known here.
+        """
+        return list(dict.fromkeys(handler.returns for handler in self.handlers() if _is_event(handler.returns)))
+
+    @property
+    def event_types(self) -> list[type]:
+        return [handler.rule.event_type for handler in self.handlers()]
+
     async def apply(self, session: DocumentSession, event: Event[Any]) -> None:
         """Handle one event."""
         for handler in self.handlers():
@@ -306,11 +332,22 @@ _EVENT_HANDLERS: dict[type[EventProjection], list[_EventHandler]] = {}
 class AggregateSource[T: BaseModel]:
     """Where the documents of one type come from."""
 
+    name: str
     aggregate_type: type[T]
     aggregator: Aggregator[T]
     lifecycle: ProjectionLifecycle
     grouping: MultiStreamProjection[T] | None = None
     """How events are grouped, unless it is by stream."""
+
+    @property
+    def event_types(self) -> list[type]:
+        return [*self.aggregator.event_types, *(self.grouping.event_types if self.grouping else [])]
+
+    def teardown_documents(self) -> list[type[BaseModel]]:
+        return [self.aggregate_type]
+
+
+type Runnable = AggregateSource[Any] | EventProjection
 
 
 class ProjectionRegistry:
@@ -322,8 +359,10 @@ class ProjectionRegistry:
         self._events = events
         self._aggregates: dict[type[BaseModel], AggregateSource[Any]] = {}
         self._names: set[str] = set()
-        self.inline: list[AggregateSource[Any] | EventProjection] = []
+        self.inline: list[Runnable] = []
         """What runs with every save, in the order of registration."""
+        self.asynchronous: list[Runnable] = []
+        """What the daemon runs."""
 
     def snapshot(self, aggregate: type[BaseModel], lifecycle: SnapshotLifecycle) -> None:
         """Keep an aggregate as a document, which can be loaded and queried like any other.
@@ -331,32 +370,33 @@ class ProjectionRegistry:
         Call this before anything uses the aggregate, and before `store.documents.register` if it needs an alias or
         indexes. Streams that already exist get their document when a relevant event is next appended to them.
         """
-        source = AggregateSource(aggregate, aggregator_for(aggregate), ProjectionLifecycle[lifecycle.name])
-        self._add_aggregate(aggregate.__name__, source)
+        name, lifecycle_ = aggregate.__name__, ProjectionLifecycle[lifecycle.name]
+        self._add_aggregate(AggregateSource(name, aggregate, aggregator_for(aggregate), lifecycle_))
 
     def add(self, projection: Projection, lifecycle: ProjectionLifecycle) -> None:
         """Run a projection. The rules for `snapshot` apply to its documents as well."""
         match projection:
             case EventProjection():
-                if lifecycle is not ProjectionLifecycle.INLINE:
-                    raise ConfigurationError(f"{projection.name} can only run inline, because there is no daemon yet")
+                if lifecycle is ProjectionLifecycle.LIVE:
+                    raise ConfigurationError(f"{projection.name} cannot be live, because it builds no aggregate")
                 handlers = projection.handlers()
                 self._claim(projection.name)
                 self._events.register_missing(
                     handler.rule.event_type for handler in handlers if _is_event(handler.rule.event_type)
                 )
-                self.inline.append(projection)
+                self._schedule(projection, lifecycle)
             case SingleStreamProjection() | MultiStreamProjection():
                 model: type[BaseModel] = projection.aggregate_type
                 grouping = projection if isinstance(projection, MultiStreamProjection) else None
                 if grouping and lifecycle is ProjectionLifecycle.LIVE:
                     raise ConfigurationError(f"{projection.name} cannot be live, because it has many streams")
-                source = AggregateSource(model, Aggregator(model, projection), lifecycle, grouping)
-                self._add_aggregate(projection.name, source)
+                self._add_aggregate(
+                    AggregateSource(projection.name, model, Aggregator(model, projection), lifecycle, grouping)
+                )
             case _:
                 raise ConfigurationError(f"{projection.name} must derive from one of the projection classes")
 
-    def _add_aggregate(self, name: str, source: AggregateSource[Any]) -> None:
+    def _add_aggregate(self, source: AggregateSource[Any]) -> None:
         model = source.aggregate_type
         if source.grouping is None:
             expected = UUID if self._options.stream_identity is StreamIdentity.GUID else str
@@ -364,13 +404,31 @@ class ProjectionRegistry:
                 raise ConfigurationError(f"{model.__name__}.id must be a {expected.__name__}, as stream ids are")
         if model in self._aggregates:
             raise ConfigurationError(f"{model.__name__} already has a projection")
-        self._claim(name)
+        self._claim(source.name)
         if source.lifecycle is not ProjectionLifecycle.LIVE:
             self._documents.project(model)
         self._aggregates[model] = source
         self._events.register_missing(source.aggregator.event_types)
-        if source.lifecycle is ProjectionLifecycle.INLINE:
-            self.inline.append(source)
+        self._schedule(source, source.lifecycle)
+
+    def _schedule(self, projection: Runnable, lifecycle: ProjectionLifecycle) -> None:
+        if lifecycle is ProjectionLifecycle.INLINE:
+            self.inline.append(projection)
+        elif lifecycle is ProjectionLifecycle.ASYNC:
+            self.asynchronous.append(projection)
+
+    def find(self, projection: str | type) -> Runnable:
+        """A projection that stores something, by its name, its class or the type of its documents."""
+        for runnable in (*self.inline, *self.asynchronous):
+            if isinstance(projection, str):
+                found = runnable.name == projection
+            elif isinstance(runnable, EventProjection):
+                found = type(runnable) is projection
+            else:
+                found = projection in (runnable.aggregate_type, type(runnable.grouping))
+            if found:
+                return runnable
+        raise ConfigurationError(f"there is no inline or async projection for {projection!r}")
 
     def _claim(self, name: str) -> None:
         if name in self._names:
@@ -381,7 +439,7 @@ class ProjectionRegistry:
         """How to build an aggregate. One that is not registered is built from its stream whenever it is needed."""
         source = self._aggregates.get(aggregate)
         if source is None:
-            source = AggregateSource(aggregate, aggregator_for(aggregate), ProjectionLifecycle.LIVE)
+            source = AggregateSource(aggregate.__name__, aggregate, aggregator_for(aggregate), ProjectionLifecycle.LIVE)
         elif source.grouping is not None:
             raise ConfigurationError(f"{aggregate.__name__} is built from many streams; load it as a document instead")
         self._events.register_missing(source.aggregator.event_types)
@@ -390,13 +448,7 @@ class ProjectionRegistry:
     @property
     def inline_documents(self) -> list[type[BaseModel]]:
         """The document types that inline projections are known to write."""
-        models: list[type[BaseModel]] = []
-        for item in self.inline:
-            if isinstance(item, EventProjection):
-                models += [handler.returns for handler in item.handlers() if _is_event(handler.returns)]
-            else:
-                models.append(item.aggregate_type)
-        return models
+        return [model for projection in self.inline for model in projection.teardown_documents()]
 
 
 def _is_event(value: object) -> bool:

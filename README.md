@@ -140,8 +140,16 @@ Projections can also be classes. Register them with `store.projections.add(..., 
 | `MultiStreamProjection[Customer]` | Documents from many streams, grouped by rules: `self.identity(OrderPlaced, lambda e: e.customer_id)` |
 | `EventProjection` | Whatever its `@projects` methods return or do for each event |
 
-With the `ASYNC` lifecycle, .NET's daemon writes the document. `fetch_latest` and `fetch_for_writing` add the events
-that it does not reflect yet.
+With the `ASYNC` lifecycle, a daemon writes the documents. Run it in the background, in as many processes as you like:
+
+```python
+async with store.projection_daemon(DaemonOptions(mode=DaemonMode.HOT_COLD)):
+    ...
+```
+
+It can also `catch_up()` once and return, or `rebuild(Order)` all documents of a projection. The daemons of .NET and
+PyMarten record progress and take locks in the same way, so either can run a projection that both have registered under
+the same name. Until a daemon has caught up, `fetch_latest` and `fetch_for_writing` add the events that are missing.
 
 An application that only reads must name its event types first: `store.events.register(OrderPlaced, OrderShipped)`.
 
@@ -157,7 +165,8 @@ An application that only reads must name its event types first: `store.events.re
 
 ## Not there yet
 
-The async daemon, flat-table and composite projections, identity map and dirty-tracking sessions, document hierarchies, joins and grouping in
+Subscriptions, setting aside single documents whose projection fails (the projection waits and tries again instead),
+flat-table and composite projections, identity map and dirty-tracking sessions, document hierarchies, joins and grouping in
 queries (use SQL), full-text search, patching, partitioned tables, and changing tables that already exist.
 
 ## Development

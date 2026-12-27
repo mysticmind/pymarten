@@ -23,9 +23,9 @@ from pymarten.errors import (
 )
 from pymarten.events.aggregation import Aggregator
 from pymarten.events.context import EventStoreContext
-from pymarten.events.inline import as_stored, fold_onto, version_of
 from pymarten.events.model import Event, NewEvent, PendingStream, StreamState
 from pymarten.events.projections import AggregateSource, ProjectionLifecycle
+from pymarten.events.runner import as_stored, fold_onto, version_of
 from pymarten.metadata import SessionMetadata
 from pymarten.naming import type_alias
 from pymarten.options import StreamIdentity
@@ -70,7 +70,7 @@ class QueryEventStore:
         rows = await self._fetch_events(
             conditions, {"id": stream_id, "version": version, "timestamp": timestamp, "from_version": from_version}
         )
-        return [self._read_event(row) for row in rows]
+        return [self._context.read_event(row) for row in rows]
 
     async def fetch_stream_state(self, stream_id: StreamId) -> StreamState | None:
         """A summary of the stream, or `None` if there is no such stream."""
@@ -94,7 +94,7 @@ class QueryEventStore:
     async def load(self, event_id: UUID, event_type: type[BaseModel] = BaseModel) -> Event[Any] | None:
         """One event by its own id, or `None` if there is no such event of that type."""
         for row in await self._fetch_events([sql.SQL("id = %(id)s")], {"id": event_id}):
-            event = self._read_event(row)
+            event = self._context.read_event(row)
             if isinstance(event.data, event_type):
                 return event
         return None
@@ -171,26 +171,6 @@ class QueryEventStore:
         async with self._connection() as connection, connection.cursor(row_factory=dict_row) as cursor:
             await cursor.execute(query, {**values, "tenant": self._tenant_id})
             return await cursor.fetchall()
-
-    def _read_event(self, row: DictRow) -> Event[Any]:
-        if row["bdata"] is not None:
-            raise ConfigurationError(f"event {row['seq_id']} has a binary payload, which is not supported yet")
-        event_type = self._context.registry.type_for(row["type"])
-        return Event(
-            id=row["id"],
-            sequence=row["seq_id"],
-            version=row["version"],
-            stream_id=row["stream_id"],
-            type_name=row["type"],
-            data=self._context.serializer.loads(event_type, row["json"]),
-            timestamp=row["timestamp"],
-            tenant_id=row["tenant_id"],
-            correlation_id=row["correlation_id"],
-            causation_id=row["causation_id"],
-            user_name=row["user_name"],
-            headers=row["headers"],
-            is_archived=row["is_archived"],
-        )
 
     def _check_identity(self, stream_id: StreamId) -> None:
         identity = self._context.options.stream_identity

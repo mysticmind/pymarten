@@ -65,6 +65,8 @@ public static class Bridge
             {
                 opts.AutoCreateSchemaObjects = AutoCreate.CreateOrUpdate;
                 opts.Policies.ForAllDocuments(m => m.TenancyStyle = opts.Events.TenancyStyle);
+                opts.Projections.Add(new CarrierProjection(), ProjectionLifecycle.Async);
+                opts.Projections.Add(new ShipmentProjection(), ProjectionLifecycle.Async);
                 if (request.StringIds) opts.Projections.Snapshot<KeyedOrder>(SnapshotLifecycle.Async);
                 else opts.Projections.Snapshot<Order>(SnapshotLifecycle.Async);
                 // Never skip a gap, so that one the tests did not expect stops the daemon.
@@ -122,6 +124,13 @@ public static class Bridge
                     carrier = await session.LoadAsync<Carrier>(request.Taken!),
                     shipments = await session.Query<Shipment>().Where(x => x.Carrier == request.Taken).CountAsync()
                 })!;
+
+            case "lock_id":
+                return new JsonObject
+                {
+                    ["id"] = JasperFx.Events.Daemon.ProjectionLockIds.Compute(
+                        request.Schema!, new ShardName(request.Taken!), 4444)
+                };
 
             case "read":
                 return await ReadAsync(session, request);
@@ -195,6 +204,7 @@ public static class Bridge
     {
         using var daemon = await store.BuildProjectionDaemonAsync();
         await daemon.StartAllAsync();
+        await Task.Delay(TimeSpan.FromSeconds(request.RunSeconds));
         await daemon.WaitForNonStaleData(TimeSpan.FromSeconds(request.TimeoutSeconds));
         await daemon.StopAllAsync();
 
@@ -227,7 +237,7 @@ public static class Bridge
 
 public record Request(
     string Command, string Connection, bool StringIds, string? Tenant, string? Stream, string? Taken,
-    EventData[]? Events, int Workers, int SavesPerWorker, int StartLock, int TimeoutSeconds, string? Schema, int Number,
+    EventData[]? Events, int Workers, int SavesPerWorker, int StartLock, int TimeoutSeconds, int RunSeconds, string? Schema, int Number,
     bool Inline);
 
 public record EventData(string Type, JsonElement Data);

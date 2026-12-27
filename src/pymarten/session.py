@@ -1,7 +1,8 @@
 """Sessions: the unit of work."""
 
 import asyncio
-from collections.abc import Iterable
+import random
+from collections.abc import Iterable, Sequence
 from string.templatelib import Template
 from typing import Any, overload, override
 from uuid import UUID
@@ -13,7 +14,6 @@ from pydantic import BaseModel
 
 from pymarten.connection import SessionConnection
 from pymarten.documents.changes import (
-    Change,
     DeleteDocument,
     DeleteWhere,
     Deletion,
@@ -28,13 +28,14 @@ from pymarten.documents.query import DocumentMetadata, Query, Reader
 from pymarten.documents.storage import DocumentId, DocumentStorage, check_id
 from pymarten.errors import ConfigurationError
 from pymarten.events.context import EventStoreContext
-from pymarten.events.inline import InlineProjections
 from pymarten.events.model import Event
 from pymarten.events.operations import EventStore, QueryEventStore
+from pymarten.events.projections import Runnable
+from pymarten.events.runner import ProjectionRunner
 from pymarten.events.tombstones import TombstoneWriter
 from pymarten.metadata import SessionMetadata
 
-_RETRY_DELAYS = (0.05, 0.1, 0.2)
+_RETRY_DELAYS = (0.05, 0.1, 0.2, 0.4)
 
 # The same errors as .NET: Postgres itself reported them, so the save is known to be undone, and trying again can help.
 # Broken connections are not here, because the save may have succeeded. Neither are serialization failures, because the
@@ -268,7 +269,8 @@ class DocumentSession(QuerySession):
             except psycopg.Error as error:
                 if error.sqlstate not in _RETRYABLE:
                     raise
-                await asyncio.sleep(delay)
+                # Not all equally long, or saves that got in each other's way would do so again.
+                await asyncio.sleep(delay * random.uniform(0.5, 1.5))  # noqa: S311
             else:
                 return
         await self._save_once()
@@ -290,7 +292,7 @@ class DocumentSession(QuerySession):
         self._events.clear()
 
     async def _project(self, connection: AsyncConnection[Any], events: list[Event[Any]]) -> None:
-        session = _ProjectionSession(
+        session = ProjectionSession(
             self._context,
             self._reader.storage,
             self._tombstones,
@@ -298,9 +300,8 @@ class DocumentSession(QuerySession):
             connection=self._connection,
             metadata=self.metadata,
         )
-        projections = InlineProjections(session, self._reader, connection)
         for projection in self._context.projections.inline:
-            await session.write(connection, await projections.run(projection, events))
+            await session.project(connection, projection, events, inline=True)
 
     def eject_all_pending_changes(self) -> None:
         """Forget every change that has not been saved."""
@@ -312,17 +313,21 @@ class DocumentSession(QuerySession):
         await self._connection.rollback()
 
 
-class _ProjectionSession(DocumentSession):
-    """What an inline projection works with, inside the save of another session."""
+class ProjectionSession(DocumentSession):
+    """What a projection works with, inside a transaction that someone else commits."""
 
     @override
     async def save_changes(self) -> None:
-        raise ConfigurationError("a projection is part of a save, so it cannot save its session itself")
+        raise ConfigurationError("a projection cannot save its session itself; that happens once it is done")
 
-    async def write(self, connection: AsyncConnection[Any], changes: list[Change]) -> None:
-        """Write what one projection asked for, so that the next one can read it."""
+    async def project(
+        self, connection: AsyncConnection[Any], projection: Runnable, events: Sequence[Event[Any]], *, inline: bool
+    ) -> None:
+        """Run one projection and write what it asks for, so that the next one can read it."""
+        runner = ProjectionRunner(self, self._reader, connection, inline=inline)
+        changes = await runner.run(projection, events)
         if self._events.has_changes:
-            raise ConfigurationError("an inline projection cannot append events")
+            raise ConfigurationError("a projection cannot append events")
         self._changes.add(*changes)
         await self._changes.prepare()
         await self._changes.flush(connection)

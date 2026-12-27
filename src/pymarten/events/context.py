@@ -3,11 +3,14 @@
 import asyncio
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
+from typing import Any
 
 from psycopg import sql
+from psycopg.rows import DictRow
 
 from pymarten.connection import Connect
 from pymarten.errors import ConfigurationError
+from pymarten.events.model import Event
 from pymarten.events.projections import ProjectionRegistry
 from pymarten.events.registry import EventRegistry
 from pymarten.options import StoreOptions, TenancyStyle
@@ -45,3 +48,24 @@ class EventStoreContext:
 
     def table(self, name: str) -> sql.Identifier:
         return sql.Identifier(self.options.schema, name)
+
+    def read_event(self, row: DictRow) -> Event[Any]:
+        """An event from its row, which must also have the data as text in a column called ``json``."""
+        if row["bdata"] is not None:
+            raise ConfigurationError(f"event {row['seq_id']} has a binary payload, which is not supported yet")
+        event_type = self.registry.type_for(row["type"])
+        return Event(
+            id=row["id"],
+            sequence=row["seq_id"],
+            version=row["version"],
+            stream_id=row["stream_id"],
+            type_name=row["type"],
+            data=self.serializer.loads(event_type, row["json"]),
+            timestamp=row["timestamp"],
+            tenant_id=row["tenant_id"],
+            correlation_id=row["correlation_id"],
+            causation_id=row["causation_id"],
+            user_name=row["user_name"],
+            headers=row["headers"],
+            is_archived=row["is_archived"],
+        )

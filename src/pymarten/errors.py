@@ -75,6 +75,16 @@ class ArchivedStreamError(MartenError):
         self.stream_id = stream_id
 
 
+class ProjectionsBehindError(MartenError, TimeoutError):
+    """The async projections did not reach the last event in time."""
+
+    def __init__(self, target: int, behind: dict[str, int]) -> None:
+        positions = ", ".join(f"{name} at {position}" for name, position in behind.items())
+        super().__init__(f"Async projections did not reach event {target} in time: {positions}. Is a daemon running?")
+        self.target = target
+        self.behind = behind
+
+
 class DocumentAlreadyExistsError(MartenError):
     """A document was inserted with an id, or another unique value, that is already in use."""
 

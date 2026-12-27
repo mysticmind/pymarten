@@ -2,7 +2,7 @@
 ``EventProjectionEnrichmentCompliance``, ``EventProjectionRegistrationCompliance`` and
 ``ProjectionValidationCompliance``.
 
-The parts that need the async daemon are not written yet.
+The parts that need the async daemon are in `test_daemon`.
 """
 
 import asyncio
@@ -40,7 +40,7 @@ from tests.database import MartenDatabases
 MULTI = "MultiStreamProjectionCompliance"
 STRING = "StringIdentitySingleStreamCompliance"
 ENRICHMENT = "EventProjectionEnrichmentCompliance"
-INLINE, ASYNC, LIVE = ProjectionLifecycle.INLINE, ProjectionLifecycle.ASYNC, ProjectionLifecycle.LIVE
+INLINE, LIVE = ProjectionLifecycle.INLINE, ProjectionLifecycle.LIVE
 
 
 def ports(suite: str, *names: str) -> pytest.MarkDecorator:
@@ -606,7 +606,7 @@ async def test_registration(store: DocumentStore) -> None:
         (NoDocument(), INLINE, "and then the TaskSummary"),
         (QuestPartyProjection(), INLINE, "must be a UUID"),
         (DepartmentProjection(), LIVE, "cannot be live"),
-        (Tasks(), ASYNC, "no daemon"),
+        (Tasks(), LIVE, "cannot be live"),
     ):
         with pytest.raises(ConfigurationError, match=message):
             store.projections.add(projection, lifecycle)

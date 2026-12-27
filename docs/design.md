@@ -517,7 +517,17 @@ leaving them empty would mislead .NET queries. Unknown JSON properties are kept 
 6. **Async daemon and subscriptions**
 7. **Advanced features:** the rest of the parity roadmap
 
-Each async projection belongs to one language. Python and .NET must never run the same one.
+Each async projection should belong to one language, because both must have the same logic. Running the same one on both
+sides is safe otherwise: PyMarten locks the row with the progress of a projection for each batch, .NET checks that the
+row has not changed, and both use the same advisory locks to divide the work. The daemon works as follows:
+
+- One transaction holds a batch of events, its documents and the progress. So each event is applied exactly once.
+- The high-water mark waits at a gap for as long as an open transaction could fill it, with the evidence .NET uses. It also
+  waits for every prepared transaction in the database, because one can have drawn a number without leaving a trace.
+- A failing projection is tried again, with growing delays. .NET sets the failing document aside ("parking") and goes
+  on. PyMarten does not run a projection that has parked documents, because it would skip their events.
+- A rebuild is one transaction. In .NET, readers see missing documents while it runs. For an inline projection, it
+  blocks appends, so that no event is missed or applied twice.
 
 ## 10. Risks and open questions
 
