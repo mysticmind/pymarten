@@ -530,6 +530,13 @@ row has not changed, and both use the same advisory locks to divide the work. Th
   it will not notice, and hold back later events. In HotCold mode PyMarten sees its lock, and asks it to do the work.
 - Other projections are tried again, with growing delays. In .NET, some multi-stream projections can park too. PyMarten
   does not run those while they have parked documents, because it would skip their events.
+- A composite projection is one shard. Its parts record the same progress, as in .NET. PyMarten refuses to run one whose
+  parts have not applied the same events, such as after adding a part, because it would repeat or miss events. Rebuild it.
+- Later stages can also query what earlier ones wrote. In .NET they only receive `Updated` and `ProjectionDeleted`.
+- **.NET 10.7.0 does not create or fill a flat table that is part of a composite projection**, but records progress for it,
+  and fails when an event deletes a row. Register it on its own if .NET runs it. PyMarten supports it.
+- Flat tables are written with plain upserts that do what the functions of .NET do, so those functions need not exist. The
+  columns must be exactly those of the projection, because only an event that changes all of them may add a row.
 - A subscription that starts from the present skips what was appended while no daemon ran, as in .NET. The present is noted
   before `start()` returns, so later events are never missed. A lost connection does not move it.
 - A floor in `mt_event_projection_floors` applies to all versions of a projection or subscription, and wins over the start

@@ -6,12 +6,14 @@
 # Move a suite's name to `ported` once every test in it has a Python counterpart. From then on, the test run
 # fails if any of those counterparts goes missing.
 ported = [
+    "CompositeProjectionCompliance",
     "DocumentDeleteCompliance",
     "DocumentIdentityAssignmentCompliance",
     "DocumentQueryCompliance",
     "DocumentSessionCompliance",
     "EventAppendCompliance",
     "EventProjectionEnrichmentCompliance",
+    "FlatTableProjectionCompliance",
     "GuidOptimisticConcurrencyCompliance",
     "LiveAggregationCompliance",
     "MultiStreamProjectionCompliance",

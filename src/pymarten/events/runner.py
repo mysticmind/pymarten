@@ -10,12 +10,20 @@ from pydantic import BaseModel
 
 from pymarten.documents.changes import Change, DeleteDocument, Write, WriteDocument
 from pymarten.documents.query import Reader
-from pymarten.documents.storage import DocumentId, check_id, known_version, remember_version
+from pymarten.documents.storage import DocumentId, DocumentStorage, check_id, known_version, remember_version
 from pymarten.errors import StreamId
 from pymarten.events.aggregation import Aggregator
-from pymarten.events.model import Event
+from pymarten.events.flat_tables import FlatTableProjection
+from pymarten.events.model import Event, ProjectionDeleted, SyntheticEvent, Updated, without_stream
 from pymarten.events.parking import Failure
-from pymarten.events.projections import AggregateSource, EventProjection, MultiStreamProjection, Runnable
+from pymarten.events.projections import (
+    AggregateSource,
+    EventProjection,
+    MultiStreamProjection,
+    Runnable,
+    SingleProjection,
+    members_of,
+)
 from pymarten.events.subscriptions import dead_letter
 from pymarten.serialization import JsonSerializer
 
@@ -29,6 +37,8 @@ _LOCK: LiteralString = (
 
 def as_stored(event: Event[Any], serializer: JsonSerializer) -> Event[Any]:
     """The event as it will be read back. A copy, so that projections can keep and change parts of it."""
+    if isinstance(event.data, SyntheticEvent):
+        return replace(event, data=event.data.model_copy(deep=True))
     return replace(event, data=serializer.loads(type(event.data), serializer.dumps(event.data)))
 
 
@@ -45,6 +55,29 @@ def fold_onto[T: BaseModel](
     result = aggregator.fold(events, snapshot)
     if result is not None and events:
         remember_version(reader.storage.registry.mapping_for(type(result)), result, events[-1].version)
+    return result
+
+
+async def open_tables(storage: DocumentStorage, projection: Runnable) -> None:
+    """Create or check the tables a projection writes to. This cannot be done within its transaction."""
+    for member in members_of(projection):
+        if isinstance(member, FlatTableProjection):
+            await storage.flat_table(member.table)
+        for model in member.teardown_documents():
+            await storage.table(model)
+
+
+def outcomes(changes: Sequence[Change], tenant_id: str) -> list[Event[Any]]:
+    """What the next stage of a composite projection is told about the changes that an aggregate has made."""
+    result: list[Event[Any]] = []
+    for change in changes:
+        match change:
+            case WriteDocument(document):
+                model: Any = type(document)
+                result.append(without_stream(Updated[model](entity=document), tenant_id))
+            case DeleteDocument(model, identity):
+                deleted: Any = model
+                result.append(without_stream(ProjectionDeleted[deleted](identity=identity), tenant_id))
     return result
 
 
@@ -68,7 +101,7 @@ class ProjectionRunner:
         self._failures = failures
         """Collects the failures of single documents, if they are to be parked."""
 
-    async def run(self, projection: Runnable, events: Sequence[Event[Any]]) -> list[Change]:
+    async def run(self, projection: SingleProjection, events: Sequence[Event[Any]]) -> list[Change]:
         """Run one projection, and return the changes it asks for. An event projection makes them in the session."""
         serializer = self._reader.storage.serializer
         if isinstance(projection, EventProjection):
@@ -78,9 +111,14 @@ class ProjectionRunner:
             for event in own:
                 await projection.apply(self._session, event)
             return []
-        own = [as_stored(event, serializer) for event in events]
+        if isinstance(projection, FlatTableProjection):
+            own = [as_stored(event, serializer) for event in events]
+            await projection.apply(self._connection, own, serializer, self._reader.storage.options.schema)
+            return []
         if projection.grouping is None:
+            own = [as_stored(event, serializer) for event in events if not isinstance(event.data, SyntheticEvent)]
             return await self._streams(projection, own)
+        own = [as_stored(event, serializer) for event in events]
         return await self._groups(projection, projection.grouping, own)
 
     async def _streams[T: BaseModel](self, source: AggregateSource[T], events: list[Event[Any]]) -> list[Change]:

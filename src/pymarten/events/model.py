@@ -9,6 +9,23 @@ from uuid import UUID, uuid7
 from pydantic import BaseModel
 
 from pymarten.errors import StreamId
+from pymarten.naming import type_alias
+
+
+class SyntheticEvent(BaseModel):
+    """An event that is never stored. A composite projection passes it from one stage to the next."""
+
+
+class Updated[T: BaseModel](SyntheticEvent):
+    """An earlier stage of a composite projection has written this document."""
+
+    entity: T
+
+
+class ProjectionDeleted[T: BaseModel](SyntheticEvent):
+    """An earlier stage of a composite projection has deleted a document of this type."""
+
+    identity: UUID | str | int
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -75,3 +92,17 @@ class PendingStream:
     """Check the version even if there are no events to append."""
     is_open: bool = True
     """False once the session no longer holds this."""
+
+
+def without_stream(data: BaseModel, tenant_id: str = "") -> Event[Any]:
+    """An event that was not stored. It has no place in the sequence, so it comes before those that were."""
+    return Event(
+        id=uuid7(),
+        sequence=0,
+        version=0,
+        stream_id="",
+        type_name=type_alias(type(data).__name__),
+        data=data,
+        timestamp=datetime.now(UTC),
+        tenant_id=tenant_id,
+    )

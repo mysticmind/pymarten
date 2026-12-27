@@ -162,6 +162,39 @@ await daemon.replay_parked_identity(Order, order_id)  # or discard_parked_identi
 
 Other projections wait and try again.
 
+For reports in SQL, a projection can keep rows of an ordinary table, which is described with SQLAlchemy:
+
+```python
+class OrderReport(FlatTableProjection):
+    table = Table(
+        "order_report",
+        MetaData(),
+        Column("id", Uuid, primary_key=True),
+        Column("total", Numeric),
+        Column("carrier", String),
+        Column("changes", Integer),
+    )
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.project(OrderPlaced).map("total").set("carrier", None).increment("changes")
+        self.project(OrderShipped).map("carrier").increment("changes")
+
+
+store.projections.add(OrderReport(), ProjectionLifecycle.ASYNC)
+```
+
+An event adds the row if it changes all columns. Otherwise it only updates one that exists.
+
+If one projection needs what another has built, put them in a composite projection. It runs in the daemon, stage by
+stage, and saves everything together:
+
+```python
+composite = store.projections.composite("Fulfilment")
+composite.snapshot(Order)
+composite.add(CustomerOverviewProjection(), stage=2)  # can handle Updated[Order] and ProjectionDeleted[Order]
+```
+
 To do something else with events, such as sending them elsewhere, write a subscription. The daemon hands it all events in
 order:
 
@@ -196,8 +229,9 @@ An application that only reads must name its event types first: `store.events.re
 
 ## Not there yet
 
-Parking documents of multi-stream projections (these wait and try again instead), side effects of projections, flat-table and composite projections, identity map and dirty-tracking sessions, document hierarchies, joins and grouping in
-queries (use SQL), full-text search, patching, partitioned tables, and changing tables that already exist.
+Parking documents of multi-stream projections (these wait and try again instead), side effects of projections, archiving
+streams, identity map and dirty-tracking sessions, document hierarchies, joins and grouping in queries (use SQL),
+full-text search, patching, partitioned tables, and changing tables that already exist.
 
 ## Development
 

@@ -7,7 +7,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from enum import Enum, auto
-from itertools import batched
+from itertools import batched, chain
 from types import TracebackType
 from typing import Any, Self
 
@@ -26,11 +26,12 @@ from pymarten.errors import (
     StreamId,
 )
 from pymarten.events.context import EventStoreContext
+from pymarten.events.flat_tables import FlatTableProjection
 from pymarten.events.high_water import HighWaterDetector
 from pymarten.events.model import Event
 from pymarten.events.parking import Failure, ParkedAction, ParkedIdentity, ParkedOutcome, ParkedResult, ParkingLot
-from pymarten.events.projections import AggregateSource, Runnable
-from pymarten.events.runner import is_own_fault
+from pymarten.events.projections import AggregateSource, CompositeProjection, Runnable, SingleProjection, members_of
+from pymarten.events.runner import is_own_fault, open_tables
 from pymarten.events.subscriptions import (
     ChangeListener,
     EventRange,
@@ -92,7 +93,7 @@ class DaemonOptions:
     park_failures: bool = True
     """Whether a single-stream projection sets a document aside if it fails, and goes on with the others.
 
-    Other projections always wait and try again.
+    Other projections, and the parts of composite ones, always wait and try again.
     """
     max_parked: int = 1000
     """The most documents that one projection sets aside. After that, it waits."""
@@ -336,19 +337,24 @@ class ProjectionDaemon:
                 position = await self._claim(connection, shard_name(runnable))
                 async with self._watching() as watcher:
                     target = max(position, await self._high_water.detect(watcher))
-            for model in runnable.teardown_documents():
-                table = await self._storage.table(model)
-                await connection.execute(
-                    sql.SQL("delete from {}").format(sql.Identifier(table.schema, table.mapping.table))
-                )
-            await self._parking.clear(connection, runnable.name)
+            for member in members_of(runnable):
+                await self._tear_down(connection, member)
             position = await self._floor(connection, runnable) or 0
             while position < target:
                 page = await self._load(connection, runnable, position, target)
                 await self._project(held, connection, runnable, page)
                 position = page.sequence_ceiling
             if not inline:
-                await self._record(connection, shard_name(runnable), position)
+                await self._record(connection, runnable, position)
+
+    async def _tear_down(self, connection: AsyncConnection[Any], projection: SingleProjection) -> None:
+        tables = [await self._storage.table(model) for model in projection.teardown_documents()]
+        names = [sql.Identifier(table.schema, table.mapping.table) for table in tables]
+        if isinstance(projection, FlatTableProjection):
+            names.append(projection.location(self._context.options.schema))
+        for name in names:
+            await connection.execute(sql.SQL("delete from {}").format(name))
+        await self._parking.clear(connection, projection.name)
 
     async def rewind_subscription(
         self, subscription: str | type, *, after: int = 0, since: datetime | None = None
@@ -365,7 +371,7 @@ class ProjectionDaemon:
             if since is not None:
                 after = await self._before(connection, since, position)
             floor = await self._floor(connection, runnable) or 0
-            await self._record(connection, shard_name(runnable), min(position, max(after, floor)))
+            await self._record(connection, runnable, min(position, max(after, floor)))
         for shard in self._shards:
             if shard.projection is runnable:
                 shard.rewound = True
@@ -596,7 +602,9 @@ class ProjectionDaemon:
             page = await self._load(connection, projection, position, up_to, failures)
             position = page.sequence_ceiling
             if not isinstance(projection, Subscription):
-                parked = await self._parking.held(connection, projection.name)
+                parked = set[tuple[str, str]]()
+                for member in members_of(projection):
+                    parked |= await self._parking.held(connection, member.name)
                 if parked and not parks:
                     # .NET can also park documents of many streams. We would skip the events that wait for them.
                     raise ConfigurationError(
@@ -608,7 +616,7 @@ class ProjectionDaemon:
                 delivery = await self._deliver(held, connection, projection, page)
                 if delivery.failure is not None:
                     _, position = delivery.failure
-            await self._record(connection, shard.name, position)
+            await self._record(connection, projection, position)
         if delivery is not None:
             if delivery.listener is not None:
                 await delivery.listener.after_commit(delivery.session)
@@ -620,8 +628,7 @@ class ProjectionDaemon:
         """Do what cannot be done within the transaction."""
         await self._context.prepare()
         if not isinstance(projection, Subscription):
-            for model in projection.teardown_documents():
-                await self._storage.table(model)
+            await open_tables(self._storage, projection)
 
     async def _begin(self, connect: _Connect, shard: _Shard, mark: int, *, catching_up: bool = False) -> int:
         """Bring a shard to where it starts, unless it has been further, and return where it is."""
@@ -629,6 +636,8 @@ class ProjectionDaemon:
         await self._context.prepare()
         async with self._transaction(connect) as (_, connection):
             position = await self._claim(connection, shard.name)
+            if isinstance(projection, CompositeProjection):
+                await self._check_parts(connection, projection, position)
             start = projection.start_from if isinstance(projection, Subscription) else StartFrom.beginning()
             if start.kind is StartKind.PRESENT:
                 floor = None if catching_up and position else mark
@@ -643,7 +652,7 @@ class ProjectionDaemon:
                         floor = await self._before(connection, start.since, mark)
             if floor is not None and floor > position:
                 position = floor
-                await self._record(connection, shard.name, position)
+                await self._record(connection, projection, position)
         return position
 
     async def _floor(self, connection: AsyncConnection[Any], projection: Runnable | Subscription) -> int | None:
@@ -685,9 +694,28 @@ class ProjectionDaemon:
             )
             return int(await cursor.fetchone() or 0)
 
-    async def _record(self, connection: AsyncConnection[Any], name: str, position: int) -> None:
-        query = sql.SQL("update {} set last_seq_id = %s, last_updated = transaction_timestamp() where name = %s")
-        await connection.execute(query.format(self._context.table("mt_event_progression")), (position, name))
+    async def _record(
+        self, connection: AsyncConnection[Any], projection: Runnable | Subscription, position: int
+    ) -> None:
+        """Note how far a projection is. As in .NET, the parts of a composite projection have progress of their own."""
+        query = sql.SQL(
+            "insert into {} (name, last_seq_id, last_updated) select name, %s, transaction_timestamp()"
+            " from unnest(%s::text[]) as name on conflict (name)"
+            " do update set last_seq_id = excluded.last_seq_id, last_updated = excluded.last_updated"
+        ).format(self._context.table("mt_event_progression"))
+        await connection.execute(query, (position, [shard_name(projection), *_parts(projection)]))
+
+    async def _check_parts(self, connection: AsyncConnection[Any], projection: Runnable, position: int) -> None:
+        """Refuse a composite projection whose parts have not applied the same events. It would repeat or miss some."""
+        query = sql.SQL("select name, last_seq_id from {} where name = any(%s)")
+        cursor = await connection.execute(
+            query.format(self._context.table("mt_event_progression")), (_parts(projection),)
+        )
+        progress = dict(await cursor.fetchall())
+        if different := [name for name in _parts(projection) if (progress.get(name) or 0) != position]:
+            raise ConfigurationError(
+                f"{', '.join(different)} did not run as a part of {projection.name} so far; rebuild {projection.name}"
+            )
 
     async def _load(
         self,
@@ -754,7 +782,13 @@ class ProjectionDaemon:
                 documents.add(_document(event))
         for tenant_id, group in tenants.items():
             session = ProjectionSession(self._context, self._storage, self._tombstones, tenant_id, connection=held)
-            await session.project(connection, projection, group, inline=False, failures=failures)
+            told: list[Event[Any]] = []
+            for stage in projection.stages if isinstance(projection, CompositeProjection) else [[projection]]:
+                results = [
+                    await session.project(connection, member, [*told, *group], inline=False, failures=failures)
+                    for member in stage
+                ]
+                told += chain.from_iterable(results)
         if failures:
             await self._park(connection, projection.name, page, failures, len(documents))
 
@@ -829,6 +863,13 @@ class ProjectionDaemon:
         watcher, self._watcher = self._watcher, None
         if watcher is not None:
             await watcher.close()
+
+
+def _parts(projection: Runnable | Subscription) -> list[str]:
+    """The names under which .NET records the progress of the parts of a composite projection."""
+    if not isinstance(projection, CompositeProjection):
+        return []
+    return [shard_name(member) for member in members_of(projection)]
 
 
 def _document(event: Event[Any]) -> tuple[str, str]:

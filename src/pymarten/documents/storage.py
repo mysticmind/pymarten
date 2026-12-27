@@ -7,6 +7,7 @@ from typing import Any
 from uuid import UUID
 
 import psycopg
+import sqlalchemy as sa
 from psycopg import AsyncConnection
 from pydantic import BaseModel
 
@@ -15,6 +16,7 @@ from pymarten.documents.mapping import DocumentMapping, DocumentRegistry, field_
 from pymarten.documents.table import DocumentTable, open_table
 from pymarten.errors import ConfigurationError
 from pymarten.options import StoreOptions
+from pymarten.schema.flat_tables import open_flat_table
 from pymarten.serialization import JsonSerializer
 
 type DocumentId = UUID | str | int
@@ -63,6 +65,7 @@ class DocumentStorage:
         self._conninfo = conninfo
         self._lock = asyncio.Lock()
         self._tables: dict[type[BaseModel], DocumentTable[Any]] = {}
+        self._flat_tables: set[sa.Table] = set()
         self._sequences: dict[str, _Sequence] = {}
 
     async def table[T: BaseModel](self, model: type[T]) -> DocumentTable[T]:
@@ -76,6 +79,14 @@ class DocumentStorage:
                 async with await AsyncConnection.connect(self._conninfo) as connection:
                     self._tables[model] = await open_table(connection, mapping, self.options, self.serializer)
         return self._tables[model]
+
+    async def flat_table(self, table: sa.Table) -> None:
+        """Create or check the table of a projection, when it is first needed."""
+        async with self._lock:
+            if table not in self._flat_tables:
+                async with await AsyncConnection.connect(self._conninfo) as connection:
+                    await open_flat_table(connection, table, self.options)
+                self._flat_tables.add(table)
 
     async def next_id(self, mapping: DocumentMapping[Any]) -> int:
         entity = mapping.model.__name__

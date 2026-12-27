@@ -1,0 +1,56 @@
+"""Creates and checks the tables of flat table projections."""
+
+from typing import Any
+
+import sqlalchemy as sa
+from psycopg import AsyncConnection, sql
+from sqlalchemy.dialects import postgresql
+from sqlalchemy.schema import CreateIndex, CreateTable
+
+from pymarten.errors import SchemaMismatchError
+from pymarten.options import AutoCreate, StoreOptions
+from pymarten.schema.creation import create_table, table_exists
+
+_COLUMNS = """
+select a.attname, coalesce(a.attnum = any(i.indkey), false)
+from pg_attribute a join pg_class c on c.oid = a.attrelid join pg_namespace n on n.oid = c.relnamespace
+    left join pg_index i on i.indrelid = c.oid and i.indisprimary
+where n.nspname = %s and c.relname = %s and c.relkind in ('r', 'p') and a.attnum > 0 and not a.attisdropped
+"""
+
+
+def _definition(table: sa.Table, schema: str) -> list[str]:
+    table = table.to_metadata(sa.MetaData(), schema=schema)
+    if table.primary_key.name is None:
+        # The name that .NET would give it, and uses.
+        table.primary_key.name = f"pkey_{table.name}_{'_'.join(column.name for column in table.primary_key)}"
+    # With the usual parameters, it would double percent signs, which psycopg leaves alone here.
+    dialect = postgresql.dialect(paramstyle="named")  # type: ignore[no-untyped-call]
+    indexes = sorted(table.indexes, key=lambda index: str(index.name))
+    statements: list[sa.DDLElement] = [CreateTable(table), *map(CreateIndex, indexes)]
+    return [str(statement.compile(dialect=dialect)) for statement in statements]
+
+
+async def open_flat_table(connection: AsyncConnection[Any], table: sa.Table, options: StoreOptions) -> None:
+    """Find the table, or create it if the options allow, and check that it has the columns it should."""
+    schema = table.schema or options.schema
+    if options.auto_create is AutoCreate.CREATE_ONLY and not await table_exists(connection, schema, table.name):
+        await create_table(connection, schema, table.name, _definition(table, schema))
+    found = dict(await (await connection.execute(sql.SQL(_COLUMNS), (schema, table.name))).fetchall())
+    if not found:
+        raise SchemaMismatchError(
+            f"schema {schema!r} has no table {table.name}; create it, or let PyMarten do so with"
+            " StoreOptions(auto_create=AutoCreate.CREATE_ONLY)"
+        )
+    # Which events can add rows depends on what all the columns are.
+    expected = {column.name: column.primary_key for column in table.columns}
+    if problems := [
+        *(f"it has no column {name}" for name in expected if name not in found),
+        *(f"its column {name} is not in the projection" for name in found if name not in expected),
+        *(
+            f"{name} is {'' if found[name] else 'not '}its primary key"
+            for name in expected
+            if name in found and found[name] != expected[name]
+        ),
+    ]:
+        raise SchemaMismatchError(f"{schema}.{table.name} does not fit its projection: {'; '.join(problems)}")

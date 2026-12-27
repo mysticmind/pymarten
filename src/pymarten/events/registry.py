@@ -5,6 +5,7 @@ from collections.abc import Iterable
 from pydantic import BaseModel
 
 from pymarten.errors import ConfigurationError, UnknownEventTypeError
+from pymarten.events.model import SyntheticEvent
 from pymarten.naming import type_alias
 
 
@@ -20,6 +21,8 @@ class EventRegistry:
 
     def register_as(self, alias: str, event_type: type[BaseModel]) -> None:
         """Register an event type under the name it has in a .NET store."""
+        if issubclass(event_type, SyntheticEvent):
+            raise ConfigurationError(f"{event_type.__name__} only exists within a composite projection")
         if self._by_alias.get(alias, event_type) is not event_type:
             raise ConfigurationError(f"event type {alias!r} is already registered as {self._by_alias[alias].__name__}")
         if self._by_type.get(event_type, alias) != alias:
@@ -30,6 +33,8 @@ class EventRegistry:
     def register_missing(self, types: Iterable[type[BaseModel]]) -> None:
         """Register the event types an aggregate uses, unless their names are taken."""
         for event_type in types:
+            if issubclass(event_type, SyntheticEvent):
+                continue
             if event_type not in self._by_type and type_alias(event_type.__name__) not in self._by_alias:
                 self.register(event_type)
 

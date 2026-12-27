@@ -84,6 +84,33 @@ public static class Bridge
                 else opts.Projections.Snapshot<Route>(SnapshotLifecycle.Async);
             }
 
+            if (request.Command is "routes" or "views" or "subscribe")
+            {
+                // These compare results, not timing.
+                opts.Projections.FastPollingTime = TimeSpan.FromMilliseconds(25);
+                opts.Projections.SlowPollingTime = TimeSpan.FromMilliseconds(50);
+            }
+
+            if (request.Command == "views")
+            {
+                opts.AutoCreateSchemaObjects = AutoCreate.CreateOrUpdate;
+                opts.Events.AddEventType<OrderCancelled>();
+                opts.Policies.ForAllDocuments(m => m.TenancyStyle = opts.Events.TenancyStyle);
+                if (request.Start == "table")
+                {
+                    var lifecycle = request.Number == 0 ? ProjectionLifecycle.Async : ProjectionLifecycle.Inline;
+                    opts.Projections.Add(new Shipments(request.StringIds), lifecycle);
+                }
+                else
+                {
+                    opts.Projections.CompositeProjectionFor("Fulfilment", composite =>
+                    {
+                        composite.Snapshot<Bundle>();
+                        composite.Add(new DigestProjection(), 2);
+                    });
+                }
+            }
+
             if (request.Command == "subscribe")
             {
                 recorder.Version = (uint)Math.Max(request.Number, 1);
@@ -131,6 +158,25 @@ public static class Bridge
 
             case "project":
                 return await ProjectAsync(store, session, request);
+
+            case "views":
+                using (var daemon = await store.BuildProjectionDaemonAsync())
+                {
+                    await store.Storage.ApplyAllConfiguredChangesToDatabaseAsync();
+                    if (request.Events is { Length: > 0 })
+                    {
+                        Append(session, request);
+                        await session.SaveChangesAsync();
+                    }
+
+                    if (request.Broken) await daemon.RebuildProjectionAsync("Fulfilment", CancellationToken.None);
+                    if (request.TimeoutSeconds == 0) break;
+                    await daemon.StartAllAsync();
+                    await daemon.WaitForNonStaleData(TimeSpan.FromSeconds(request.TimeoutSeconds));
+                    await daemon.StopAllAsync();
+                }
+
+                break;
 
             case "routes":
                 return await RoutesAsync(store, request);
@@ -182,6 +228,7 @@ public static class Bridge
         {
             "order_placed" => (object)e.Data.Deserialize<OrderPlaced>()!,
             "order_shipped" => e.Data.Deserialize<OrderShipped>()!,
+            "order_cancelled" => e.Data.Deserialize<OrderCancelled>()!,
             _ => throw new ArgumentException($"Unknown event type {e.Type}")
         }).ToArray();
 

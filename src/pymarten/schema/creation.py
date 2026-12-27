@@ -39,10 +39,10 @@ async def _exists(connection: AsyncConnection[Any], query: LiteralString, *value
     return await (await connection.execute(query, values)).fetchone() is not None
 
 
-async def _begin(connection: AsyncConnection[Any], options: StoreOptions) -> None:
+async def _begin(connection: AsyncConnection[Any], schema: str) -> None:
     await connection.execute("select pg_advisory_xact_lock(%s)", (_APPLY_CHANGES_LOCK,))
-    if not await _exists(connection, "select 1 from pg_namespace where nspname = %s", options.schema):
-        await connection.execute(sql.SQL("create schema {}").format(sql.Identifier(options.schema)))
+    if not await _exists(connection, "select 1 from pg_namespace where nspname = %s", schema):
+        await connection.execute(sql.SQL("create schema {}").format(sql.Identifier(schema)))
 
 
 async def table_exists(connection: AsyncConnection[Any], schema: str, table: str) -> bool:
@@ -51,7 +51,7 @@ async def table_exists(connection: AsyncConnection[Any], schema: str, table: str
 
 async def create_event_store(connection: AsyncConnection[Any], options: StoreOptions) -> None:
     """Create the event store in the current transaction, unless another process just did."""
-    await _begin(connection, options)
+    await _begin(connection, options.schema)
     if not await table_exists(connection, options.schema, "mt_streams"):
         await connection.execute(_script(_event_script(options)))
 
@@ -60,7 +60,7 @@ async def create_document_table(
     connection: AsyncConnection[Any], options: StoreOptions, table: str, statements: list[str], *, hilo: bool
 ) -> None:
     """Create a document table in the current transaction, with the functions it needs."""
-    await _begin(connection, options)
+    await _begin(connection, options.schema)
     functions = "select 1 from pg_proc where pronamespace = %s::regnamespace and proname = 'mt_immutable_timestamptz'"
     if not await _exists(connection, functions, options.schema):
         helpers, _, _ = _event_script(options).partition("CREATE TABLE")
@@ -68,4 +68,11 @@ async def create_document_table(
     if hilo and not await table_exists(connection, options.schema, "mt_hilo"):
         await connection.execute(_script(_read("hilo", options.schema)))
     if not await table_exists(connection, options.schema, table):
+        await connection.execute(_script(";\n".join(statements)))
+
+
+async def create_table(connection: AsyncConnection[Any], schema: str, table: str, statements: list[str]) -> None:
+    """Create any other table in the current transaction, unless another process just did."""
+    await _begin(connection, schema)
+    if not await table_exists(connection, schema, table):
         await connection.execute(_script(";\n".join(statements)))

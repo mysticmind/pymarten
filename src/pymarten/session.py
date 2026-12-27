@@ -31,8 +31,8 @@ from pymarten.events.context import EventStoreContext
 from pymarten.events.model import Event
 from pymarten.events.operations import EventStore, QueryEventStore
 from pymarten.events.parking import Failure
-from pymarten.events.projections import AggregateSource, Runnable
-from pymarten.events.runner import ProjectionRunner
+from pymarten.events.projections import AggregateSource, SingleProjection
+from pymarten.events.runner import ProjectionRunner, outcomes
 from pymarten.events.tombstones import TombstoneWriter
 from pymarten.metadata import SessionMetadata
 
@@ -326,16 +326,21 @@ class ProjectionSession(DocumentSession):
     async def project(
         self,
         connection: AsyncConnection[Any],
-        projection: Runnable,
+        projection: SingleProjection,
         events: Sequence[Event[Any]],
         *,
         inline: bool,
         failures: list[Failure] | None = None,
-    ) -> None:
-        """Run one projection and write what it asks for, so that the next one can read it."""
+    ) -> list[Event[Any]]:
+        """Run one projection and write what it asks for, so that the next one can read it.
+
+        Returns what a later stage of a composite projection is told about it.
+        """
         runner = ProjectionRunner(self, self._reader, connection, inline=inline, failures=failures)
-        self._changes.add(*await runner.run(projection, events))
+        changes = await runner.run(projection, events)
+        self._changes.add(*changes)
         await self.flush(connection)
+        return outcomes(changes, self._tenant_id)
 
     async def refold(
         self,

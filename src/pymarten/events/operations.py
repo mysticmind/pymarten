@@ -25,7 +25,7 @@ from pymarten.events.aggregation import Aggregator
 from pymarten.events.context import EventStoreContext
 from pymarten.events.model import Event, NewEvent, PendingStream, StreamState
 from pymarten.events.projections import AggregateSource, ProjectionLifecycle
-from pymarten.events.runner import as_stored, fold_onto, version_of
+from pymarten.events.runner import as_stored, fold_onto, open_tables, version_of
 from pymarten.metadata import SessionMetadata
 from pymarten.naming import type_alias
 from pymarten.options import StreamIdentity
@@ -346,8 +346,8 @@ class EventStore(QueryEventStore):
         """Do what cannot be done within the transaction of a save."""
         if self._pending:
             await self._context.prepare()
-            for model in self._context.projections.inline_documents:
-                await self._reader.table(model)
+            for projection in self._context.projections.inline:
+                await open_tables(self._reader.storage, projection)
 
     async def flush(self, connection: AsyncConnection[Any], drawn: list[int]) -> list[Event[Any]]:
         """Write the pending events in the caller's transaction, and return them as stored.

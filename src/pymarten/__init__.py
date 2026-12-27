@@ -25,10 +25,12 @@ from pymarten.errors import (
 )
 from pymarten.events.aggregation import applies
 from pymarten.events.daemon import DaemonMode, DaemonOptions, ProjectionDaemon, ProjectionProgress
-from pymarten.events.model import Event, NewEvent, StreamState
+from pymarten.events.flat_tables import FlatTableProjection, RowChanges
+from pymarten.events.model import Event, NewEvent, ProjectionDeleted, StreamState, Updated
 from pymarten.events.operations import EventStream
 from pymarten.events.parking import ParkedIdentity, ParkedOutcome, ParkedResult
 from pymarten.events.projections import (
+    CompositeProjection,
     EventGrouping,
     EventProjection,
     MultiStreamProjection,
@@ -64,6 +66,7 @@ __all__ = [
     "AutoCreate",
     "Casing",
     "ChangeListener",
+    "CompositeProjection",
     "Concurrency",
     "ConcurrencyError",
     "ConfigurationError",
@@ -83,6 +86,7 @@ __all__ = [
     "EventProjection",
     "EventRange",
     "EventStream",
+    "FlatTableProjection",
     "Index",
     "Int64",
     "JsonOptions",
@@ -97,11 +101,13 @@ __all__ = [
     "ParkedOutcome",
     "ParkedResult",
     "ProjectionDaemon",
+    "ProjectionDeleted",
     "ProjectionLifecycle",
     "ProjectionProgress",
     "ProjectionsBehindError",
     "Query",
     "QuerySession",
+    "RowChanges",
     "SchemaMismatchError",
     "SerializationError",
     "SingleStreamProjection",
@@ -118,6 +124,7 @@ __all__ = [
     "SubscriptionSession",
     "TenancyStyle",
     "UnknownEventTypeError",
+    "Updated",
     "applies",
     "fields",
     "projects",

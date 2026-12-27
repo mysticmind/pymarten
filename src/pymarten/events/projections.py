@@ -7,7 +7,6 @@ see `ProjectionRegistry.snapshot`.
 import inspect
 from collections.abc import Awaitable, Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass, replace
-from datetime import UTC, datetime
 from enum import Enum, auto
 from types import get_original_bases
 from typing import TYPE_CHECKING, Any, get_args, get_origin, override
@@ -19,10 +18,11 @@ from pymarten.documents.mapping import DocumentRegistry, field_type
 from pymarten.documents.storage import DocumentId
 from pymarten.errors import ConfigurationError
 from pymarten.events.aggregation import Aggregator, aggregator_for, event_option, signature_of
-from pymarten.events.model import Event
+from pymarten.events.base import Projection
+from pymarten.events.flat_tables import FlatTableProjection
+from pymarten.events.model import Event, SyntheticEvent, without_stream
 from pymarten.events.registry import EventRegistry
 from pymarten.events.subscriptions import Subscription
-from pymarten.naming import type_alias
 from pymarten.options import StoreOptions, StreamIdentity
 
 if TYPE_CHECKING:
@@ -49,15 +49,6 @@ class ProjectionLifecycle(Enum):
     """Later, by the async daemon: `ProjectionDaemon`, or the one in .NET."""
     LIVE = auto()
     """Only when asked for, storing nothing. For single-stream projections."""
-
-
-class Projection:
-    """What all projections have in common."""
-
-    @property
-    def name(self) -> str:
-        """Must be unique in the store, and the same as in .NET if both run the projection."""
-        return type(self).__name__
 
 
 class _AggregateProjection[T: BaseModel](Projection):
@@ -134,16 +125,7 @@ class EventGrouping:
         added, because it has no place in the sequence.
         """
         if not isinstance(event, Event):
-            event = Event(
-                id=uuid7(),
-                sequence=0,
-                version=0,
-                stream_id="",
-                type_name=type_alias(type(event).__name__),
-                data=event,
-                timestamp=datetime.now(UTC),
-                tenant_id="",
-            )
+            event = without_stream(event)
         self._groups.setdefault(document_id, {})[event.id] = event
 
     def add_events(self, document_id: DocumentId, events: Iterable[Event[Any]]) -> None:
@@ -355,8 +337,54 @@ class AggregateSource[T: BaseModel]:
         return [self.aggregate_type]
 
 
-type Runnable = AggregateSource[Any] | EventProjection
+class CompositeProjection(Projection):
+    """Runs several projections together, in stages. Get one from `ProjectionRegistry.composite`.
+
+    All of them have applied the same events at any time. Those of a later stage see what the earlier ones have stored,
+    and can handle `Updated[Order]` and `ProjectionDeleted[Order]`, which tell them what happened to the documents
+    of aggregates. These events come before all stored ones.
+    """
+
+    def __init__(self, name: str, registry: ProjectionRegistry) -> None:
+        self._name = name
+        self._registry = registry
+        self._stages: dict[int, list[SingleProjection]] = {}
+
+    @property
+    @override
+    def name(self) -> str:
+        return self._name
+
+    def snapshot(self, aggregate: type[BaseModel], *, stage: int = 1) -> None:
+        """Keep an aggregate as a document. See `ProjectionRegistry.snapshot`."""
+        self._stages.setdefault(stage, []).append(self._registry.snapshot_source(aggregate, ProjectionLifecycle.ASYNC))
+
+    def add(self, projection: Projection, *, stage: int = 1) -> None:
+        """Add any kind of projection."""
+        runnable = self._registry.prepare(projection, ProjectionLifecycle.ASYNC, synthetic=stage > 1)
+        self._stages.setdefault(stage, []).append(runnable)
+
+    @property
+    def stages(self) -> list[list[SingleProjection]]:
+        if not self._stages:
+            raise ConfigurationError(f"{self.name} has no projections")
+        return [members for _, members in sorted(self._stages.items())]
+
+    @property
+    def event_types(self) -> list[type]:
+        return [event_type for stage in self.stages for member in stage for event_type in member.event_types]
+
+
+type SingleProjection = AggregateSource[Any] | EventProjection | FlatTableProjection
+type Runnable = SingleProjection | CompositeProjection
 """A projection that stores something."""
+
+
+def members_of(projection: Runnable) -> list[SingleProjection]:
+    """The parts of a composite projection, or the projection itself."""
+    if isinstance(projection, CompositeProjection):
+        return [member for stage in projection.stages for member in stage]
+    return [projection]
 
 
 class ProjectionRegistry:
@@ -368,7 +396,7 @@ class ProjectionRegistry:
         self._events = events
         self._aggregates: dict[type[BaseModel], AggregateSource[Any]] = {}
         self._names: set[str] = set()
-        self.inline: list[Runnable] = []
+        self.inline: list[SingleProjection] = []
         """What runs with every save, in the order of registration."""
         self.asynchronous: list[Runnable | Subscription] = []
         """What the daemon runs."""
@@ -379,31 +407,59 @@ class ProjectionRegistry:
         Call this before anything uses the aggregate, and before `store.documents.register` if it needs an alias or
         indexes. Streams that already exist get their document when a relevant event is next appended to them.
         """
-        name, lifecycle_ = aggregate.__name__, ProjectionLifecycle[lifecycle.name]
-        self._add_aggregate(AggregateSource(name, aggregate, aggregator_for(aggregate), lifecycle_))
+        self._schedule(self.snapshot_source(aggregate, ProjectionLifecycle[lifecycle.name]), lifecycle)
 
     def add(self, projection: Projection, lifecycle: ProjectionLifecycle) -> None:
         """Run a projection. The rules for `snapshot` apply to its documents as well."""
+        self._schedule(self.prepare(projection, lifecycle), lifecycle)
+
+    def composite(self, name: str) -> CompositeProjection:
+        """Let the daemon run several projections together. Add them to the result.
+
+        The name must be the same as in .NET if both run it.
+        """
+        self._claim(name)
+        composite = CompositeProjection(name, self)
+        self.asynchronous.append(composite)
+        return composite
+
+    def snapshot_source(self, aggregate: type[BaseModel], lifecycle: ProjectionLifecycle) -> AggregateSource[Any]:
+        """Register an aggregate, without deciding what runs it."""
+        source = AggregateSource(aggregate.__name__, aggregate, aggregator_for(aggregate), lifecycle)
+        return self._add_aggregate(source, synthetic=False)
+
+    def prepare(
+        self, projection: Projection, lifecycle: ProjectionLifecycle, *, synthetic: bool = False
+    ) -> SingleProjection:
+        """Register a projection, without deciding what runs it. Only some can receive synthetic events."""
         match projection:
+            case FlatTableProjection():
+                if lifecycle is ProjectionLifecycle.LIVE:
+                    raise ConfigurationError(f"{projection.name} cannot be live, because it builds no aggregate")
+                projection.check()
+                _check_synthetic(projection.name, projection.event_types, synthetic=synthetic)
+                self._claim(projection.name)
+                self._events.register_missing(projection.event_types)
+                return projection
             case EventProjection():
                 if lifecycle is ProjectionLifecycle.LIVE:
                     raise ConfigurationError(f"{projection.name} cannot be live, because it builds no aggregate")
                 handlers = projection.handlers()
+                _check_synthetic(projection.name, projection.event_types, synthetic=synthetic)
                 self._claim(projection.name)
                 self._events.register_missing(
                     handler.rule.event_type for handler in handlers if _is_event(handler.rule.event_type)
                 )
-                self._schedule(projection, lifecycle)
+                return projection
             case SingleStreamProjection() | MultiStreamProjection():
                 model: type[BaseModel] = projection.aggregate_type
                 grouping = projection if isinstance(projection, MultiStreamProjection) else None
                 if grouping and lifecycle is ProjectionLifecycle.LIVE:
                     raise ConfigurationError(f"{projection.name} cannot be live, because it has many streams")
-                self._add_aggregate(
-                    AggregateSource(
-                        projection.name, model, Aggregator(model, projection), lifecycle, grouping, type(projection)
-                    )
+                source = AggregateSource(
+                    projection.name, model, Aggregator(model, projection), lifecycle, grouping, type(projection)
                 )
+                return self._add_aggregate(source, synthetic=synthetic and grouping is not None)
             case _:
                 raise ConfigurationError(f"{projection.name} must derive from one of the projection classes")
 
@@ -413,8 +469,9 @@ class ProjectionRegistry:
         self._events.register_missing(kind for kind in subscription.event_types if _is_event(kind))
         self.asynchronous.append(subscription)
 
-    def _add_aggregate(self, source: AggregateSource[Any]) -> None:
+    def _add_aggregate(self, source: AggregateSource[Any], *, synthetic: bool) -> AggregateSource[Any]:
         model = source.aggregate_type
+        _check_synthetic(source.name, source.event_types, synthetic=synthetic)
         if source.grouping is None:
             expected = UUID if self._options.stream_identity is StreamIdentity.GUID else str
             if field_type(model, "id")[0] is not expected:
@@ -426,12 +483,12 @@ class ProjectionRegistry:
             self._documents.project(model)
         self._aggregates[model] = source
         self._events.register_missing(source.aggregator.event_types)
-        self._schedule(source, source.lifecycle)
+        return source
 
-    def _schedule(self, projection: Runnable, lifecycle: ProjectionLifecycle) -> None:
-        if lifecycle is ProjectionLifecycle.INLINE:
+    def _schedule(self, projection: SingleProjection, lifecycle: ProjectionLifecycle | SnapshotLifecycle) -> None:
+        if lifecycle in (ProjectionLifecycle.INLINE, SnapshotLifecycle.INLINE):
             self.inline.append(projection)
-        elif lifecycle is ProjectionLifecycle.ASYNC:
+        elif lifecycle in (ProjectionLifecycle.ASYNC, SnapshotLifecycle.ASYNC):
             self.asynchronous.append(projection)
 
     def find(self, projection: str | type) -> Runnable:
@@ -439,14 +496,12 @@ class ProjectionRegistry:
         for runnable in (*self.inline, *self.asynchronous):
             if isinstance(runnable, Subscription):
                 continue
-            if isinstance(projection, str):
-                found = runnable.name == projection
-            elif isinstance(runnable, EventProjection):
-                found = type(runnable) is projection
-            else:
-                found = projection in (runnable.aggregate_type, runnable.projection_type)
-            if found:
+            if _is_named(runnable, projection):
                 return runnable
+            if isinstance(runnable, CompositeProjection):
+                for member in members_of(runnable):
+                    if _is_named(member, projection):
+                        raise ConfigurationError(f"{member.name} is a part of {runnable.name}; name that instead")
         raise ConfigurationError(f"there is no inline or async projection for {projection!r}")
 
     def find_subscription(self, subscription: str | type) -> Subscription:
@@ -471,10 +526,22 @@ class ProjectionRegistry:
         self._events.register_missing(source.aggregator.event_types)
         return source
 
-    @property
-    def inline_documents(self) -> list[type[BaseModel]]:
-        """The document types that inline projections are known to write."""
-        return [model for projection in self.inline for model in projection.teardown_documents()]
+
+def _is_named(runnable: Runnable, name: str | type) -> bool:
+    if isinstance(name, str):
+        return runnable.name == name
+    if isinstance(runnable, AggregateSource):
+        return name in (runnable.aggregate_type, runnable.projection_type)
+    return type(runnable) is name
+
+
+def _check_synthetic(name: str, event_types: Iterable[type], *, synthetic: bool) -> None:
+    for event_type in event_types:
+        if issubclass(event_type, SyntheticEvent) and not synthetic:
+            raise ConfigurationError(
+                f"{name} cannot receive {event_type.__name__}; only the later stages of a composite projection do, and"
+                " not those that build a document from one stream"
+            )
 
 
 def _is_event(value: object) -> bool:
