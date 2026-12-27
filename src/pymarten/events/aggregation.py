@@ -34,7 +34,7 @@ from pydantic import BaseModel, ValidationError
 
 from pymarten.documents.mapping import as_declared, plain
 from pymarten.errors import ConfigurationError
-from pymarten.events.model import Compacted, Event, label
+from pymarten.events.model import Compacted, Event, blame, label
 
 _APPLIES = "__pymarten_applies__"
 
@@ -242,7 +242,7 @@ class Aggregator[T: BaseModel]:
         try:
             return self._take(aggregate, event, identity)
         except Exception as error:
-            error.add_note(f"while applying {label(event)} to {self._type.__name__} {identity}")
+            blame(error, event, f"applying {label(event)} to {self._type.__name__} {identity}")
             raise
 
     def _take(self, aggregate: T | None, event: Event[Any], identity: object) -> T | None:

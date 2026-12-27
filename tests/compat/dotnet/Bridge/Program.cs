@@ -54,6 +54,7 @@ public static class Bridge
     public static async Task<JsonNode> HandleAsync(Request request)
     {
         if (request.Command == "tags") return await Tags.HandleAsync(request);
+        if (request.Command == "progress") return await Progress.HandleAsync(request);
         var recorder = new Recorder();
         var outbox = new Outbox();
         var log = new List<object?[]>();

@@ -53,6 +53,21 @@ class Event[T: BaseModel]:
     """All tags of the event, or `None` if they were not read. Queries only do that if you ask for it."""
 
 
+def blame(error: Exception, event: Event[Any], doing: str) -> None:
+    """Say which event an error is about: to people in a note, and to `blamed_event`."""
+    error.add_note(f"while {doing}")
+    vars(error).setdefault(_BLAMED, event)
+
+
+def blamed_event(error: Exception) -> Event[Any] | None:
+    """The stored event that an error is about, if that is known."""
+    event: Event[Any] | None = vars(error).get(_BLAMED)
+    return event if event is not None and event.sequence else None
+
+
+_BLAMED = "_pymarten_event"
+
+
 def label(event: Event[Any]) -> str:
     """Names an event in the notes of errors."""
     if isinstance(event.data, SyntheticEvent):

@@ -3,7 +3,7 @@
 import asyncio
 import logging
 from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence, Set
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from enum import Enum, auto
@@ -23,7 +23,6 @@ from pymarten.errors import (
     ConfigurationError,
     ParkedLimitReachedError,
     ProjectionRunningElsewhereError,
-    ProjectionsBehindError,
     SerializationError,
     StreamId,
 )
@@ -35,6 +34,7 @@ from pymarten.events.key_lookup import KeyLookup, open_lookups
 from pymarten.events.model import Event
 from pymarten.events.natural_keys import LookupKey
 from pymarten.events.parking import Failure, ParkedAction, ParkedIdentity, ParkedOutcome, ParkedResult, ParkingLot
+from pymarten.events.progress import ShardState, beat, last_event, note_state, pin_floor, read_floor
 from pymarten.events.projections import (
     AggregateSource,
     CompositeProjection,
@@ -63,8 +63,6 @@ from pymarten.session import ProjectionSession, SubscriptionSession
 logger = logging.getLogger(__name__)
 
 _LONGEST_RETRY = 60.0
-_WAIT_POLLING = 0.1
-_FLOORS = "mt_event_projection_floors"
 
 _LOAD = """
 select e.*, e.data::text as json from {events} e {filter}
@@ -116,17 +114,14 @@ class DaemonOptions:
     parked_trip_minimum: int = 20
     parked_trip_fraction: float = 0.5
     """A projection waits if more than this share of the documents in one batch fails, and at least the minimum."""
+    status_heartbeat: timedelta | None = None
+    """How often to note that projections are still being run. See `ProjectionProgress.heartbeat`.
+
+    Without this, it is only noted when they start, fail or stop. That is enough unless something watches for processes
+    that have crashed.
+    """
     heartbeat: timedelta = timedelta(seconds=10)
     """How often to look for requests to replay or discard what is parked."""
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class ProjectionProgress:
-    """How far an async projection, or the high water mark, has come."""
-
-    name: str
-    sequence: int
-    last_updated: datetime | None
 
 
 def lock_id_for(schema: str, shard: str, base: int) -> int:
@@ -144,45 +139,11 @@ def _signed(number: int) -> int:
     return (number + 0x80000000) % 0x100000000 - 0x80000000
 
 
-async def read_progress(context: EventStoreContext) -> list[ProjectionProgress]:
-    await context.prepare()
-    query = sql.SQL("select name, coalesce(last_seq_id, 0) as sequence, last_updated from {} order by name")
-    async with context.connect() as connection, connection.cursor(row_factory=dict_row) as cursor:
-        await cursor.execute(query.format(context.table("mt_event_progression")))
-        return [ProjectionProgress(**row) for row in await cursor.fetchall()]
-
-
-async def wait_for_projections(context: EventStoreContext, limit: timedelta) -> None:
-    """Wait until all async projections have applied the events that are stored now."""
-    names = {shard_name(projection) for projection in context.projections.asynchronous}
-    await context.prepare()
-    async with context.connect() as connection:
-        target = await _last_event(context, connection)
-    behind: dict[str, int] = {}
-    try:
-        async with asyncio.timeout(limit.total_seconds()):
-            while True:
-                progress = {row.name: row.sequence for row in await read_progress(context)}
-                behind = {name: progress.get(name, 0) for name in sorted(names) if progress.get(name, 0) < target}
-                if not behind:
-                    return
-                await asyncio.sleep(_WAIT_POLLING)
-    except TimeoutError:
-        raise ProjectionsBehindError(target, behind) from None
-
-
 def _groups_by_tags(projection: Runnable | Subscription) -> bool:
     return not isinstance(projection, Subscription) and any(
         isinstance(member, AggregateSource) and member.grouping is not None and member.grouping.tag_types
         for member in members_of(projection)
     )
-
-
-async def _last_event(context: EventStoreContext, connection: AsyncConnection[Any]) -> int:
-    query = sql.SQL("select coalesce(max(seq_id), 0) from {}").format(context.table("mt_events"))
-    async with connection.cursor(row_factory=scalar_row) as cursor:
-        await cursor.execute(query)
-        return int(await cursor.fetchone() or 0)
 
 
 @dataclass(slots=True, eq=False)
@@ -202,6 +163,7 @@ class _Shard:
     gate: int = 0
     """The last event that an earlier version of the projection had handled at the start. No side effects up to here."""
     rewound: bool = False
+    state: ShardState = ShardState.STOPPED
     has_requests: bool = False
     """Whether another process asked to replay or discard what is parked."""
     error: Exception | None = None
@@ -252,6 +214,8 @@ class ProjectionDaemon:
         self._high_water = HighWaterDetector(context, options.stale_gap_after, lock_ids)
         self._parking = ParkingLot(context)
         self._next_heartbeat = 0.0
+        self._next_beat = 0.0
+        self._rebuilding: set[str] = set()
         self._mark = 0
         # Finds new events and holds the locks of the shards. It has only one user at a time.
         self._watcher: AsyncConnection[Any] | None = None
@@ -274,6 +238,12 @@ class ProjectionDaemon:
     def running(self) -> list[str]:
         """The names of the projections and subscriptions that this process runs in the background."""
         return [shard.name.removesuffix(":All") for shard in self._shards if shard.owned]
+
+    @property
+    def states(self) -> dict[str, tuple[ShardState, Exception | None]]:
+        """What happens to projections and subscriptions here, and why they wait, by the names of their progress."""
+        found = {shard.name: (shard.state, shard.error) for shard in self._shards if shard.owned}
+        return found | dict.fromkeys(self._rebuilding, (ShardState.REBUILDING, None))
 
     def runs(self, projection: Runnable) -> bool:
         """Whether this process runs a projection in the background."""
@@ -334,7 +304,7 @@ class ProjectionDaemon:
         async with asyncio.timeout(timeout.total_seconds()), self._connections() as connect:
             await self._context.prepare()
             async with self._watching() as watcher:
-                target = await _last_event(self._context, watcher)
+                target = await last_event(self._context, watcher)
                 while (mark := await self._high_water.detect(watcher)) < target:  # noqa: ASYNC110
                     await asyncio.sleep(self._options.fast_polling.total_seconds())
             for shard in self._shards:
@@ -354,19 +324,23 @@ class ProjectionDaemon:
         runnable = self._context.projections.find(projection)
         inline = runnable in self._context.projections.inline
         await self._prepare(runnable)
-        async with self._connections() as connect, self._transaction(connect) as (held, connection):
+        async with (
+            self._rebuild_of(runnable),
+            self._connections() as connect,
+            self._transaction(connect) as (held, connection),
+        ):
             if inline:
                 # Waits for saves under way. Those that follow see the rebuilt documents.
                 lock = sql.SQL("lock table {} in share row exclusive mode")
                 await connection.execute(lock.format(self._context.table("mt_events")))
-                target = await _last_event(self._context, connection)
+                target = await last_event(self._context, connection)
             else:
                 position = await self._claim(connection, shard_name(runnable))
                 async with self._watching() as watcher:
                     target = max(position, await self._high_water.detect(watcher))
             for member in members_of(runnable):
                 await self._tear_down(connection, member, runnable.version)
-            position = await self._floor(connection, runnable) or 0
+            position = await read_floor(self._context, connection, runnable.name) or 0
             while position < target:
                 page = await self._load(connection, runnable, position, target)
                 await self._project(held, connection, runnable, page)
@@ -375,6 +349,15 @@ class ProjectionDaemon:
                 await self._record(connection, runnable, position)
             if isinstance(runnable, AggregateSource) and runnable.natural_keys.own:
                 await self._rebuild_keys(connection, runnable, runnable.natural_keys.own)
+
+    @asynccontextmanager
+    async def _rebuild_of(self, projection: Runnable) -> AsyncGenerator[None]:
+        name = shard_name(projection)
+        self._rebuilding.add(name)
+        try:
+            yield
+        finally:
+            self._rebuilding.discard(name)
 
     async def _rebuild_keys(
         self, connection: AsyncConnection[Any], source: AggregateSource[Any], key: LookupKey
@@ -386,7 +369,7 @@ class ProjectionDaemon:
         """
         lookup = KeyLookup(self._context, key)
         await lookup.clear(connection)
-        position, last = 0, await _last_event(self._context, connection)
+        position, last = 0, await last_event(self._context, connection)
         while position < last:
             page = await self._load(connection, source, position, last, types=key.event_types)
             await lookup.replay(connection, page.events)
@@ -482,7 +465,7 @@ class ProjectionDaemon:
             position = await self._claim(connection, shard_name(runnable))
             if since is not None:
                 after = await self._before(connection, since, position)
-            floor = await self._floor(connection, runnable) or 0
+            floor = await read_floor(self._context, connection, runnable.name) or 0
             await self._record(connection, runnable, min(position, max(after, floor)))
         for shard in self._shards:
             if shard.projection is runnable:
@@ -623,10 +606,19 @@ class ProjectionDaemon:
 
     async def _run(self) -> None:
         try:
-            async with self._connections() as connect, asyncio.TaskGroup() as group:
-                group.create_task(self._watch())
-                for shard in self._shards:
-                    group.create_task(self._work(connect, shard))
+            async with self._connections() as connect:
+                try:
+                    async with asyncio.TaskGroup() as group:
+                        group.create_task(self._watch())
+                        for shard in self._shards:
+                            group.create_task(self._work(connect, shard))
+                finally:
+                    with suppress(TimeoutError):
+                        async with asyncio.timeout(self._options.drain_timeout.total_seconds()):
+                            for shard in self._shards:
+                                # As in .NET, the reason for a failure outlives the daemon.
+                                if shard.owned and shard.state is ShardState.RUNNING:
+                                    await self._note(connect, shard, ShardState.STOPPED)
         finally:
             await self._forget_watcher()
 
@@ -648,6 +640,7 @@ class ProjectionDaemon:
                                 shard.first_mark = mark
                                 shard.wake.set()
                         await self._seek_requests(watcher)
+                        await self._beat(watcher)
             except Exception:
                 logger.exception("The daemon cannot look for new events, and will try again")
                 await self._forget_watcher()
@@ -681,6 +674,23 @@ class ProjectionDaemon:
                 shard.has_requests = True
                 shard.wake.set()
 
+    async def _beat(self, watcher: AsyncConnection[Any]) -> None:
+        now, interval = asyncio.get_running_loop().time(), self._options.status_heartbeat
+        if interval is not None and now >= self._next_beat:
+            self._next_beat = now + interval.total_seconds()
+            await beat(self._context, watcher, [shard.name for shard in self._shards if shard.owned])
+
+    async def _note(self, connect: _Connect, shard: _Shard, state: ShardState, error: Exception | None = None) -> None:
+        """Let others know how a shard is doing. Nothing depends on it, so it may fail."""
+        if state is shard.state and error is None:
+            return
+        shard.state = state
+        try:
+            async with self._transaction(connect) as (_, connection):
+                await note_state(self._context, connection, shard.name, state, error)
+        except Exception:
+            logger.warning("The daemon cannot note that %s is %s", shard.name, state.value, exc_info=True)
+
     async def _work(self, connect: _Connect, shard: _Shard) -> None:
         """Apply events to one projection whenever there are any."""
         failures = 0
@@ -692,10 +702,12 @@ class ProjectionDaemon:
                     if not shard.begun:
                         shard.position = await self._begin(connect, shard, shard.first_mark)
                         shard.begun = True
+                        await self._note(connect, shard, ShardState.RUNNING)
                     if shard.has_requests:
                         await self._answer_requests(connect, shard)
                     if shard.position >= self._mark and not shard.rewound:
                         shard.error, failures = None, 0
+                        await self._note(connect, shard, ShardState.RUNNING)
                         break
                     shard.rewound = False
                     shard.position = await self._advance(connect, shard, self._mark)
@@ -704,9 +716,11 @@ class ProjectionDaemon:
                     delay = min(2.0**failures, _LONGEST_RETRY)
                     failures += 1
                     logger.exception("%s failed. It will be tried again in %s seconds", shard.name, delay)
+                    await self._note(connect, shard, ShardState.PAUSED, error)
                     await self._pause(delay)
                 else:
                     shard.error, failures = None, 0
+                    await self._note(connect, shard, ShardState.RUNNING)
 
     async def _pause(self, seconds: float) -> None:
         await asyncio.wait({waiter := asyncio.ensure_future(self._stopping.wait())}, timeout=seconds)
@@ -782,11 +796,11 @@ class ProjectionDaemon:
             start = projection.start_from if isinstance(projection, Subscription) else StartFrom.beginning()
             if start.kind is StartKind.PRESENT:
                 floor = None if catching_up and position else mark
-            elif (floor := await self._floor(connection, projection)) is None:
+            elif (floor := await read_floor(self._context, connection, projection.name)) is None:
                 # As in .NET, a floor in the database wins over all of these.
                 match start.kind:
                     case StartKind.FIRST_RUN:
-                        floor = await self._pin_floor(connection, projection, mark)
+                        floor = await pin_floor(self._context, connection, projection.name, mark)
                     case StartKind.SEQUENCE:
                         floor = start.after
                     case StartKind.TIME if start.since is not None and not position:
@@ -811,24 +825,6 @@ class ProjectionDaemon:
         async with connection.cursor(row_factory=scalar_row) as cursor:
             await cursor.execute(query, {"names": earlier})
             return int(await cursor.fetchone() or 0)
-
-    async def _floor(self, connection: AsyncConnection[Any], projection: Runnable | Subscription) -> int | None:
-        """The event after which a projection starts, if someone stored that in the database."""
-        if not await self._context.has_table(connection, _FLOORS):
-            return None
-        query = sql.SQL("select floor from {} where name = %s and tenant_id = ''").format(self._context.table(_FLOORS))
-        async with connection.cursor(row_factory=scalar_row) as cursor:
-            await cursor.execute(query, (projection.name,))
-            floor: int | None = await cursor.fetchone()
-        return floor
-
-    async def _pin_floor(
-        self, connection: AsyncConnection[Any], projection: Runnable | Subscription, mark: int
-    ) -> int | None:
-        query = sql.SQL("insert into {} (name, tenant_id, floor) values (%s, '', %s) on conflict do nothing")
-        await connection.execute(query.format(self._context.table(_FLOORS)), (projection.name, mark))
-        # Not in one statement, which would not see the floor of another process that was faster.
-        return await self._floor(connection, projection)
 
     async def _before(self, connection: AsyncConnection[Any], since: datetime, otherwise: int) -> int:
         """The sequence number before the first event since a time."""

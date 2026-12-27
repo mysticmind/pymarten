@@ -14,7 +14,7 @@ from pydantic import BaseModel
 
 from pymarten.connection import Connect
 from pymarten.errors import ConfigurationError, MartenError, SchemaMismatchError, SerializationError
-from pymarten.events.model import Event, StreamState, SyntheticEvent, label
+from pymarten.events.model import Event, StreamState, SyntheticEvent, blame, label
 from pymarten.events.projections import ProjectionRegistry
 from pymarten.events.registry import EventRegistry
 from pymarten.events.tags import Tag, TagTypes, tag_fields
@@ -122,7 +122,8 @@ class EventStoreContext:
         try:
             data = await self._read_data(row)
         except MartenError as error:
-            error.add_note(f"while reading {label(self.describe_event(row, None))}")
+            event = self.describe_event(row, None)
+            blame(error, event, f"reading {label(event)}")
             raise
         return self.describe_event(row, data)
 

@@ -36,6 +36,7 @@ from pymarten.events.context import EventStoreContext
 from pymarten.events.model import Event, NewEvent, PendingAppend
 from pymarten.events.operations import EventStore, QueryEventStore
 from pymarten.events.parking import Failure
+from pymarten.events.progress import EventPosition
 from pymarten.events.projections import AggregateSource, MultiStreamProjection, SingleProjection
 from pymarten.events.runner import ProjectionRunner, outcomes
 from pymarten.events.side_effects import MessageMetadata, SideEffects
@@ -251,6 +252,7 @@ class DocumentSession(QuerySession):
         self._changes = DocumentChanges(self._reader, self.metadata)
         self._messages: list[tuple[object, MessageMetadata]] = []
         self._participants: list[TransactionParticipant] = []
+        self._last_appended: EventPosition | None = None
         self._nested: dict[str, DocumentSession] = {}
         """Sessions of other tenants that are saved with this one."""
 
@@ -443,6 +445,14 @@ class DocumentSession(QuerySession):
         return tuple(append for session in self._all for append in session._events.pending_appends)
 
     @property
+    def last_appended_position(self) -> EventPosition | None:
+        """The last event that a save of this session has appended, in order to wait for projections of it.
+
+        See `DocumentStore.wait_for_projections`.
+        """
+        return self._last_appended
+
+    @property
     def _is_pending(self) -> bool:
         events = any(session._events.is_pending for session in self._all)
         return bool(self._changes.pending or events or self._messages or self._participants)
@@ -479,6 +489,9 @@ class DocumentSession(QuerySession):
             raise
         self._changes.saved()
         self._clear()
+        if self._log.events:
+            last = max(self._log.events, key=lambda event: event.sequence)
+            self._last_appended = EventPosition(last.sequence, last.tenant_id)
         return effects
 
     async def _project(

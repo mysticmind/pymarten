@@ -46,9 +46,10 @@ from pymarten.errors import (
 from pymarten.events.aggregation import applies
 from pymarten.events.binary import EventBinarySerializer, binary_event
 from pymarten.events.boundaries import EventBoundary
-from pymarten.events.daemon import DaemonMode, DaemonOptions, ProjectionDaemon, ProjectionProgress
+from pymarten.events.daemon import DaemonMode, DaemonOptions, ProjectionDaemon
 from pymarten.events.expressions import has_tag
 from pymarten.events.flat_tables import FlatTableProjection, RowChanges
+from pymarten.events.insight import AggregateStreamStats, EventStoreUsage, ProjectionUsage, StreamLength
 from pymarten.events.model import (
     Archived,
     Compacted,
@@ -62,6 +63,16 @@ from pymarten.events.model import (
 from pymarten.events.natural_keys import MappedNaturalKey, NaturalKey, natural_key_source
 from pymarten.events.operations import EventStream
 from pymarten.events.parking import ParkedIdentity, ParkedOutcome, ParkedResult
+from pymarten.events.progress import (
+    EventPosition,
+    EventSpan,
+    ProjectionFailure,
+    ProjectionProgress,
+    ProjectionStatus,
+    ProjectionWait,
+    ShardState,
+    WaitOutcome,
+)
 from pymarten.events.projections import (
     CompositeProjection,
     EventGrouping,
@@ -105,6 +116,7 @@ from pymarten.store import DocumentStore, EventStoreStatistics
 
 __all__ = [
     "DEFAULT_TENANT",
+    "AggregateStreamStats",
     "AmbiguousTagError",
     "Archived",
     "ArchivedStreamError",
@@ -139,11 +151,14 @@ __all__ = [
     "EventBoundary",
     "EventGrouping",
     "EventNotFoundError",
+    "EventPosition",
     "EventProjection",
     "EventQuery",
     "EventRange",
     "EventSlice",
+    "EventSpan",
     "EventStoreStatistics",
+    "EventStoreUsage",
     "EventStream",
     "EventTag",
     "FlatTableProjection",
@@ -179,9 +194,13 @@ __all__ = [
     "PendingAppend",
     "ProjectionDaemon",
     "ProjectionDeleted",
+    "ProjectionFailure",
     "ProjectionLifecycle",
     "ProjectionProgress",
     "ProjectionRunningElsewhereError",
+    "ProjectionStatus",
+    "ProjectionUsage",
+    "ProjectionWait",
     "ProjectionsBehindError",
     "Query",
     "QuerySession",
@@ -192,12 +211,14 @@ __all__ = [
     "SchemaMismatchError",
     "SerializationError",
     "SessionListener",
+    "ShardState",
     "SingleStreamProjection",
     "SnapshotLifecycle",
     "StartFrom",
     "StoreOptions",
     "StreamAlreadyExistsError",
     "StreamIdentity",
+    "StreamLength",
     "StreamLockedError",
     "StreamQuery",
     "StreamState",
@@ -219,6 +240,7 @@ __all__ = [
     "VectorMatch",
     "VectorProjection",
     "VectorTextMatch",
+    "WaitOutcome",
     "applies",
     "binary_event",
     "each",

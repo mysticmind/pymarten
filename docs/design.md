@@ -591,6 +591,9 @@ see it.
 | An error in a daemon listener before the commit | Logged, and the work is saved | The work is undone and repeated | Marten's documentation promises "at least once" |
 | `HardDeleteWhere` on soft-deleted types | Listeners are not told | Told, like other deletions by a condition | They would miss it |
 | Events that projections or subscriptions append in the daemon | Listeners are not told | Told | They would miss them |
+| What the daemon notes about its projections | Can be turned off with `EnableExtendedProgressionTracking` | Always noted, only when something changes; `DaemonOptions.status_heartbeat` adds regular signs of life | It is on by default in Marten 10 |
+| A projection that failed | Is paused until the daemon is started again | Is paused, but tried again after a while | Trouble that passes needs nobody |
+| Waiting for no projection at all | Reached at once | Refused | It would be a mistake |
 | Rebuilding one document of a projection that is behind, without a daemon | From all events of the stream | As far as the projection is | The other events still need their side effects |
 | A version of a part of a composite projection | Ignored; that of the composite projection counts | Refused | It would have no effect |
 | Inline documents of a stream to which the daemon appends | Updated with the next save to that stream | Updated at once | They should not be out of date |

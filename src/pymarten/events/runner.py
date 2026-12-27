@@ -15,7 +15,16 @@ from pymarten.errors import ConfigurationError, StreamId
 from pymarten.events.aggregation import Aggregator
 from pymarten.events.context import EventStoreContext
 from pymarten.events.flat_tables import TableProjection
-from pymarten.events.model import Archived, Event, ProjectionDeleted, SyntheticEvent, Updated, label, without_stream
+from pymarten.events.model import (
+    Archived,
+    Event,
+    ProjectionDeleted,
+    SyntheticEvent,
+    Updated,
+    blame,
+    label,
+    without_stream,
+)
 from pymarten.events.parking import Failure
 from pymarten.events.projections import (
     AggregateSource,
@@ -109,7 +118,7 @@ class ProjectionRunner:
                 try:
                     await projection.apply(self._session, event)
                 except Exception as error:
-                    error.add_note(f"while {projection.name} handled {label(event)}")
+                    blame(error, event, f"{projection.name} handled {label(event)}")
                     raise
             return []
         if isinstance(projection, TableProjection):

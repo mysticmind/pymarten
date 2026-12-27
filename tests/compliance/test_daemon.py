@@ -220,6 +220,7 @@ async def test_catching_up(store: DocumentStore) -> None:
     )
 
 
+@ports("ExtendedProgressionCompliance", "a_first_commit_still_fails_on_a_row_another_daemon_committed")
 async def test_many_daemons_apply_each_event_once(store: DocumentStore, open_store: OpenStore) -> None:
     """Even in `SOLO` mode, where nothing tells them of each other."""
     stores = [store, *[await open_store() for _ in range(2)]]

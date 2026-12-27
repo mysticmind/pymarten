@@ -6,6 +6,7 @@
 # Move a suite's name to `ported` once every test in it has a Python counterpart. From then on, the test run
 # fails if any of those counterparts goes missing.
 ported = [
+    "AggregateStreamStatsCompliance",
     "AggregateToLinqOperatorCompliance",
     "AggregateToManyCompliance",
     "AssignTagWhereCompliance",
@@ -42,10 +43,13 @@ ported = [
     "EventFailureCategoryCompliance",
     "EventMetadataCompliance",
     "EventProjectionEnrichmentCompliance",
+    "EventProjectionRegistrationCompliance",
+    "EventRangeCountCompliance",
     "EventRewriteCompliance",
     "EventSkippingCompliance",
     "EventTagReadCompliance",
     "EventTypeMappingCompliance",
+    "ExtendedProgressionCompliance",
     "FetchLatestCompliance",
     "FlatTableProjectionCompliance",
     "GuidOptimisticConcurrencyCompliance",
@@ -65,7 +69,11 @@ ported = [
     "NaturalKeyRegistrationCompliance",
     "NumericRevisionCompliance",
     "PatchingCompliance",
+    "PendingEventAgeCompliance",
     "PendingStreamActionsCompliance",
+    "ProjectionFloorCompliance",
+    "ProjectionStatusCompliance",
+    "ReadYourWritesCompliance",
     "SingleStreamRebuildCompliance",
     "SingleTagProjectionCompliance",
     "SoftDeleteCompliance",
@@ -209,7 +217,6 @@ ported = [
     "DocumentStoreDiagnosticsCompliance",
     "EventDataMaskingCompliance",
     "EventRangeCountCompliance",
-    "EventRangeMarkCompliance",
     "EventRewriteCompliance",
     "EventSkippingCompliance",
     "EventStoreExplorerCompliance",
@@ -229,12 +236,20 @@ ported = [
 ]
 
 [excluded]
+EventRangeMarkCompliance = "Marten keeps the places of its background jobs there; here the caller of rewrite_events keeps the cursor"
 BackfillCompliance = "Marten 10.7 excuses this suite too: it does not run projection backfills yet (marten#5632)"
 CompositeKeepUnchangedMembersCompliance = "Marten 10.7 excuses this suite too (marten#5247)"
 DeadLetterCompliance = "Skipping what fails is how Marten 9 did it; Marten 10 parks the document"
 
 # Single tests of features PyMarten leaves out (docs/design.md, section 2.3). Applies to every suite with that test.
 [excluded_tests]
+explicit_apply_async_projection_publishes_the_stored_document_type = "Marten reads this from compiled code; in Python, teardown_documents() names such types"
+usage_reports_a_document_found_in_an_apply_async_body = "Marten reads this from compiled code; in Python, teardown_documents() names such types"
+a_failed_rebuild_mode_run_can_be_restarted_and_finished_from_its_committed_progress = "A rebuild is one transaction, so there is no half of it to go on from"
+an_empty_batch_is_a_no_op_and_a_single_state_batch_lands = "The state of each projection is noted by itself, not in batches"
+each_tenant_has_its_own_floor = "There is one sequence of events for all tenants, so a floor is for all of them"
+running_on_node_is_persisted_when_the_tracker_carries_an_assigned_node = "Wolverine assigns such nodes, and does not exist for Python"
+updates_every_existing_row_in_one_batch = "The state of each projection is noted by itself, not in batches"
 an_aggregate_by_tag_document_with_no_identity_member_is_keyed_by_the_tag = "Marten has no such documents either; every document has an id"
 the_tag_is_named_by_its_clr_name_or_its_suffix_in_any_case = "The tag type is given as a class, not by name"
 a_private_source_is_refused = "Python has no private methods, so one with an underscore works"

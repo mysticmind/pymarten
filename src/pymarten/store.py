@@ -3,7 +3,7 @@
 from collections.abc import AsyncGenerator, Awaitable, Callable, Collection, Iterable, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
-from datetime import timedelta
+from datetime import datetime, timedelta
 from types import TracebackType
 from typing import Any, Self
 from weakref import WeakSet
@@ -19,16 +19,31 @@ from pymarten.documents.expressions import Predicate
 from pymarten.documents.mapping import DocumentRegistry
 from pymarten.documents.storage import DocumentStorage
 from pymarten.errors import ConfigurationError, SchemaMismatchError, StreamId
+from pymarten.events.base import shard_name
 from pymarten.events.context import EventStoreContext, find_tag_types
 from pymarten.events.daemon import (
     DaemonOptions,
     ProjectionDaemon,
-    ProjectionProgress,
-    read_progress,
-    wait_for_projections,
 )
 from pymarten.events.high_water import HighWaterDetector
-from pymarten.events.projections import ProjectionRegistry
+from pymarten.events.insight import AggregateStreamStats, EventStoreUsage, describe, fetch_stream_stats
+from pymarten.events.progress import (
+    EventPosition,
+    EventSpan,
+    ProjectionProgress,
+    ProjectionStatus,
+    ProjectionWait,
+    ShardState,
+    count_events,
+    first_events_after,
+    last_issued,
+    read_floor,
+    read_progress,
+    wait_for_all,
+    wait_for_position,
+    write_floor,
+)
+from pymarten.events.projections import ProjectionLifecycle, ProjectionRegistry
 from pymarten.events.registry import EventRegistry
 from pymarten.events.rewriting import Rewrite, RewriteCursor, RewriteProgress
 from pymarten.events.subscriptions import DeadLetterEvent
@@ -316,6 +331,28 @@ class DocumentStore:
             [row] = await (await cursor.execute(query)).fetchall()
             return EventStoreStatistics(**row)
 
+    async def fetch_stream_stats(
+        self,
+        *,
+        tenant: str | None = None,
+        include_archived: bool = False,
+        at_least: Collection[int] = (),
+        longest: int = 0,
+    ) -> list[AggregateStreamStats]:
+        """How many streams there are for each type of aggregate, and how long they are. This can be slow.
+
+        This counts the streams of all tenants, unless you name one. With ``at_least=[100, 1000]`` it also tells how
+        many streams have that many events, and with ``longest=3`` which three have most.
+        """
+        context, _, _ = self._require_open()
+        return await fetch_stream_stats(
+            context, tenant=tenant, include_archived=include_archived, at_least=at_least, longest=longest
+        )
+
+    async def describe_event_store(self) -> EventStoreUsage:
+        """The event types and projections that are registered, and what is stored with events."""
+        return await describe(self._require_open()[0])
+
     async def advance_high_water_mark_to_latest(self) -> int:
         """Let daemons take all events up to the last one as complete, and return its sequence number.
 
@@ -328,7 +365,10 @@ class DocumentStore:
             return await HighWaterDetector(context, timedelta(0), []).jump(connection)
 
     async def projection_progress(self) -> list[ProjectionProgress]:
-        """How far async projections have come, including those of .NET, and the high water mark."""
+        """How far async projections have come, including those of .NET, and the high water mark.
+
+        This is what daemons noted in the database. For what this process does, see `projection_statuses`.
+        """
         return await read_progress(self._require_open()[0])
 
     async def wait_for_non_stale_projection_data(self, timeout: timedelta) -> None:  # noqa: ASYNC109
@@ -336,7 +376,93 @@ class DocumentStore:
 
         Fails with `ProjectionsBehindError` if that takes too long.
         """
-        await wait_for_projections(self._require_open()[0], timeout)
+        await wait_for_all(self._require_open()[0], timeout)
+
+    async def wait_for_projections(
+        self,
+        position: EventPosition,
+        *projections: str | type,
+        timeout: timedelta,  # noqa: ASYNC109
+    ) -> ProjectionWait:
+        """Wait until async projections or subscriptions have seen an event, to read what you have just written::
+
+            await session.save_changes()
+            position = session.last_appended_position
+            result = await store.wait_for_projections(position, Order, timeout=timedelta(seconds=5))
+            if result.reached:
+                order = await session.load(Order, order_id)
+
+        Events that others append later do not matter. Name the projections, or give their classes or the types of their
+        documents. The daemon can be in any process. If a projection has failed, or is being rebuilt by this process,
+        this returns at once. It raises no error if the time is over.
+        """
+        context, _, _ = self._require_open()
+        if not projections:
+            raise ValueError("name the projections to wait for")
+        names = {shard_name(context.projections.find_async(each)): None for each in projections}
+        return await wait_for_position(
+            context, position, names, timeout, lambda: {name: state for name, (state, _) in self._states().items()}
+        )
+
+    async def projection_statuses(self) -> list[ProjectionStatus]:
+        """What the daemons of this process do with each registered projection. This starts none."""
+        context, _, _ = self._require_open()
+        progress = {row.name: row.sequence for row in await read_progress(context)}
+        async with context.connect() as connection:
+            head = await last_issued(context, connection)
+        states = self._states()
+        result = []
+        for lifecycle, projection in context.projections.stored:
+            name = shard_name(projection)
+            state, error = states.get(name, (ShardState.UNKNOWN, None))
+            result.append(
+                ProjectionStatus(
+                    name=projection.name,
+                    lifecycle=lifecycle,
+                    shard_name=name,
+                    state=state,
+                    processed_sequence=progress.get(name, 0) if lifecycle is ProjectionLifecycle.ASYNC else 0,
+                    event_store_sequence=head,
+                    error=error,
+                )
+            )
+        return result
+
+    def _states(self) -> dict[str, tuple[ShardState, Exception | None]]:
+        return {name: state for daemon in self._daemons for name, state in daemon.states.items()}
+
+    async def first_events_after(self, *positions: EventPosition) -> list[datetime | None]:
+        """When the first event after each position was appended, or `None` if there is none.
+
+        For the position of a projection, this tells how old the oldest event is that it has not seen. Archived events
+        do not count, and with a tenant, those of others do not either.
+        """
+        return await first_events_after(self._require_open()[0], positions)
+
+    async def count_events(self, *spans: EventSpan) -> list[int]:
+        """How many events there are in each of these parts of the event sequence, without archived ones.
+
+        This tells how much a projection has to do, because not every sequence number belongs to an event.
+        """
+        return await count_events(self._require_open()[0], spans)
+
+    async def fetch_projection_floor(self, projection: str | type) -> int | None:
+        """The event after which an async projection or subscription starts, if this is stored in the database."""
+        context, _, _ = self._require_open()
+        await context.prepare()
+        async with context.connect() as connection:
+            return await read_floor(context, connection, context.projections.find_async(projection).name)
+
+    async def set_projection_floor(self, projection: str | type, floor: int | None) -> None:
+        """Let an async projection or subscription, in all of its versions, only see the events after this one.
+
+        This wins over its `start_from`, and holds for rebuilds. It applies from the next start of a daemon, and to a
+        projection that has been further only when that is rebuilt. `None` removes the floor.
+        """
+        context, _, _ = self._require_open()
+        await context.prepare()
+        async with context.connect() as connection:
+            await write_floor(context, connection, context.projections.find_async(projection).name, floor)
 
     async def _open_event_store(self) -> EventSchema:
         async with await AsyncConnection.connect(self._conninfo) as connection:

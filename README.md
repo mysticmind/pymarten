@@ -255,6 +255,21 @@ await daemon.replay_parked_identity(Order, order_id)  # or discard_parked_identi
 
 Other projections wait and try again.
 
+To read what you have just written, wait until the daemon has got to it, in whatever process that runs:
+
+```python
+await session.save_changes()
+position = session.last_appended_position  # str(position) fits into a header, and .NET understands it
+result = await store.wait_for_projections(position, Order, timeout=timedelta(seconds=5))
+if result.reached:
+    order = await session.load(Order, order_id)
+```
+
+`store.projection_statuses()` tells what the daemon of this process does. `store.projection_progress()` reads what all
+daemons have noted in the database, including those of .NET: how far each projection is, and why it does not go on.
+`store.fetch_stream_stats(longest=3)` counts the streams of each type of aggregate and finds the longest, and
+`store.describe_event_store()` lists the event types and projections that are registered.
+
 If one document is wrong, for instance because someone changed it, repair it from its stream. The daemon can go on:
 
 ```python

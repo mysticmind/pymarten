@@ -657,6 +657,30 @@ class ProjectionRegistry:
                         return member
         raise ConfigurationError(f"there is no inline or async projection for {projection!r}")
 
+    @property
+    def stored(self) -> list[tuple[ProjectionLifecycle, Runnable]]:
+        """The projections that write something."""
+        asynchronous = [each for each in self.asynchronous if not isinstance(each, Subscription)]
+        return [
+            *((ProjectionLifecycle.INLINE, each) for each in self.inline),
+            *((ProjectionLifecycle.ASYNC, each) for each in asynchronous),
+        ]
+
+    @property
+    def aggregate_types(self) -> list[type[BaseModel]]:
+        """What the registered projections of all lifecycles build from events, one type each."""
+        return list(self._aggregates)
+
+    def find_async(self, name: str | type) -> Runnable | Subscription:
+        """An async projection or subscription, by what `find` or `find_subscription` accepts, also of its parts."""
+        for each in self.asynchronous:
+            if isinstance(each, Subscription):
+                if name in (each.versioned_name, type(each)):
+                    return each
+            elif _is_named(each, name) or any(_is_named(member, name) for member in members_of(each)):
+                return each
+        raise ConfigurationError(f"there is no async projection or subscription for {name!r}")
+
     def find_subscription(self, subscription: str | type) -> Subscription:
         """A subscription by its name or class."""
         for each in self.asynchronous:

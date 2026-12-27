@@ -1,0 +1,376 @@
+"""How far projections and subscriptions have come, and how they are doing.
+
+Daemons note this in ``mt_event_progression``, where those of .NET and its monitoring tools find it too.
+"""
+
+import asyncio
+import time
+import traceback
+from collections.abc import Callable, Collection, Mapping, Sequence
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from enum import Enum, auto
+from typing import Any, Self
+from urllib.parse import quote, unquote
+
+from psycopg import AsyncConnection, sql
+from psycopg.rows import dict_row, scalar_row
+
+from pymarten.errors import (
+    ConfigurationError,
+    ParkedLimitReachedError,
+    ProjectionsBehindError,
+    SerializationError,
+    UnknownEventTypeError,
+)
+from pymarten.events.base import shard_name
+from pymarten.events.context import EventStoreContext
+from pymarten.events.model import blamed_event
+from pymarten.events.projections import ProjectionLifecycle
+
+_POLLING = 0.1
+_FLOORS = "mt_event_projection_floors"
+
+
+@dataclass(frozen=True, slots=True)
+class EventPosition:
+    """A place in the event sequence, to wait for with `DocumentStore.wait_for_projections`.
+
+    It can travel in a header as text, which .NET understands too::
+
+        response.headers["X-Position"] = str(session.last_appended_position)
+        position = EventPosition.parse(request.headers["X-Position"])
+    """
+
+    sequence: int
+    tenant_id: str | None = None
+    database: str | None = None
+    """Only .NET sets this, where a store can have several."""
+
+    def __str__(self) -> str:
+        return f"{quote(self.database or '', safe='')}/{quote(self.tenant_id or '', safe='')}/{self.sequence}"
+
+    @classmethod
+    def parse(cls, text: str) -> Self:
+        """The position from its text."""
+        try:
+            database, tenant, sequence = text.split("/")
+            return cls(int(sequence), unquote(tenant) or None, unquote(database) or None)
+        except ValueError:
+            raise ValueError(f"{text!r} is not the position of an event") from None
+
+
+@dataclass(frozen=True, slots=True)
+class EventSpan:
+    """The events after one sequence number, up to and including another."""
+
+    after: int
+    up_to: int
+    tenant_id: str | None = None
+    """Only those of this tenant."""
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ProjectionFailure:
+    """Why a projection or subscription does not go on."""
+
+    category: str
+    """One of the names that .NET uses, such as ``ApplyEvent``, ``EventSerialization`` or ``Other``."""
+    event_sequence: int | None
+    event_type: str | None
+    tenant_id: str | None
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ProjectionProgress:
+    """How far an async projection, or the high water mark, has come."""
+
+    name: str
+    sequence: int
+    last_updated: datetime | None
+    status: str | None = None
+    """What the daemon that runs it last said about it: ``Running``, ``Paused`` or ``Stopped``.
+
+    What was paused when the daemon stopped stays so, because it would fail again.
+    If the process has crashed, this is no longer true. See `DaemonOptions.status_heartbeat`.
+    """
+    heartbeat: datetime | None = None
+    """When the daemon said so."""
+    pause_reason: str | None = None
+    failure: ProjectionFailure | None = None
+    parked: int | None = None
+    """The number of its documents that are parked, if any ever were."""
+
+
+class ShardState(Enum):
+    """What the daemon of this process does with a projection."""
+
+    RUNNING = "Running"
+    PAUSED = "Paused"
+    """It failed, and will be tried again."""
+    REBUILDING = "Rebuilding"
+    STOPPED = "Stopped"
+    UNKNOWN = "Unknown"
+    """No daemon in this process runs it. Another one may."""
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ProjectionStatus:
+    """A registered projection, as `DocumentStore.projection_statuses` describes it."""
+
+    name: str
+    lifecycle: ProjectionLifecycle
+    shard_name: str
+    """The name under which its progress is recorded."""
+    state: ShardState
+    processed_sequence: int
+    """The last event that it has seen, or 0. For projections that are not async it is always 0."""
+    event_store_sequence: int
+    """The last event in the store."""
+    error: Exception | None
+
+
+class WaitOutcome(Enum):
+    REACHED = auto()
+    TIMED_OUT = auto()
+    PAUSED = auto()
+    """One of the projections is behind and has failed, so waiting longer would not help."""
+    REBUILDING = auto()
+    """This process rebuilds one of the projections that are behind."""
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ProjectionWait:
+    """How waiting for projections has ended. The events are saved in any case."""
+
+    outcome: WaitOutcome
+    position: EventPosition
+    sequences: Mapping[str, int | None]
+    """How far each has come, by the name of its progress, or `None` if it never ran."""
+    elapsed: timedelta
+
+    @property
+    def reached(self) -> bool:
+        return self.outcome is WaitOutcome.REACHED
+
+
+async def read_progress(context: EventStoreContext) -> list[ProjectionProgress]:
+    await context.prepare()
+    query = sql.SQL("select * from {} order by name").format(context.table("mt_event_progression"))
+    async with context.connect() as connection, connection.cursor(row_factory=dict_row) as cursor:
+        await cursor.execute(query)
+        return [
+            ProjectionProgress(
+                name=row["name"],
+                sequence=row["last_seq_id"] or 0,
+                last_updated=row["last_updated"],
+                status=row["agent_status"],
+                heartbeat=row["heartbeat"],
+                pause_reason=row["pause_reason"],
+                failure=ProjectionFailure(
+                    category=category,
+                    event_sequence=row["failure_event_sequence"],
+                    event_type=row["failure_event_type"],
+                    tenant_id=row["failure_event_tenant_id"],
+                )
+                if (category := row["failure_category"])
+                else None,
+                parked=row["parked_count"],
+            )
+            for row in await cursor.fetchall()
+        ]
+
+
+async def wait_for_all(context: EventStoreContext, limit: timedelta) -> None:
+    """Wait until all async projections have applied the events that are stored now."""
+    names = {shard_name(projection) for projection in context.projections.asynchronous}
+    await context.prepare()
+    async with context.connect() as connection:
+        target = await last_event(context, connection)
+    behind: dict[str, int] = {}
+    try:
+        async with asyncio.timeout(limit.total_seconds()):
+            while True:
+                progress = {row.name: row.sequence for row in await read_progress(context)}
+                behind = {name: progress.get(name, 0) for name in sorted(names) if progress.get(name, 0) < target}
+                if not behind:
+                    return
+                await asyncio.sleep(_POLLING)
+    except TimeoutError:
+        raise ProjectionsBehindError(target, behind) from None
+
+
+async def wait_for_position(
+    context: EventStoreContext,
+    position: EventPosition,
+    names: Collection[str],
+    limit: timedelta,
+    states: Callable[[], Mapping[str, ShardState]],
+) -> ProjectionWait:
+    """Wait until these have seen the event at a position, or until that is not to be expected.
+
+    What daemons in this process do is asked for every time.
+    """
+    started = time.monotonic()
+    while True:
+        progress = {row.name: row for row in await read_progress(context)}
+        sequences = {name: progress[name].sequence if name in progress else None for name in names}
+        elapsed = timedelta(seconds=time.monotonic() - started)
+        behind = [name for name, sequence in sequences.items() if (sequence or 0) < position.sequence]
+        known = states()
+        outcome: WaitOutcome | None = None
+        if not behind:
+            outcome = WaitOutcome.REACHED
+        elif any(known.get(name) is ShardState.REBUILDING for name in behind):
+            outcome = WaitOutcome.REBUILDING
+        elif any(_is_paused(known.get(name), progress.get(name)) for name in behind):
+            outcome = WaitOutcome.PAUSED
+        elif elapsed >= limit:
+            outcome = WaitOutcome.TIMED_OUT
+        if outcome is not None:
+            return ProjectionWait(outcome=outcome, position=position, sequences=sequences, elapsed=elapsed)
+        await asyncio.sleep(min(_POLLING, max((limit - elapsed).total_seconds(), 0)))
+
+
+def _is_paused(state: ShardState | None, progress: ProjectionProgress | None) -> bool:
+    """This process knows best about its own daemon. Of others, only what they noted is known."""
+    if state is not None:
+        return state is ShardState.PAUSED
+    return progress is not None and progress.status == ShardState.PAUSED.value
+
+
+async def note_state(
+    context: EventStoreContext,
+    connection: AsyncConnection[Any],
+    name: str,
+    state: ShardState,
+    error: Exception | None = None,
+) -> None:
+    """Note what a daemon does with a projection, and why it does not go on.
+
+    This never changes how far it has come. As in .NET, a row that does not exist yet is only created for a failure.
+    """
+    event = blamed_event(error) if error is not None else None
+    values = {
+        "name": name,
+        "status": state.value,
+        "reason": _describe(error) if error is not None else None,
+        "category": _categorize(error) if error is not None else None,
+        "sequence": event.sequence if event is not None else None,
+        "type": event.type_name if event is not None else None,
+        "tenant": event.tenant_id if event is not None else None,
+    }
+    table = context.table("mt_event_progression")
+    if error is not None:
+        create = sql.SQL("insert into {} (name, last_seq_id) values (%s, 0) on conflict do nothing").format(table)
+        await connection.execute(create, (name,))
+    query = sql.SQL(
+        "update {} set heartbeat = clock_timestamp(), agent_status = %(status)s, pause_reason = %(reason)s,"
+        " running_on_node = null, failure_category = %(category)s, failure_event_sequence = %(sequence)s,"
+        " failure_event_type = %(type)s, failure_event_tenant_id = %(tenant)s where name = %(name)s"
+    ).format(table)
+    await connection.execute(query, values)
+
+
+async def beat(context: EventStoreContext, connection: AsyncConnection[Any], names: Sequence[str]) -> None:
+    """Note that these are still being looked after. Those that are just being updated need no such sign."""
+    table = context.table("mt_event_progression")
+    query = sql.SQL(
+        "update {0} set heartbeat = clock_timestamp()"
+        " where name in (select name from {0} where name = any(%s) for update skip locked)"
+    ).format(table)
+    await connection.execute(query, (list(names),))
+
+
+def _describe(error: Exception) -> str:
+    """All that is known about an error. PostgreSQL has no text with null characters."""
+    return "".join(traceback.format_exception(error)).replace("\0", "")
+
+
+def _categorize(error: Exception) -> str:
+    """The name that .NET has for this kind of failure."""
+    if isinstance(error, ParkedLimitReachedError):
+        return "ParkedLimitReached"
+    if isinstance(error, UnknownEventTypeError):
+        return "UnknownEventType"
+    if (event := blamed_event(error)) is None:
+        return "Other"
+    return "EventSerialization" if event.data is None and isinstance(error, SerializationError) else "ApplyEvent"
+
+
+async def first_events_after(context: EventStoreContext, positions: Sequence[EventPosition]) -> list[datetime | None]:
+    """When the first event after each position was appended, or `None` if there is none."""
+    await context.prepare()
+    query = sql.SQL(
+        "select (select e.timestamp from {} e where e.seq_id > p.sequence and not e.is_archived"
+        " and (p.tenant is null or e.tenant_id = p.tenant) order by e.seq_id limit 1)"
+        " from unnest(%s::bigint[], %s::text[]) with ordinality as p(sequence, tenant, place) order by p.place"
+    ).format(context.table("mt_events"))
+    values = [each.sequence for each in positions], [each.tenant_id for each in positions]
+    async with context.connect() as connection, connection.cursor(row_factory=scalar_row) as cursor:
+        await cursor.execute(query, values)
+        return await cursor.fetchall()
+
+
+async def count_events(context: EventStoreContext, spans: Sequence[EventSpan]) -> list[int]:
+    await context.prepare()
+    query = sql.SQL(
+        "select (select count(*) from {} e where e.seq_id > s.after and e.seq_id <= s.up_to and not e.is_archived"
+        " and (s.tenant is null or e.tenant_id = s.tenant))"
+        " from unnest(%s::bigint[], %s::bigint[], %s::text[]) with ordinality as s(after, up_to, tenant, place)"
+        " order by s.place"
+    ).format(context.table("mt_events"))
+    values = [each.after for each in spans], [each.up_to for each in spans], [each.tenant_id for each in spans]
+    async with context.connect() as connection, connection.cursor(row_factory=scalar_row) as cursor:
+        await cursor.execute(query, values)
+        return await cursor.fetchall()
+
+
+async def read_floor(context: EventStoreContext, connection: AsyncConnection[Any], name: str) -> int | None:
+    """The event after which a projection starts, if someone stored that in the database."""
+    if not await context.has_table(connection, _FLOORS):
+        return None
+    query = sql.SQL("select floor from {} where name = %s and tenant_id = ''").format(context.table(_FLOORS))
+    async with connection.cursor(row_factory=scalar_row) as cursor:
+        await cursor.execute(query, (name,))
+        floor: int | None = await cursor.fetchone()
+    return floor
+
+
+async def pin_floor(context: EventStoreContext, connection: AsyncConnection[Any], name: str, floor: int) -> int | None:
+    """Store where a projection starts, unless that is known. Returns the result, which can be from another process."""
+    query = sql.SQL("insert into {} (name, tenant_id, floor) values (%s, '', %s) on conflict do nothing")
+    await connection.execute(query.format(context.table(_FLOORS)), (name, floor))
+    # Not in one statement, which would not see the floor of another process that was faster.
+    return await read_floor(context, connection, name)
+
+
+async def write_floor(
+    context: EventStoreContext, connection: AsyncConnection[Any], name: str, floor: int | None
+) -> None:
+    if not await context.has_table(connection, _FLOORS):
+        raise ConfigurationError(f"the event store has no table {_FLOORS}; update it with a current version of .NET")
+    table = context.table(_FLOORS)
+    if floor is None:
+        await connection.execute(sql.SQL("delete from {} where name = %s and tenant_id = ''").format(table), (name,))
+        return
+    query = sql.SQL(
+        "insert into {} (name, tenant_id, floor) values (%s, '', %s) on conflict (name, tenant_id)"
+        " do update set floor = excluded.floor, last_updated = transaction_timestamp()"
+    )
+    await connection.execute(query.format(table), (name, floor))
+
+
+async def last_issued(context: EventStoreContext, connection: AsyncConnection[Any]) -> int:
+    """The last number that the event sequence has given out, even if the event was never saved."""
+    query = sql.SQL("select case when is_called then last_value else 0 end from {}")
+    async with connection.cursor(row_factory=scalar_row) as cursor:
+        await cursor.execute(query.format(context.table("mt_events_sequence")))
+        return int(await cursor.fetchone() or 0)
+
+
+async def last_event(context: EventStoreContext, connection: AsyncConnection[Any]) -> int:
+    query = sql.SQL("select coalesce(max(seq_id), 0) from {}").format(context.table("mt_events"))
+    async with connection.cursor(row_factory=scalar_row) as cursor:
+        await cursor.execute(query)
+        return int(await cursor.fetchone() or 0)
