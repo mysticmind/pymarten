@@ -48,6 +48,7 @@ from pymarten.naming import type_alias
 from pymarten.options import StreamIdentity, TagStorage
 from pymarten.schema.tags import HSTORE_PARAMETER
 from pymarten.schema.validation import APPEND_FUNCTION
+from pymarten.telemetry import measure_fetch
 
 # Raised by the append function itself.
 _ARCHIVED_STREAM = "MT001"
@@ -79,6 +80,8 @@ class QueryEventStore:
         self._tenant_id = reader.tenant_id
         self._session = session
         self._tags = TagStore(context, reader.tenant_id)
+        self._replayed = 0
+        """How many events of streams were read, for telemetry."""
 
     async def fetch_stream(
         self,
@@ -103,6 +106,7 @@ class QueryEventStore:
         rows = await self._fetch_events(
             conditions, {"id": stream_id, "version": version, "timestamp": timestamp, "from_version": from_version}
         )
+        self._replayed += len(rows)
         return [await self._context.read_event(row) for row in rows]
 
     async def fetch_stream_state(self, stream_id: StreamId) -> StreamState | None:
@@ -684,7 +688,11 @@ class EventStore(QueryEventStore):
         version = row["version"] if row else 0
         if expected_version is not None and expected_version != version:
             raise StreamVersionError(plain(reference))
+        self._replayed = 0
         aggregate = await self._load_for_writing(aggregate_type, stream_id, row)
+        if self._context.options.telemetry.fetch_for_writing_metrics:
+            plan = self._source(aggregate_type).lifecycle.name.capitalize()
+            measure_fetch(aggregate_type, plan, self._replayed)
 
         pending = self._pending_stream(stream_id)
         if pending.expected_version is None:

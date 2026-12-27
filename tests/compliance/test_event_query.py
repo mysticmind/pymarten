@@ -1,5 +1,5 @@
 """Ports ``EventDataQueryCompliance``, ``StreamStateQueryCompliance``, ``AggregateToLinqOperatorCompliance``, and
-``EventQueryCompliance`` without the tags, which are not supported yet.
+``EventQueryCompliance`` without the tags, which are in ``test_event_query_tags``.
 
 .NET takes the filters of ``EventQuery`` as an object. Here they are ordinary conditions.
 """

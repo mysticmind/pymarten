@@ -65,13 +65,20 @@ from pymarten.events.runner import is_own_fault, open_tables
 from pymarten.events.side_effects import SideEffects
 from pymarten.events.slice_index import SliceIndex
 from pymarten.events.starting import StartFrom, StartKind
-from pymarten.events.subscriptions import EventRange, Subscription, SubscriptionController, forget_dead_letters
+from pymarten.events.subscriptions import (
+    DeadLetterEvent,
+    EventRange,
+    Subscription,
+    SubscriptionController,
+    forget_dead_letters,
+)
 from pymarten.events.tag_storage import TagStore
 from pymarten.events.tombstones import TombstoneWriter
-from pymarten.listeners import ChangeListener, ChangeLog
+from pymarten.listeners import ChangeListener, ChangeLog, describe_saved
 from pymarten.naming import type_alias
 from pymarten.options import DEFAULT_TENANT
 from pymarten.session import DocumentSession, ProjectionSession, SubscriptionSession
+from pymarten.telemetry import SessionSpan, ShardTelemetry
 
 logger = logging.getLogger(__name__)
 
@@ -185,6 +192,7 @@ class _Shard:
     """When to forget old rows of the slice index, in the time of the event loop."""
     must_prune: bool = False
     error: Exception | None = None
+    telemetry: ShardTelemetry = field(kw_only=True)
     wake: asyncio.Event = field(default_factory=asyncio.Event)
 
 
@@ -244,7 +252,12 @@ class ProjectionDaemon:
         self._tombstones = tombstones
         self._options = options
         self._shards = [
-            _Shard(projection, name, lock_id_for(context.options.schema, name, options.lock_id))
+            _Shard(
+                projection,
+                name,
+                lock_id_for(context.options.schema, name, options.lock_id),
+                telemetry=ShardTelemetry(projection.name, context.uri),
+            )
             for projection in context.projections.asynchronous
             for name in [shard_name(projection)]
         ]
@@ -771,9 +784,14 @@ class ProjectionDaemon:
                 await self._parking.note_attempt(connection, source, tenant, identity, error)
                 return result(ParkedOutcome.FAILED_AGAIN, error)
             await self._parking.unpark(connection, source, tenant, identity)
+            left = len(await self._parking.held(connection, source))
             await self._before_commit(self._context.options.async_listeners, session, log)
+        outcome = ParkedOutcome.DISCARDED if discard else ParkedOutcome.REPLAYED
+        shard.telemetry.count("unparked", 1, "identities", outcome=outcome.value.lower())
+        shard.telemetry.count("skipped", _count_skipped(log))
+        shard.telemetry.note_parked(left)
         await self._after_commit(self._context.options.async_listeners, session, log)
-        return result(ParkedOutcome.DISCARDED if discard else ParkedOutcome.REPLAYED)
+        return result(outcome)
 
     async def _may_run(self, connection: AsyncConnection[Any], shard: _Shard) -> bool:
         """Whether no other process has the lock of a shard. It cannot get it until the transaction ends."""
@@ -966,6 +984,7 @@ class ProjectionDaemon:
         failures: list[Failure] | None = [] if parks and self._options.park_failures else None
         effects, log = self._side_effects(), ChangeLog()
         listeners: list[ChangeListener] = []
+        telemetry, isolation = shard.telemetry, Isolation(failures=failures, index=self._slice_index(projection))
         async with self._transaction(connect, effects, log) as (held, connection):
             position = await self._claim(connection, shard.name)
             if position >= up_to:
@@ -975,9 +994,15 @@ class ProjectionDaemon:
             if gated:
                 up_to = min(up_to, shard.gate)
             # Nobody knows to which documents of many streams an event belongs that cannot be read.
-            page = await self._load(connection, projection, position, up_to, failures if by_stream else None)
+            with telemetry.span("loading", event_floor=position):
+                page = await self._load(connection, projection, position, up_to, failures if by_stream else None)
             position = page.sequence_ceiling
             session = self._session(held, DEFAULT_TENANT, effects, log)
+            tags = {
+                "page_size": len(page.events),
+                "event_floor": page.sequence_floor,
+                "event_ceiling": page.sequence_ceiling,
+            }
             if not isinstance(projection, Subscription):
                 parked = set[tuple[str, str]]()
                 for member in members_of(projection):
@@ -988,17 +1013,12 @@ class ProjectionDaemon:
                         f"{projection.name} has parked documents, but cannot find their events; see use_slice_index(),"
                         " or rebuild the projection"
                     )
-                await self._project(
-                    held,
-                    connection,
-                    projection,
-                    page,
-                    Isolation(parked, failures, self._slice_index(projection)),
-                    None if silent else effects,
-                    log,
-                )
+                isolation.parked, isolation.grouping = parked, lambda: telemetry.span("grouping", **tags)
+                with telemetry.span("execution", **tags):
+                    await self._project(held, connection, projection, page, isolation, None if silent else effects, log)
             elif page.events:
-                delivery = await self._deliver(held, connection, projection, page, effects, log)
+                with telemetry.span("execution", **tags):
+                    delivery = await self._deliver(held, connection, projection, page, effects, log)
                 session = delivery.session
                 if delivery.failure is not None:
                     _, position = delivery.failure
@@ -1007,6 +1027,12 @@ class ProjectionDaemon:
                 listeners += [*self._context.options.async_listeners, *([own] if own is not None else [])]
             await self._before_commit(listeners, session, log)
             await self._record(connection, projection, position)
+        telemetry.count("processed", len(page.events))
+        telemetry.count("skipped", _count_skipped(log))
+        telemetry.count("parked", len(failures or ()), "identities")
+        telemetry.count("parked.held_events", isolation.held_events, "events")
+        telemetry.note_parked(len(isolation.parked) + len(failures or ()))
+        telemetry.measure_gap(max(self._mark, position) - position)
         await self._after_commit(listeners, session, log)
         if delivery is not None and delivery.failure is not None:
             raise delivery.failure[0]
@@ -1208,6 +1234,8 @@ class ProjectionDaemon:
         """Apply events, except to parked documents. With a list for failures, documents that fail are parked."""
         by_stream = isinstance(projection, AggregateSource) and projection.grouping is None
         parked, failures = isolation.parked, isolation.failures
+        if by_stream:
+            isolation.held_events += sum(_document(event) in parked for event in page.events)
         if failures:  # Events that cannot be read. One for each document is enough.
             first = {_document(failure.event): failure for failure in reversed(failures)}
             failures[:] = [failure for key, failure in first.items() if key not in parked]
@@ -1306,7 +1334,8 @@ class ProjectionDaemon:
     @asynccontextmanager
     async def _connections(self) -> AsyncGenerator[_Connect]:
         async with AsyncConnectionPool(self._conninfo, min_size=0, max_size=4, open=False) as pool:
-            yield lambda: _enter_transaction(pool)
+            level = self._context.options.telemetry.track_connections
+            yield lambda: _enter_transaction(pool, SessionSpan(level, DEFAULT_TENANT))
 
     @asynccontextmanager
     async def _transaction(
@@ -1314,7 +1343,7 @@ class ProjectionDaemon:
     ) -> AsyncGenerator[tuple[SessionConnection, AsyncConnection[Any]]]:
         held = await connect()
         try:
-            async with held() as connection:
+            async with held("marten.batch.pages.execution.started") as connection:
                 yield held, connection
                 if effects is not None:
                     await effects.before_commit(self._session(held, DEFAULT_TENANT, effects, log))
@@ -1324,6 +1353,11 @@ class ProjectionDaemon:
             for tenant, sequences in effects.drawn.items() if effects is not None else ():
                 self._tombstones.enqueue(sequences, tenant)
             raise
+        else:
+            if log is not None:
+                describe_saved(held.span, log)
+        finally:
+            held.span.end()
         if effects is not None:
             await effects.after_commit()
 
@@ -1375,6 +1409,10 @@ def _parts(projection: Runnable | Subscription) -> list[str]:
     return [shard_name(_Part(member.name, projection.version)) for member in members_of(projection)]
 
 
+def _count_skipped(log: ChangeLog) -> int:
+    return sum(isinstance(document, DeadLetterEvent) for document in (*log.inserted, *log.updated))
+
+
 def _document(event: Event[Any]) -> tuple[str, str]:
     """The tenant and id of the single-stream document that an event belongs to, as they are parked."""
     return event.tenant_id, str(event.stream_id)
@@ -1383,7 +1421,7 @@ def _document(event: Event[Any]) -> tuple[str, str]:
 type _Connect = Callable[[], Awaitable[SessionConnection]]
 
 
-async def _enter_transaction(pool: AsyncConnectionPool) -> SessionConnection:
-    held = SessionConnection(pool.connection)
+async def _enter_transaction(pool: AsyncConnectionPool, span: SessionSpan) -> SessionConnection:
+    held = SessionConnection(pool.connection, span)
     await held.begin()
     return held

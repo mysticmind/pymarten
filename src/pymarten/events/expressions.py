@@ -1,6 +1,6 @@
 """What Marten records about events and streams, as SQLAlchemy expressions."""
 
-from typing import Any, override
+from typing import Any, cast, overload, override
 from uuid import UUID
 
 import sqlalchemy as sa
@@ -10,7 +10,7 @@ from sqlalchemy.sql.compiler import SQLCompiler
 from pymarten.documents.expressions import DOCUMENT, Expression, Field, Instant, MartenDialect, RecordSource
 from pymarten.errors import ConfigurationError
 from pymarten.events.model import Event, StreamState
-from pymarten.events.tags import Tag
+from pymarten.events.tags import NamedTag, Tag
 from pymarten.naming import type_alias
 from pymarten.options import StreamIdentity
 
@@ -90,7 +90,7 @@ class _HasTag(Expression):
     inherit_cache = False
     type = sa.Boolean()
 
-    def __init__(self, tag: Tag) -> None:
+    def __init__(self, tag: Tag | NamedTag) -> None:
         self._tag = tag
 
     @override
@@ -101,12 +101,19 @@ class _HasTag(Expression):
         return compiler.process(contents.has_tag(self._tag), **kw)
 
 
-def has_tag(tag: Tag) -> sa.ColumnElement[bool]:
+@overload
+def has_tag(tag: Tag, /) -> sa.ColumnElement[bool]: ...
+@overload
+def has_tag(tag: str, value: str, /) -> sa.ColumnElement[bool]: ...
+def has_tag(tag: Tag | str, value: str | None = None, /) -> sa.ColumnElement[bool]:
     """That an event has this tag, among the conditions of a query for events::
 
-    session.events.query_all_raw_events().where(has_tag(student_id), e.timestamp > yesterday)
+        session.events.query_all_raw_events().where(has_tag(student_id), e.timestamp > yesterday)
+
+    For tools that only have text, a tag can also be given as the name of its type and its value, as in
+    `has_tag("student", "5b0c...")`. The name is that of the class or of the table, in upper or lower case.
     """
-    return _HasTag(tag)
+    return _HasTag(NamedTag(tag, value) if isinstance(tag, str) and value is not None else cast("Tag", tag))
 
 
 _TEXT, _NUMBER, _FLAG, _MOMENT = sa.String(), sa.BigInteger(), sa.Boolean(), Instant()

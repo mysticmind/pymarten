@@ -16,6 +16,7 @@ from psycopg import AsyncConnection, sql
 from psycopg.rows import dict_row, scalar_row
 
 from pymarten.events.context import EventStoreContext
+from pymarten.telemetry import high_water_span, note_high_water
 
 logger = logging.getLogger(__name__)
 
@@ -179,6 +180,7 @@ class HighWaterDetector:
 
     def __init__(self, context: EventStoreContext, stale_after: timedelta, lock_ids: list[int]) -> None:
         self._stale_after = stale_after
+        self._database = context.uri
         self._gap: _Gap | None = None
         self._readings: deque[tuple[datetime, int]] = deque(maxlen=128)
         self._events = f"{context.options.schema}.mt_events"
@@ -199,6 +201,10 @@ class HighWaterDetector:
 
     async def detect(self, connection: AsyncConnection[Any]) -> int:
         """Move the mark as far as is safe, and return it. The connection must commit each statement by itself."""
+        with high_water_span(self._database):
+            return await self._detect(connection)
+
+    async def _detect(self, connection: AsyncConnection[Any]) -> int:
         [reading] = await self._fetch(connection, _READING)
         mark, allocated = reading["mark"], reading["allocated"]
         self._readings.append((reading["now"], allocated))
@@ -207,6 +213,7 @@ class HighWaterDetector:
             if mark:
                 await self._execute(connection, _TOUCH)
                 await self._execute(connection, _REMEMBER_FENCE, mark=mark)
+            note_high_water("CaughtUp", allocated, mark)
             return int(mark)
 
         reached = mark
@@ -214,14 +221,20 @@ class HighWaterDetector:
             reached = following
         if reached > mark:
             self._gap = None
-            return await self._scalar(connection, _ADVANCE, mark=reached)
+            advanced = await self._scalar(connection, _ADVANCE, mark=reached)
+            note_high_water("CaughtUp" if advanced >= allocated else "Changed", allocated, advanced)
+            return advanced
 
         if self._gap is None or self._gap.mark != mark:
             # After the reading, so that every transaction that drew one of its numbers began before this time.
             [seen] = await self._fetch(connection, _OBSERVE)
             self._gap = _Gap(mark, seen["since"], seen["xmax"], allocated)
         elif reading["now"] - self._gap.since >= self._stale_after:
-            return await self._try_to_skip(connection, self._gap, reading["fence"])
+            reached = await self._try_to_skip(connection, self._gap, reading["fence"])
+            if reached > mark:
+                note_high_water("Changed", allocated, reached, skipped_from=mark)
+                return reached
+        note_high_water("Stale", allocated, mark)
         return int(mark)
 
     async def preview(self, connection: AsyncConnection[Any]) -> HighWaterPreview:

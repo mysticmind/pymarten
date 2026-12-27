@@ -60,6 +60,8 @@ class EventStoreContext:
     found: EventSchema | None = None
     name: str = ""
     """Tells the database and schema from those of other stores that use the same cache."""
+    uri: str = ""
+    """The database and schema in traces and metrics."""
     _lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     _tables: set[str] = field(default_factory=set)
     _tag_types: tuple[object, TagTypes] | None = None

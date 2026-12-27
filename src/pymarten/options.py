@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 
 from pymarten.errors import ConfigurationError
 from pymarten.events.write_cache import AggregateWriteCache, RecentlyUsedAggregates
+from pymarten.telemetry import TelemetryOptions
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -119,6 +120,8 @@ class StoreOptions:
         default_factory=RecentlyUsedAggregates, compare=False, repr=False
     )
     """Where `store.events.cache_for_writing` keeps aggregates. By default, these are the 1000 last used ones."""
+    telemetry: TelemetryOptions = field(default_factory=TelemetryOptions)
+    """What to report to OpenTelemetry, if the application has set it up."""
     initial_data: tuple[Callable[[DocumentStore], Awaitable[None]], ...] = ()
     """What `DocumentStore.populate_initial_data` calls. These functions must not mind data that is already there."""
 

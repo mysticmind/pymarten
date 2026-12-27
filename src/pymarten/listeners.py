@@ -9,6 +9,7 @@ from pydantic import BaseModel
 from pymarten.documents.changes import Change, DeleteDocument, DeleteWhere, Deletion, PatchWhere, Write, WriteDocument
 from pymarten.documents.storage import DocumentId
 from pymarten.events.model import Event
+from pymarten.telemetry import SessionSpan
 
 if TYPE_CHECKING:
     from pymarten.session import DocumentSession
@@ -91,6 +92,8 @@ class ChangeLog:
     events: list[Event[Any]] = field(default_factory=list)
     last: dict[tuple[str, type[BaseModel], DocumentId | None], BaseModel | None] = field(default_factory=dict)
     """Each document as it was left, or `None` if it was deleted."""
+    operations: list[tuple[str, type[BaseModel]]] = field(default_factory=list)
+    """What was done to documents of which type, in the words of .NET."""
     altered: set[type[BaseModel]] = field(default_factory=set)
     """The types of which any number of documents were changed at once."""
 
@@ -111,6 +114,7 @@ class ChangeLog:
                     written.append(change)
                 case _:
                     pass
+        self.operations += [described for change in changes if (described := _describe(change)) is not None]
         for change in changes:
             match change:
                 case DeleteDocument():
@@ -136,3 +140,27 @@ class ChangeLog:
             deleted=tuple(self.deleted),
             events=tuple(self.events),
         )
+
+
+def describe_saved(span: SessionSpan, log: ChangeLog) -> None:
+    """Add what was saved to a trace, if it is to have that much detail."""
+    if span.wants_details:
+        for event in log.events:
+            span.add("marten.append.event", Type=event.type_name)
+        for operation, model in log.operations:
+            span.add(f"marten.{operation}", Type=model.__name__)
+
+
+_OPERATIONS = {Write.INSERT: "insert", Write.UPDATE: "update"}
+
+
+def _describe(change: Change) -> tuple[str, type[BaseModel]] | None:
+    match change:
+        case WriteDocument():
+            return _OPERATIONS.get(change.write, "upsert"), type(change.document)
+        case DeleteDocument() | DeleteWhere():
+            return "deletion", change.model
+        case PatchWhere():
+            return "patch", change.model
+        case _:
+            return None

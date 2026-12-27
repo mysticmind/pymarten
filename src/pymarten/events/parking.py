@@ -5,6 +5,7 @@ either replayed, once the projection is fixed, or its failing events are discard
 """
 
 from collections.abc import Callable, Sequence, Set
+from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum
@@ -111,6 +112,10 @@ class Isolation:
     """Where to note which documents each event went to."""
     documents: set[tuple[str, str]] = field(default_factory=set)
     """All that had events."""
+    held_events: int = 0
+    """How many events were not applied because their documents are parked."""
+    grouping: Callable[[], AbstractContextManager[object]] = nullcontext
+    """What to do while events are grouped, for telemetry."""
 
 
 class ParkingLot:

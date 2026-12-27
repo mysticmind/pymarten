@@ -307,11 +307,9 @@ class ProjectionRunner:
     ) -> list[Change]:
         """Documents built from events of many streams."""
         mapping = self._reader.storage.registry.mapping_for(source.aggregate_type)
-        groups = {
-            document_id: group
-            for document_id, group in await grouping.group(self._session, events)
-            if any(map(source.handles, group))
-        }
+        with self._isolation.grouping():
+            found = await grouping.group(self._session, events)
+        groups = {document_id: group for document_id, group in found if any(map(source.handles, group))}
         for document_id in groups:
             if not mapping.is_own_id(document_id):
                 raise ConfigurationError(f"{document_id!r} cannot be the id of a {mapping.model.__name__}")
@@ -321,11 +319,8 @@ class ProjectionRunner:
             rows = [(document_id, event.sequence) for document_id, group in groups.items() for event in group]
             await isolation.index.add(self._connection, tenant, [row for row in rows if row[1]])
         isolation.documents |= {(tenant, str(document_id)) for document_id in groups}
-        groups = {
-            document_id: group
-            for document_id, group in groups.items()
-            if (tenant, str(document_id)) not in isolation.parked
-        }
+        held = [document_id for document_id in groups if (tenant, str(document_id)) in isolation.parked]
+        isolation.held_events += sum(len(groups.pop(document_id)) for document_id in held)
         # Saves to other streams can change the same documents, which may not exist yet. In .NET, these can overwrite
         # each other.
         if self._inline:

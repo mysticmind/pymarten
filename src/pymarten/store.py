@@ -1,7 +1,7 @@
 """The entry point: one `DocumentStore` per database and configuration."""
 
-from collections.abc import AsyncGenerator, Awaitable, Callable, Collection, Iterable, Mapping
-from contextlib import asynccontextmanager
+from collections.abc import AsyncGenerator, Awaitable, Callable, Collection, Generator, Iterable, Mapping
+from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from types import TracebackType
@@ -52,11 +52,13 @@ from pymarten.events.subscriptions import DeadLetterEvent
 from pymarten.events.tag_storage import TagPage, TagStore
 from pymarten.events.tombstones import TombstoneWriter
 from pymarten.listeners import SessionListener
+from pymarten.metadata import SessionMetadata
 from pymarten.options import DEFAULT_TENANT, AutoCreate, StoreOptions, TenancyStyle
 from pymarten.schema.storage import MartenStorage, update_event_store
 from pymarten.schema.validation import EventSchema, inspect_schema
 from pymarten.serialization import JsonSerializer
 from pymarten.session import DocumentSession, QuerySession
+from pymarten.telemetry import SessionSpan, ambient_ids, database_uri
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -121,6 +123,7 @@ class DocumentStore:
             open_schema=self._open_event_store,
             found=found,
             name=_name(self._conninfo, self.options.schema),
+            uri=database_uri(self._conninfo, self.options.schema),
         )
         self._storage = DocumentStorage(self._conninfo, self.options, self.documents, serializer)
         self._tombstones = TombstoneWriter(self._context)
@@ -142,16 +145,36 @@ class DocumentStore:
     ) -> AsyncGenerator[DocumentSession]:
         """A session that reads and writes. Changes that are not saved are discarded.
 
+        In a trace of OpenTelemetry, `metadata` begins with the id of the trace as the correlation id, and the span that
+        the current one is part of as the causation id.
+
         Its own listeners come after those of the store.
         """
         context, storage, tombstones = self._require_open()
-        session = DocumentSession(
-            context, storage, tombstones, self._tenant(tenant), listeners=[*self.options.listeners, *listeners]
-        )
+        own_tenant = self._tenant(tenant)
+        correlation_id, causation_id = ambient_ids()
+        with self._connection(own_tenant) as connection:
+            session = DocumentSession(
+                context,
+                storage,
+                tombstones,
+                own_tenant,
+                connection=connection,
+                metadata=SessionMetadata(correlation_id=correlation_id, causation_id=causation_id),
+                listeners=[*self.options.listeners, *listeners],
+            )
+            try:
+                yield session
+            finally:
+                await session.close()
+
+    @contextmanager
+    def _connection(self, tenant: str) -> Generator[SessionConnection]:
+        span = SessionSpan(self.options.telemetry.track_connections, tenant)
         try:
-            yield session
+            yield SessionConnection(self._pool.connection, span)
         finally:
-            await session.close()
+            span.end()
 
     @asynccontextmanager
     async def query_session(
@@ -159,13 +182,11 @@ class DocumentStore:
     ) -> AsyncGenerator[QuerySession]:
         """A session that only reads."""
         context, storage, _ = self._require_open()
-        yield QuerySession(
-            context,
-            storage,
-            SessionConnection(context.connect),
-            self._tenant(tenant),
-            listeners=[*self.options.listeners, *listeners],
-        )
+        own_tenant = self._tenant(tenant)
+        with self._connection(own_tenant) as connection:
+            yield QuerySession(
+                context, storage, connection, own_tenant, listeners=[*self.options.listeners, *listeners]
+            )
 
     def projection_daemon(self, options: DaemonOptions | None = None) -> ProjectionDaemon:
         """Runs the async projections and subscriptions that are registered by now."""

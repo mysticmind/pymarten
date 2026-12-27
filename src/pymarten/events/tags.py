@@ -25,7 +25,7 @@ from functools import cache
 from typing import Any
 from uuid import UUID
 
-from pydantic import BaseModel, RootModel
+from pydantic import BaseModel, RootModel, TypeAdapter
 
 from pymarten.documents.mapping import is_value_type, markers, plain, unwrap, value_type_of
 from pymarten.errors import ConfigurationError
@@ -144,6 +144,14 @@ def tag_fields(event_type: type[BaseModel]) -> dict[str, type[Tag]]:
     return found
 
 
+@dataclass(frozen=True, slots=True)
+class NamedTag:
+    """A tag as text."""
+
+    name: str
+    value: str
+
+
 class TagTypes:
     """The tag types that a store has at one moment."""
 
@@ -165,6 +173,16 @@ class TagTypes:
 
     def of(self, tag: object) -> TagType:
         return self.find(type(tag))
+
+    def parse(self, tag: NamedTag) -> Tag:
+        """The tag that is meant by the name of its type and the text of its value."""
+        name = tag.name.casefold()
+        found = [kind for kind in self if name in (kind.suffix.casefold(), kind.python_type.__name__.casefold())]
+        if not found:
+            known = ", ".join(kind.python_type.__name__ for kind in self) or "none"
+            raise ConfigurationError(f"{tag.name!r} is not a registered tag type; there are: {known}")
+        parsed: Tag = TypeAdapter(found[0].python_type).validate_python(tag.value)
+        return parsed
 
     def find(self, python_type: type) -> TagType:
         try:

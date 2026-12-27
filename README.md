@@ -390,6 +390,11 @@ so if its only rules are `identity_from_stream` and `identity_from_tag`, and for
 and is tried again, and only `daemon.rebuild_identity_by_scan` can repair a single document, by reading all events.
 `session.events.fetch_document_events(Department, "engineering")` finds the events of one document.
 
+PyMarten reports to [OpenTelemetry](https://opentelemetry.io) under the name `Marten`, with the metrics and spans of .NET:
+how many events are appended and applied, how far projections are behind, and what is parked. It only depends on the API,
+so nothing happens until your application sets up the SDK. `StoreOptions(telemetry=TelemetryOptions(...))` adds spans for
+sessions, or turns metrics off. What a session saves within a trace gets the id of the trace as its correlation id.
+
 `pymarten.health` has checks for the health endpoint of an application: whether projections keep up, whether a daemon
 still looks for events, and whether documents are parked.
 

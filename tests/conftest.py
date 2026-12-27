@@ -15,6 +15,7 @@ from tests.database import drop_databases as drop_databases
 from tests.database import marten_databases as marten_databases
 from tests.database import vector_databases as vector_databases
 from tests.parity.catalog import Catalog, Plan, marker_problems, missing_ports
+from tests.telemetry import telemetry as telemetry
 
 
 def pytest_configure(config: pytest.Config) -> None:

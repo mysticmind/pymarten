@@ -42,8 +42,9 @@ from pymarten.events.runner import ProjectionRunner, outcomes
 from pymarten.events.side_effects import MessageMetadata, SideEffects
 from pymarten.events.tombstones import TombstoneWriter
 from pymarten.events.vectors import VectorProjection, VectorTextMatch
-from pymarten.listeners import ChangeLog, SessionListener
+from pymarten.listeners import ChangeLog, SessionListener, describe_saved
 from pymarten.metadata import SessionMetadata
+from pymarten.telemetry import count_events
 
 _RETRY_DELAYS = (0.05, 0.1, 0.2, 0.4)
 
@@ -434,6 +435,9 @@ class DocumentSession(QuerySession):
         for session in self._all:
             session._events.remember(self._log)
         changes = self._log.change_set()
+        if self._context.options.telemetry.event_counters:
+            count_events(changes.events)
+        describe_saved(self._connection.span, self._log)
         await effects.after_commit()
         for listener in listeners:
             await listener.after_commit(self, changes)
@@ -469,7 +473,7 @@ class DocumentSession(QuerySession):
         self._log = ChangeLog()
         try:
             await self._connection.begin()
-            async with self._connection() as connection:
+            async with self._connection("marten.batch.pages.execution.started") as connection:
                 await self._changes.flush(connection)
                 self._log.record(self._changes.pending, self._changes.id_of)
                 for session in self._all:

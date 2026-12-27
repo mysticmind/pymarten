@@ -14,7 +14,7 @@ from pymarten.events.context import EventStoreContext
 from pymarten.events.expressions import RECORDS
 from pymarten.events.model import Event, StreamState
 from pymarten.events.tag_storage import TagStore
-from pymarten.events.tags import Tag, text_of
+from pymarten.events.tags import NamedTag, Tag, text_of
 from pymarten.options import TagStorage
 from pymarten.schema.validation import METADATA
 
@@ -170,7 +170,9 @@ class EventQuery[T](_RecordQuery[T]):
             clauses=clauses,
         )
 
-    def _has_tag(self, tag: Tag) -> sa.ColumnElement[bool]:
+    def _has_tag(self, tag: Tag | NamedTag) -> sa.ColumnElement[bool]:
+        if isinstance(tag, NamedTag):
+            tag = self._context.tag_types.parse(tag)
         tag_type = self._context.tag_types.of(tag)
         if self._context.options.tag_storage is TagStorage.HSTORE:
             pair = sa.func.hstore(sa.literal(tag_type.suffix, sa.String()), sa.literal(text_of(tag), sa.String()))

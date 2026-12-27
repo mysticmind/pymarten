@@ -639,6 +639,9 @@ row has not changed, and both use the same advisory locks to divide the work. Th
   projection wait, because nobody knows to which documents it belongs.
 - Other projections are tried again, with growing delays. They do not run while they have parked documents, because they
   would skip their events.
+- OpenTelemetry gets the spans and metrics of .NET, under the same names, except that a space or other character that
+  OpenTelemetry for Python refuses in the name of a metric becomes `_`. A page is loaded and applied in one transaction, so
+  the lag is measured once, after it. Counters of your own belong into a `SessionListener`.
 - What is known about skipped events is deleted when they are repeated, in a rebuild or by rewinding a subscription.
   Rewinding in .NET also deletes it for the event before the first one that is repeated. PyMarten keeps that.
 - A composite projection is one shard. Its parts record the same progress, as in .NET. PyMarten refuses to run one whose
