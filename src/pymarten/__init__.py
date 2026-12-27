@@ -47,6 +47,7 @@ from pymarten.events.aggregation import applies
 from pymarten.events.binary import EventBinarySerializer, binary_event
 from pymarten.events.boundaries import EventBoundary
 from pymarten.events.daemon import DaemonMode, DaemonOptions, ProjectionDaemon
+from pymarten.events.explicit import ActionType
 from pymarten.events.expressions import has_tag
 from pymarten.events.flat_tables import FlatTableProjection, RowChanges
 from pymarten.events.insight import AggregateStreamStats, EventStoreUsage, ProjectionUsage, StreamLength
@@ -117,6 +118,7 @@ from pymarten.store import DocumentStore, EventStoreStatistics
 
 __all__ = [
     "DEFAULT_TENANT",
+    "ActionType",
     "AggregateKey",
     "AggregateStreamStats",
     "AggregateWriteCache",

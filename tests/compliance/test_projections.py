@@ -613,5 +613,5 @@ async def test_registration(store: DocumentStore) -> None:
     store.projections.add(Others(), INLINE)
     with pytest.raises(ConfigurationError, match="already has a projection"):
         store.projections.add(Summaries(), INLINE)
-    with pytest.raises(ConfigurationError, match="no create or @applies"):
+    with pytest.raises(ConfigurationError, match="no create, @applies or evolve"):
         store.projections.snapshot(User, SnapshotLifecycle.INLINE)

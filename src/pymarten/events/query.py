@@ -115,7 +115,7 @@ class EventQuery[T](_RecordQuery[T]):
         if self._data is not None or self._selection:
             raise ConfigurationError("aggregate_to() needs whole events; use query_all_raw_events() without select()")
         aggregator = self._context.projections.source_of(aggregate_type).aggregator
-        return aggregator.fold_query(await self.to_list(), state)  # type: ignore[arg-type]
+        return await aggregator.fold_query(self._session, await self.to_list(), state)  # type: ignore[arg-type]
 
     async def aggregate_to_many[A: BaseModel](self, aggregate_type: type[A]) -> list[A]:
         """Build all aggregates that the events of this query result in, without storing them.
@@ -135,12 +135,16 @@ class EventQuery[T](_RecordQuery[T]):
         for events in tenants.values():
             if source.grouping is not None:
                 groups = await source.grouping.group(self._session, events)
-                aggregates = [source.aggregator.fold_as(document_id, group) for document_id, group in groups]
+                await source.aggregator.enrich(self._session, [event for _, group in groups for event in group])
+                aggregates = [
+                    (await source.aggregator.decide(self._session, document_id, group, enriched=True)).aggregate
+                    for document_id, group in groups
+                ]
             else:
                 streams: dict[StreamId, list[Event[Any]]] = {}
                 for event in events:
                     streams.setdefault(event.stream_id, []).append(event)
-                aggregates = [source.aggregator.fold(group) for group in streams.values()]
+                aggregates = [await source.aggregator.fold(self._session, group) for group in streams.values()]
             result += [aggregate for aggregate in aggregates if aggregate is not None]
         return result
 

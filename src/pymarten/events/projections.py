@@ -17,13 +17,15 @@ from pydantic import BaseModel, RootModel
 from pymarten.documents.mapping import DocumentRegistry, field_type, plain, value_type_of
 from pymarten.documents.storage import DocumentId
 from pymarten.errors import ConfigurationError
-from pymarten.events.aggregation import Aggregator, aggregator_for, event_option, signature_of
+from pymarten.events.aggregation import Aggregator, aggregator_for
 from pymarten.events.base import Projection
+from pymarten.events.explicit import ActionType, ExplicitCode, code_of_projection
 from pymarten.events.flat_tables import TableProjection
 from pymarten.events.model import Archived, Event, SyntheticEvent, without_stream
 from pymarten.events.natural_keys import LookupKey, NaturalKeys, read_natural_keys
 from pymarten.events.registry import EventRegistry
 from pymarten.events.side_effects import EventSlice
+from pymarten.events.signatures import event_option, signature_of
 from pymarten.events.subscriptions import Subscription
 from pymarten.options import StoreOptions, StreamIdentity
 
@@ -54,6 +56,77 @@ class ProjectionLifecycle(Enum):
 
 
 class _AggregateProjection[T: BaseModel](Projection):
+    """Instead of methods for single types of events, override one of the first four methods below."""
+
+    def evolve(self, snapshot: T | None, identity: Any, event: Event[Any], /) -> T | None:  # noqa: ANN401
+        """Override this to build the document with one method for all events::
+
+            def evolve(self, trip: Trip | None, trip_id: UUID, event: Event[TripEvent]) -> Trip | None:
+                match event.data:
+                    case TripStarted(day=day):
+                        return Trip(id=trip_id, started_on=day)
+                    case Arrival(state=state) if trip:
+                        trip.state = state
+                    case TripAborted():
+                        return None
+                return trip
+
+        It gets the document so far, or `None`, and returns the new one, or `None` to delete it. It only receives the
+        events that its annotation names, which can be a union such as ``type TripEvent = TripStarted | Arrival``.
+        """
+        raise NotImplementedError
+
+    async def evolve_async(
+        self,
+        snapshot: T | None,
+        identity: Any,  # noqa: ANN401
+        session: QuerySession,
+        event: Event[Any],
+        /,
+    ) -> T | None:
+        """Like `evolve`, for code that has to look something up. See also `enrich_events`."""
+        raise NotImplementedError
+
+    def determine_action(
+        self,
+        snapshot: T | None,
+        identity: Any,  # noqa: ANN401
+        events: Sequence[Event[Any]],
+        /,
+    ) -> tuple[T | None, ActionType]:
+        """Override this to take all new events of a document at once, and to decide what happens to it.
+
+        This suits documents that are soft-deleted and can come back. The annotation, such as
+        ``Sequence[Event[TripEvent]]``, says which events it receives.
+        """
+        raise NotImplementedError
+
+    async def determine_action_async(
+        self,
+        snapshot: T | None,
+        identity: Any,  # noqa: ANN401
+        session: QuerySession,
+        events: Sequence[Event[Any]],
+        /,
+    ) -> tuple[T | None, ActionType]:
+        """Like `determine_action`, for code that has to look something up."""
+        raise NotImplementedError
+
+    async def enrich_events(self, session: QuerySession, events: Sequence[Event[Any]], /) -> None:
+        """Override this to add to the data of events before they are applied, such as from other documents.
+
+        The daemon calls this once for many documents, so one query can serve them all. The changes are only seen by
+        this projection. They are not stored.
+        """
+
+    def explicit_code(self) -> ExplicitCode | None:
+        """The method that builds the whole document, if there is one."""
+        return code_of_projection(self, _AggregateProjection)
+
+    @property
+    def enriches(self) -> bool:
+        return type(self).enrich_events is not _AggregateProjection.enrich_events
+
     async def raise_side_effects(self, session: DocumentSession, changes: EventSlice[T], /) -> None:
         """Override this to append events, publish messages or store other documents when a document was built::
 
@@ -103,7 +176,8 @@ class SingleStreamProjection[T: BaseModel](_AggregateProjection[T]):
             def should_delete(self, event: TripAborted) -> bool:
                 return True
 
-    The methods follow the rules of self-aggregating models, except that the aggregate comes after the event.
+    The methods follow the rules of self-aggregating models, except that the aggregate comes after the event. You can
+    also override one method for all events; see `evolve` and `determine_action`.
     """
 
 
@@ -555,7 +629,12 @@ class ProjectionRegistry:
                 source = AggregateSource(
                     projection.name,
                     model,
-                    Aggregator(model, projection),
+                    Aggregator(
+                        model,
+                        projection,
+                        code=projection.explicit_code(),
+                        enrich=projection.enrich_events if projection.enriches else None,
+                    ),
                     lifecycle,
                     grouping,
                     type(projection),
@@ -592,7 +671,7 @@ class ProjectionRegistry:
         if source.lifecycle is not ProjectionLifecycle.LIVE:
             self._documents.project(model, source.version)
         if source.grouping is not None:
-            id_field = self._documents.mapping_for(model).id_field
+            id_field = self._documents.id_field_of(model)
             for tag_type in source.grouping.tag_types:
                 if field_type(tag_type, "root")[0] is not field_type(model, id_field)[0]:
                     raise ConfigurationError(

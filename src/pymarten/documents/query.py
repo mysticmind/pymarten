@@ -87,6 +87,17 @@ class Reader:
             await cursor.execute(table.load, {"ids": ids, "tenant": self.tenant_id})
             return [self.read(table, row) for row in await cursor.fetchall()]
 
+    async def find_deleted(self, model: type[BaseModel], ids: Sequence[DocumentId]) -> set[DocumentId]:
+        """Which of these documents are soft-deleted."""
+        table = await self.table(model)
+        query = sql.SQL("select id from {} where id = any(%(ids)s) and mt_deleted{}").format(
+            sql.Identifier(table.schema, table.mapping.table),
+            sql.SQL(" and tenant_id = %(tenant)s" if table.mapping.conjoined else ""),
+        )
+        async with self.connection() as connection, connection.cursor(row_factory=scalar_row) as cursor:
+            await cursor.execute(query, {"ids": list(ids), "tenant": self.tenant_id})
+            return set(await cursor.fetchall())
+
     async def exists(self, model: type[BaseModel], document_id: DocumentId) -> bool:
         table = await self.table(model)
         query = sql.SQL("select exists({})").format(table.load)

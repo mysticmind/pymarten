@@ -1,13 +1,13 @@
 """Ports the live half of ``AggregationConventionCompliance``, which needs no database."""
 
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, cast
 from uuid import UUID, uuid4
 
 import pytest
 from pydantic import BaseModel, ConfigDict
 
-from pymarten import DEFAULT_TENANT, ConfigurationError, Event, applies
+from pymarten import DEFAULT_TENANT, ConfigurationError, Event, QuerySession, applies
 from pymarten.events.aggregation import Aggregator
 from pymarten.naming import type_alias
 
@@ -29,6 +29,11 @@ def stream(*data: BaseModel) -> list[Event[Any]]:
         )
         for version, event in enumerate(data, 1)
     ]
+
+
+async def fold[T: BaseModel](aggregator: Aggregator[T], events: list[Event[Any]]) -> T | None:
+    # These aggregates look nothing up, so they need no session.
+    return await aggregator.fold(cast("QuerySession", None), events)
 
 
 class Incremented(BaseModel):
@@ -70,15 +75,15 @@ class CounterWithDefaults(BaseModel):
     f"{SUITE}.an_unhandled_first_event_leaves_create_for_the_event_it_takes",
 )
 @pytest.mark.parametrize("before", [[], [Unrelated()]], ids=["first", "after-an-unhandled-event"])
-def test_create_takes_its_event_and_apply_the_rest(before: list[BaseModel]) -> None:
+async def test_create_takes_its_event_and_apply_the_rest(before: list[BaseModel]) -> None:
     events = stream(*before, Incremented(), Incremented(), Incremented())
-    assert Aggregator(CounterWithCreate).fold(events) == CounterWithCreate(id=STREAM, created=1, applied=2)
+    assert await fold(Aggregator(CounterWithCreate), events) == CounterWithCreate(id=STREAM, created=1, applied=2)
 
 
 @pytest.mark.compliance(f"{SUITE}.without_create_the_default_constructor_starts_and_apply_handles_every_event")
-def test_without_create_the_defaults_start_the_aggregate() -> None:
+async def test_without_create_the_defaults_start_the_aggregate() -> None:
     events = stream(Incremented(), Incremented(), Incremented())
-    assert Aggregator(CounterWithDefaults).fold(events) == CounterWithDefaults(id=STREAM, applied=3)
+    assert await fold(Aggregator(CounterWithDefaults), events) == CounterWithDefaults(id=STREAM, applied=3)
 
 
 class ThingCreated(BaseModel):
@@ -103,17 +108,17 @@ class Thing(BaseModel):
 
 
 @pytest.mark.compliance(f"{SUITE}.should_delete_still_deletes_beside_an_event_constructor")
-def test_should_delete_and_creating_again() -> None:
+async def test_should_delete_and_creating_again() -> None:
     aggregator = Aggregator(Thing)
-    assert aggregator.fold(stream(ThingCreated(name="a"), ThingDeleted())) is None
-    again = aggregator.fold(stream(ThingCreated(name="a"), ThingDeleted(), ThingCreated(name="b")))
+    assert await fold(aggregator, stream(ThingCreated(name="a"), ThingDeleted())) is None
+    again = await fold(aggregator, stream(ThingCreated(name="a"), ThingDeleted(), ThingCreated(name="b")))
     assert again == Thing(id=STREAM, name="b", version=3)
 
 
 @pytest.mark.compliance(f"{SUITE}.the_version_member_is_stamped_with_the_stream_version")
 @pytest.mark.compliance(f"{SUITE}.events_the_aggregate_does_not_handle_are_ignored_wherever_they_fall")
-def test_unhandled_events_only_move_the_version() -> None:
-    assert Aggregator(Thing).fold(stream(Unrelated(), ThingCreated(name="a"), Unrelated())) == Thing(
+async def test_unhandled_events_only_move_the_version() -> None:
+    assert await fold(Aggregator(Thing), stream(Unrelated(), ThingCreated(name="a"), Unrelated())) == Thing(
         id=STREAM, name="a", version=3
     )
 
@@ -150,9 +155,9 @@ class Something(BaseModel):
 
 
 @pytest.mark.compliance(f"{SUITE}.apply_methods_resolve_events_through_their_base_types")
-def test_the_closest_base_class_handles_an_event() -> None:
+async def test_the_closest_base_class_handles_an_event() -> None:
     events = stream(SomethingAdded(), SomethingMoved(), SomethingChanged(), Unrelated())
-    assert Aggregator(Something).fold(events) == Something(id=STREAM, added=1, changed=2, other=1)
+    assert await fold(Aggregator(Something), events) == Something(id=STREAM, added=1, changed=2, other=1)
 
 
 class Either(BaseModel):
@@ -164,11 +169,11 @@ class Either(BaseModel):
         self.count += 1
 
 
-def test_one_method_can_take_several_events() -> None:
-    assert Aggregator(Either).fold(stream(Incremented(), Unrelated())) == Either(id=STREAM, count=2)
+async def test_one_method_can_take_several_events() -> None:
+    assert await fold(Aggregator(Either), stream(Incremented(), Unrelated())) == Either(id=STREAM, count=2)
 
 
-def test_a_first_event_that_cannot_start_the_aggregate_is_an_error() -> None:
+async def test_a_first_event_that_cannot_start_the_aggregate_is_an_error() -> None:
     class Strict(BaseModel):
         id: UUID
         name: str
@@ -177,7 +182,7 @@ def test_a_first_event_that_cannot_start_the_aggregate_is_an_error() -> None:
         def on_incremented(self, _: Incremented) -> None: ...
 
     with pytest.raises(ConfigurationError, match="cannot start from 'incremented'"):
-        Aggregator(Strict).fold(stream(Incremented()))
+        await fold(Aggregator(Strict), stream(Incremented()))
 
 
 def test_a_model_without_event_methods_is_not_an_aggregate() -> None:

@@ -233,6 +233,28 @@ Projections can also be classes. Register them with `store.projections.add(..., 
 | `MultiStreamProjection[Customer]` | Documents from many streams, grouped by rules: `self.identity(OrderPlaced, lambda e: e.customer_id)` |
 | `EventProjection` | Whatever its `@projects` methods return or do for each event |
 
+Instead of a method for each type of event, there can be one for all of them:
+
+```python
+type TripEvent = TripStarted | Arrival | TripAborted
+
+
+class TripProjection(SingleStreamProjection[Trip]):
+    def evolve(self, trip: Trip | None, trip_id: UUID, event: Event[TripEvent]) -> Trip | None:
+        match event.data:
+            case TripStarted(day=day):
+                return Trip(id=trip_id, started_on=day)
+            case Arrival(state=state) if trip:
+                trip.state = state
+            case TripAborted():
+                return None  # deletes the document
+        return trip
+```
+
+Aggregates themselves can have such a method too: `evolve(self, event)`. Override `evolve_async` to look something up in
+a session, `enrich_events` to do that for many documents at once, or `determine_action` for documents that are
+soft-deleted and can come back.
+
 With the `ASYNC` lifecycle, a daemon writes the documents. Run it in the background, in as many processes as you like:
 
 ```python

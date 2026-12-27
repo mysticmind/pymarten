@@ -36,7 +36,7 @@ from pymarten.events.model import Event, NewEvent, PendingAppend, PendingStream,
 from pymarten.events.projections import AggregateSource, ProjectionLifecycle
 from pymarten.events.query import EventQuery, StreamQuery
 from pymarten.events.rewriting import EventChange, write_change
-from pymarten.events.runner import fold_onto, open_tables, version_of
+from pymarten.events.runner import find_deleted, fold_onto, open_tables, version_of
 from pymarten.events.tag_storage import NEVER, BoundaryRead, Captured, TagStore, VersionKey, hstore_text
 from pymarten.events.tags import Tag, TagQuery, text_of
 from pymarten.events.write_cache import AggregateKey, CachedAggregate
@@ -144,7 +144,7 @@ class QueryEventStore:
         The aggregate does not need an id, and may be of a type that is not registered.
         """
         aggregator = self._context.projections.aggregator_of(aggregate_type)
-        return aggregator.fold_query(await self._read_tagged(query, self._relevant(aggregator)))
+        return await aggregator.fold_query(self._session, await self._read_tagged(query, self._relevant(aggregator)))
 
     async def events_exist(self, query: TagQuery) -> bool:
         """Whether any event has one of these tags."""
@@ -189,14 +189,16 @@ class QueryEventStore:
     ) -> T | None:
         """Build an aggregate from the stream's events, optionally as it was at a version or time."""
         aggregator = self._aggregator(aggregate_type)
-        return aggregator.fold(await self.fetch_stream(stream_id, version=version, timestamp=timestamp))
+        return await aggregator.fold(
+            self._session, await self.fetch_stream(stream_id, version=version, timestamp=timestamp)
+        )
 
     async def aggregate_stream_to_last_known[T: BaseModel](
         self, aggregate_type: type[T], stream_id: StreamId
     ) -> T | None:
         """Build an aggregate as it was before its events deleted it."""
         aggregator = self._aggregator(aggregate_type)
-        return aggregator.fold_to_last_known(await self.fetch_stream(stream_id))
+        return await aggregator.fold_to_last_known(self._session, await self.fetch_stream(stream_id))
 
     async def fetch_latest[T: BaseModel](self, aggregate_type: type[T], stream_id: StreamReference) -> T | None:
         """The current state of an aggregate, for reading only. The stream can be given by a `NaturalKey` too.
@@ -225,14 +227,18 @@ class QueryEventStore:
         source = self._source(aggregate_type)
         aggregator = source.aggregator
         if source.lifecycle is ProjectionLifecycle.LIVE:
-            return aggregator.fold(await self.fetch_stream(stream_id))
+            return await aggregator.fold(self._session, await self.fetch_stream(stream_id))
         snapshot = next(iter(await self._reader.load(aggregate_type, [stream_id])), None)
         known = version_of(self._reader, snapshot) if snapshot is not None else 0
+        is_deleted = snapshot is not None and bool(await find_deleted(self._reader, source, [stream_id]))
         if snapshot is not None and (
             source.lifecycle is ProjectionLifecycle.INLINE if stream_version is None else known >= stream_version
         ):
-            return snapshot
-        return fold_onto(self._reader, aggregator, snapshot, await self.fetch_stream(stream_id, from_version=known + 1))
+            return snapshot if not is_deleted else None
+        if is_deleted:
+            snapshot = None
+        events = await self.fetch_stream(stream_id, from_version=known + 1)
+        return await fold_onto(self._session, self._reader, aggregator, snapshot, events)
 
     def _aggregator[T: BaseModel](self, aggregate_type: type[T]) -> Aggregator[T]:
         return self._source(aggregate_type).aggregator
@@ -462,7 +468,7 @@ class EventStore(QueryEventStore):
         if not events or (len(events) == 1 and isinstance(events[0].data, aggregator.compacted)):
             return False
         last = events[-1]
-        if (snapshot := aggregator.fold(events)) is None:
+        if (snapshot := await aggregator.fold(self._session, events)) is None:
             return False
         async with self._connection() as connection:
             await check_progress(self._context, connection, aggregate_type, last)
@@ -507,7 +513,7 @@ class EventStore(QueryEventStore):
             self._context.as_stored(self._as_event(stream_id, event, version + i, 0))
             for i, event in enumerate(pending, 1)
         ]
-        return self._aggregator(aggregate_type).fold(events, current)
+        return await self._aggregator(aggregate_type).fold(self._session, events, current)
 
     async def fetch_for_exclusive_writing[T: BaseModel](
         self, aggregate_type: type[T], stream_id: StreamReference
@@ -590,7 +596,9 @@ class EventStore(QueryEventStore):
         aggregate = await self._continue(source, stream_id, cached, version) if cached is not None else None
         if source.lifecycle is ProjectionLifecycle.LIVE:
             if aggregate is None:
-                aggregate = source.aggregator.fold(await self.fetch_stream(stream_id, version=version))
+                aggregate = await source.aggregator.fold(
+                    self._session, await self.fetch_stream(stream_id, version=version)
+                )
             is_current = aggregate is not None
         else:
             if aggregate is None:
@@ -615,8 +623,8 @@ class EventStore(QueryEventStore):
         if not events:
             return None  # The stream was deleted, or restored to an earlier state.
         if source.lifecycle is ProjectionLifecycle.LIVE:
-            return source.aggregator.fold(events, aggregate)
-        return fold_onto(self._reader, source.aggregator, aggregate, events)
+            return await source.aggregator.fold(self._session, events, aggregate)
+        return await fold_onto(self._session, self._reader, source.aggregator, aggregate, events)
 
     def remember(self, log: ChangeLog) -> None:
         """Put the aggregates that were fetched into the cache, now that this is saved."""
@@ -657,7 +665,9 @@ class EventStore(QueryEventStore):
             # The versions first: if events arrive in between, the save is refused rather than based on old events.
             versions = await self._tags.capture(cursor, self._tags.keys(query))
             events = [await self._context.read_event(row) for row in await self._tags.fetch(cursor, query, relevant)]
-        boundary = EventBoundary(query, aggregator.fold_query(events), events, self._append_to_boundary)
+        boundary = EventBoundary(
+            query, await aggregator.fold_query(self._session, events), events, self._append_to_boundary
+        )
         for key, version in versions.items():
             known = self._captured.get(key)
             if known is None:

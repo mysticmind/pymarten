@@ -276,6 +276,8 @@ async def test_does_not_wait_for_what_has_failed(store: DocumentStore, open_stor
     other = await open_store()
     _, good = await append(store, 2)
     async with store.projection_daemon(QUICK):
+        # First, or both could be in the same page, which fails as a whole.
+        assert (await store.wait_for_projections(good, Tally, timeout=SOON)).reached
         _, bad = await append(store, fails=True)
         for each in (store, other):  # The other one only sees what is in the database.
             result = await each.wait_for_projections(bad, Tally, timeout=SOON)
@@ -292,9 +294,10 @@ async def test_does_not_wait_for_a_rebuild(store: DocumentStore, conninfo: str) 
     async with await psycopg.AsyncConnection.connect(conninfo) as blocking:
         await blocking.execute("select from mt_event_progression where name = 'Tally:All' for update")
         rebuild = asyncio.create_task(daemon.rebuild(Tally))
-        result = await store.wait_for_projections(position, Tally, timeout=SOON)
-        while result.outcome is WaitOutcome.TIMED_OUT:
+        async with asyncio.timeout(20):
             result = await store.wait_for_projections(position, Tally, timeout=SOON)
+            while result.outcome is WaitOutcome.TIMED_OUT:
+                result = await store.wait_for_projections(position, Tally, timeout=SOON)
         assert result.outcome is WaitOutcome.REBUILDING
     await rebuild
     assert (await store.wait_for_projections(position, Tally, timeout=AT_ONCE)).reached

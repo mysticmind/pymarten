@@ -12,9 +12,9 @@ from pydantic import BaseModel
 from sqlalchemy.dialects import postgresql
 
 from pymarten.errors import ConfigurationError
-from pymarten.events.aggregation import event_option
 from pymarten.events.base import Projection
 from pymarten.events.model import Event, SyntheticEvent
+from pymarten.events.signatures import event_option
 from pymarten.options import StoreOptions
 from pymarten.serialization import JsonSerializer
 

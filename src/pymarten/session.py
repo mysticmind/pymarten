@@ -635,11 +635,8 @@ class ProjectionSession(DocumentSession):
         events: Sequence[Event[Any]],
     ) -> None:
         """Build one document again and write it, without side effects."""
-        self._changes.add(
-            *ProjectionRunner(self, self._reader, self._context, connection, inline=False).rebuild(
-                source, stream_id, events
-            )
-        )
+        runner = ProjectionRunner(self, self._reader, self._context, connection, inline=False)
+        self._changes.add(*await runner.rebuild(source, stream_id, events))
         await self._write(connection)
 
     async def lock_documents(

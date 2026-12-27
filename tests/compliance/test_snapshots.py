@@ -498,8 +498,6 @@ async def test_registration(new_store: OpenStore) -> None:
         with pytest.raises(ConfigurationError, match="must be a UUID"):
             store.projections.snapshot(KeyedParcel, INLINE)
         store.projections.snapshot(Parcel, INLINE)
-        with pytest.raises(ConfigurationError, match="soft deletes"):
-            store.documents.register(Parcel, soft_deleted=True)
         store.documents.register(Parcel, alias="package", indexes=[Index("destination")])
         with pytest.raises(ConfigurationError, match="already has a projection"):
             store.projections.snapshot(Parcel, INLINE)

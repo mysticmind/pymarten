@@ -31,8 +31,9 @@ from pydantic import BaseModel
 
 from pymarten.documents.mapping import markers, plain, unwrap, value_type_of
 from pymarten.errors import ConfigurationError
-from pymarten.events.aggregation import Aggregator, is_applier, signature_of
+from pymarten.events.aggregation import Aggregator, is_applier
 from pymarten.events.model import Event
+from pymarten.events.signatures import signature_of
 from pymarten.naming import MAX_IDENTIFIER
 
 _SOURCE = "__pymarten_natural_key_source__"

@@ -14,6 +14,7 @@ from pymarten.documents.storage import DocumentId, DocumentStorage, known_versio
 from pymarten.errors import ConfigurationError, StreamId
 from pymarten.events.aggregation import Aggregator
 from pymarten.events.context import EventStoreContext
+from pymarten.events.explicit import ActionType
 from pymarten.events.flat_tables import TableProjection
 from pymarten.events.model import (
     Archived,
@@ -39,7 +40,7 @@ from pymarten.events.subscriptions import dead_letter
 from pymarten.options import TenancyStyle
 
 if TYPE_CHECKING:
-    from pymarten.session import ProjectionSession
+    from pymarten.session import ProjectionSession, QuerySession
 
 _LOCK: LiteralString = (
     "select pg_advisory_xact_lock(key) from unnest(%s::text[]) as name, hashtextextended(name, 0) key"
@@ -52,11 +53,19 @@ def version_of(reader: Reader, document: BaseModel) -> int:
     return version if isinstance(version, int) else 0
 
 
-def fold_onto[T: BaseModel](
-    reader: Reader, aggregator: Aggregator[T], snapshot: T | None, events: Sequence[Event[Any]]
+async def find_deleted(reader: Reader, source: AggregateSource[Any], ids: Sequence[DocumentId]) -> set[DocumentId]:
+    """The documents that the projection must not continue, because it has deleted them, if only softly."""
+    mapping = reader.storage.registry.mapping_for(source.aggregate_type)
+    if not ids or not mapping.soft_deleted or source.aggregator.sees_deleted:
+        return set()
+    return await reader.find_deleted(source.aggregate_type, ids)
+
+
+async def fold_onto[T: BaseModel](
+    session: QuerySession, reader: Reader, aggregator: Aggregator[T], snapshot: T | None, events: Sequence[Event[Any]]
 ) -> T | None:
     """Apply later events of its stream to a stored snapshot, or build it if there is none."""
-    result = aggregator.fold(events, snapshot)
+    result = await aggregator.fold(session, events, snapshot)
     if result is not None and events:
         remember_version(reader.storage.registry.mapping_for(type(result)), result, events[-1].version)
     return result
@@ -144,6 +153,7 @@ class ProjectionRunner:
         streams = {stream_id: group for stream_id, group in streams.items() if any(map(source.handles, group))}
         existing = [stream_id for stream_id, group in streams.items() if group[0].version > 1 or not self._inline]
         stored = await self._stored(source.aggregate_type, existing)
+        deleted = await find_deleted(self._reader, source, list(stored))
         versions = {
             stream_id: version_of(self._reader, stored[stream_id]) for stream_id in existing if stream_id in stored
         }
@@ -153,10 +163,12 @@ class ProjectionRunner:
         else:
             left_over = set()
 
-        changes: list[Change] = []
+        groups: list[tuple[StreamId, list[Event[Any]], T | None]] = []
         for stream_id, new in streams.items():
             group, before = new, stored.get(stream_id)
             start, known = (None, 0) if stream_id in left_over else (before, versions.get(stream_id, 0))
+            if stream_id in deleted:
+                start = None
             if not self._inline:
                 # A document that was inline before can be ahead of the daemon.
                 group = [event for event in group if event.version > known]
@@ -165,19 +177,31 @@ class ProjectionRunner:
             elif known + 1 < group[0].version:
                 # The snapshot lacks earlier events, perhaps because they were saved before it was registered.
                 group = await self._session.events.fetch_stream(stream_id, from_version=known + 1)
+            groups.append((stream_id, group, start))
+        await aggregator.enrich(self._session, [event for _, group, _ in groups for event in group])
+
+        changes: list[Change] = []
+        for stream_id, group, start in groups:
+            new, before = streams[stream_id], stored.get(stream_id)
             started: list[Event[Any]] = []
             try:
-                after = aggregator.fold(_noting(group, started), start)
+                outcome = await aggregator.decide(
+                    self._session, stream_id, _noting(group, started), start, enriched=True
+                )
             except Exception as error:
                 if self._failures is None or not is_own_fault(error):
                     raise
                 self._failures.append(Failure(started[-1], error))
                 continue
+            if outcome.action is ActionType.NOTHING:
+                self._archive(stream_id, new, before, before)
+                continue
+            after = aggregator.at_version(outcome.aggregate, group[-1].version)
             after = await self._raise(source, stream_id, before, after, new if self._inline else group)
             if after is not None:
                 remember_version(self._reader.storage.registry.mapping_for(type(after)), after, group[-1].version)
             self._archive(stream_id, new, before, after)
-            changes += self._change(stream_id, before, after)
+            changes += self._change(stream_id, before, after, outcome.action)
         return changes
 
     async def refold[T: BaseModel](
@@ -198,23 +222,31 @@ class ProjectionRunner:
             raise unreadable[0].error
         failures = list(unreadable)
         after: T | None = None
-        applied = 0
+        applied, action = 0, ActionType.STORE
         held: list[Event[Any]] = []
-        for event in events:
+        # One at a time, in order to know which of them fail.
+        for event in events if discard else ():
             # The method that fails can leave the aggregate half changed.
-            before = after.model_copy(deep=True) if discard and after is not None else None
+            before = after.model_copy(deep=True) if after is not None else None
             stored = self._context.as_stored(event)
             try:
-                after = source.aggregator.fold([stored], after)
+                outcome = await source.aggregator.decide(self._session, stream_id, [stored], after)
             except Exception as error:
-                if not discard or not is_own_fault(error):
+                if not is_own_fault(error):
                     raise
                 failures.append(Failure(event, error))
                 after = before
             else:
-                applied = event.version
+                applied, after = event.version, outcome.aggregate
+                action = outcome.action if outcome.action is not ActionType.NOTHING else action
                 if event.sequence > resume_after:
                     held.append(stored)
+        if not discard and events:
+            every = [self._context.as_stored(event) for event in events]
+            outcome = await source.aggregator.decide(self._session, stream_id, every)
+            applied, after, action = events[-1].version, outcome.aggregate, outcome.action
+            held = [event for event in every if event.sequence > resume_after]
+        after = source.aggregator.at_version(after, applied)
         self._session.store(*[dead_letter(source.name, failure.event, failure.error) for failure in failures])
         before = (await self._stored(source.aggregate_type, [stream_id])).get(stream_id)
         if held:
@@ -222,17 +254,19 @@ class ProjectionRunner:
         if after is not None:
             remember_version(self._reader.storage.registry.mapping_for(type(after)), after, applied)
         self._archive(stream_id, events, before, after)
-        return self._change(stream_id, before, after)
+        return self._change(stream_id, before, after, action)
 
-    def rebuild[T: BaseModel](
+    async def rebuild[T: BaseModel](
         self, source: AggregateSource[T], stream_id: StreamId, events: Sequence[Event[Any]]
     ) -> list[Change]:
         """Build one document again, whatever is stored now. That is not read, because it may be beyond reading."""
-        after = source.aggregator.fold([self._context.as_stored(event) for event in events], None)
-        if after is None:
-            return [DeleteDocument(source.aggregate_type, stream_id)]
+        stored = [self._context.as_stored(event) for event in events]
+        outcome = await source.aggregator.decide(self._session, stream_id, stored)
+        after = source.aggregator.at_version(outcome.aggregate, events[-1].version) if events else None
+        if after is None or outcome.action is ActionType.NOTHING:
+            return [DeleteDocument(source.aggregate_type, stream_id, outcome.action is ActionType.HARD_DELETE)]
         remember_version(self._reader.storage.registry.mapping_for(type(after)), after, events[-1].version)
-        return self._change(stream_id, None, after)
+        return self._change(stream_id, None, after, outcome.action)
 
     async def lock_documents(self, source: AggregateSource[Any], ids: Iterable[DocumentId]) -> None:
         """Wait for other saves that change these documents, and hold up later ones."""
@@ -251,11 +285,12 @@ class ProjectionRunner:
         """Build one document of many streams again, whatever is stored now."""
         stored = [self._context.as_stored(event) for event in events]
         group = dict(await grouping.group(self._session, stored)).get(document_id, [])
-        after = source.aggregator.fold_as(document_id, group, None) if group else None
-        if after is None:
-            return [DeleteDocument(source.aggregate_type, document_id)]
+        outcome = await source.aggregator.decide(self._session, document_id, group)
+        after = outcome.aggregate
+        if after is None or outcome.action is ActionType.NOTHING:
+            return [DeleteDocument(source.aggregate_type, document_id, outcome.action is ActionType.HARD_DELETE)]
         remember_version(self._reader.storage.registry.mapping_for(type(after)), after, group[-1].sequence)
-        return self._change(document_id, None, after)
+        return self._change(document_id, None, after, outcome.action)
 
     async def _groups[T: BaseModel](
         self, source: AggregateSource[T], grouping: MultiStreamProjection[T], events: list[Event[Any]]
@@ -275,6 +310,8 @@ class ProjectionRunner:
         if self._inline:
             await self.lock_documents(source, groups)
         stored = await self._stored(source.aggregate_type, list(groups))
+        deleted = await find_deleted(self._reader, source, list(stored))
+        await source.aggregator.enrich(self._session, [event for group in groups.values() for event in group])
 
         changes: list[Change] = []
         for document_id, group in groups.items():
@@ -282,11 +319,15 @@ class ProjectionRunner:
             version = version_of(self._reader, before) + 1 if before is not None else 1
             if not self._inline:
                 version = max(version, group[-1].sequence)  # as the daemon in .NET does
-            after = source.aggregator.fold_as(document_id, group, before)
-            after = await self._raise(source, document_id, before, after, group)
+            outcome = await source.aggregator.decide(
+                self._session, document_id, group, None if document_id in deleted else before, enriched=True
+            )
+            if outcome.action is ActionType.NOTHING:
+                continue
+            after = await self._raise(source, document_id, before, outcome.aggregate, group)
             if after is not None:
                 remember_version(mapping, after, version)
-            changes += self._change(document_id, before, after)
+            changes += self._change(document_id, before, after, outcome.action)
         return changes
 
     async def _raise[T: BaseModel](
@@ -342,10 +383,21 @@ class ProjectionRunner:
         if has_document and any(isinstance(event.data, Archived) for event in events):
             self._session.events.archive_stream(stream_id)
 
-    def _change(self, document_id: DocumentId, before: BaseModel | None, after: BaseModel | None) -> list[Change]:
-        if after is not None:
-            return [WriteDocument(after, Write.OVERWRITE, expected=version_of(self._reader, after))]
-        return [DeleteDocument(type(before), document_id)] if before is not None else []
+    def _change(
+        self, document_id: DocumentId, before: BaseModel | None, after: BaseModel | None, action: ActionType
+    ) -> list[Change]:
+        if after is None:
+            hard = action is ActionType.HARD_DELETE
+            return [DeleteDocument(type(before), document_id, hard)] if before is not None else []
+        if action in (ActionType.STORE_THEN_SOFT_DELETE, ActionType.UNDELETE_AND_STORE):
+            mapping = self._reader.storage.registry.mapping_for(type(after))
+            if not mapping.soft_deleted:
+                raise ConfigurationError(f"{action} needs soft deletes, which {mapping.model.__name__} does not have")
+        # Storing a document also brings it back if it was soft-deleted.
+        changes: list[Change] = [WriteDocument(after, Write.OVERWRITE, expected=version_of(self._reader, after))]
+        if action is ActionType.STORE_THEN_SOFT_DELETE:
+            changes.append(DeleteDocument(type(after), document_id))
+        return changes
 
 
 def _noting(events: Sequence[Event[Any]], started: list[Event[Any]]) -> Iterator[Event[Any]]:

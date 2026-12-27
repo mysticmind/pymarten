@@ -19,22 +19,43 @@ method receives. Annotate it with `Event[OrderPlaced]` instead of `OrderPlaced` 
         def should_delete(self, event: OrderCancelled) -> bool:
             return not self.shipped
 
+Or it has only one method for all events, which suits `match`. The annotation says which events it receives::
+
+    class Order(BaseModel):
+        ...
+
+        def evolve(self, event: Event[OrderPlaced | OrderShipped]) -> None:
+            match event.data:
+                case OrderPlaced(total=total):
+                    self.total = total
+                case OrderShipped():
+                    self.shipped = True
+
+If it needs to look something up, write ``async def evolve_async(self, event, session)`` instead.
+
 A method that returns an aggregate replaces the current one, which suits frozen models. If its return type includes
 `None`, returning `None` deletes the aggregate.
 """
 
 import inspect
-from collections.abc import Callable, Iterable, Iterator, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Sequence
 from dataclasses import dataclass
 from functools import cache, partial
-from types import NoneType, UnionType
-from typing import Any, Union, get_args, get_origin, get_type_hints
+from types import NoneType
+from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, ValidationError
 
 from pymarten.documents.mapping import as_declared, plain
 from pymarten.errors import ConfigurationError
+from pymarten.events.explicit import ExplicitCode, Outcome, code_of_model
 from pymarten.events.model import Compacted, Event, blame, label
+from pymarten.events.signatures import Signature, signature_of
+
+if TYPE_CHECKING:
+    from pymarten.session import QuerySession
+
+type Enrichment = Callable[[QuerySession, Sequence[Event[Any]]], Awaitable[None]]
 
 _APPLIES = "__pymarten_applies__"
 
@@ -63,49 +84,6 @@ class _Handler:
 type _Handlers = dict[type, _Handler]
 
 
-def _options(annotation: Any) -> Iterator[Any]:  # noqa: ANN401
-    if get_origin(annotation) in (Union, UnionType):
-        for option in get_args(annotation):
-            yield from _options(option)
-    else:
-        yield annotation
-
-
-def event_option(annotation: Any) -> tuple[Any, bool]:  # noqa: ANN401
-    """The event type an annotation stands for, and whether it asks for the metadata too: ``Event[OrderPlaced]``."""
-    wants_metadata = annotation is Event or get_origin(annotation) is Event
-    event_type = next(iter(get_args(annotation)), Any) if wants_metadata else annotation
-    return object if event_type is Any else event_type, wants_metadata
-
-
-@dataclass(frozen=True, slots=True)
-class Signature:
-    """What a method that receives events takes and returns."""
-
-    event_types: list[tuple[type, bool]]
-    extra: int
-    """How many parameters follow the event."""
-    returns: Any
-
-
-def signature_of(
-    function: Callable[..., Any], owner: type, extra: tuple[int, ...] = (0,), then: str = "", *, bound: bool = True
-) -> Signature:
-    """Read the signature of a method whose first parameter is an event, after `self` or `cls` if it is bound."""
-    where = f"{owner.__name__}.{function.__name__}"
-    parameters = list(inspect.signature(function).parameters)[1 if bound else 0 :]
-    hints = get_type_hints(function)
-    if len(parameters) - 1 not in extra or parameters[0] not in hints:
-        raise ConfigurationError(f"{where} must take one event, with a type annotation{then}")
-    event_types = []
-    for option in _options(hints[parameters[0]]):
-        event_type, wants_metadata = event_option(option)
-        if not isinstance(event_type, type):
-            raise ConfigurationError(f"{where} has an event parameter of type {option}, which is not a class")
-        event_types.append((event_type, wants_metadata))
-    return Signature(event_types, len(parameters) - 1, hints.get("return", NoneType))
-
-
 def _register(handlers: _Handlers, signature: Signature, call: Callable[..., Any], owner: type) -> None:
     for event_type, wants_metadata in signature.event_types:
         if event_type in handlers:
@@ -127,21 +105,34 @@ def _swapped(method: Callable[..., Any], projection: object, extra: int) -> Call
 class Aggregator[T: BaseModel]:
     """Folds a stream into an aggregate."""
 
-    def __init__(self, aggregate_type: type[T], projection: object | None = None) -> None:
+    def __init__(
+        self,
+        aggregate_type: type[T],
+        projection: object | None = None,
+        *,
+        code: ExplicitCode | None = None,
+        enrich: Enrichment | None = None,
+    ) -> None:
         self._type = aggregate_type
         self.compacted: type[BaseModel] = Compacted[aggregate_type]  # type: ignore[valid-type]
         """The event that has a snapshot of this aggregate."""
         self._create: _Handlers = {}
         self._apply: _Handlers = {}
         self._delete: _Handlers = {}
+        self._enrich = enrich
+        self._code = code_of_model(aggregate_type) if projection is None else code
         if projection is None:
             self._read_aggregate(aggregate_type)
         else:
             self._read_projection(projection)
-        if not self._create and not self._apply:
-            owner = type(projection) if projection is not None else aggregate_type
+        owner = type(projection) if projection is not None else aggregate_type
+        if self._code is not None:
+            if self._apply or self._delete or (self._create and not self._code.of_model):
+                others = "@applies or should_delete" if self._code.of_model else "create, @applies or should_delete"
+                raise ConfigurationError(f"{self._code.name} takes all events, so there can be no {others} method")
+        elif not self._create and not self._apply:
             problem = "cannot be built from events" if projection is None else "builds nothing"
-            raise ConfigurationError(f"{owner.__name__} {problem}: it has no create or @applies method")
+            raise ConfigurationError(f"{owner.__name__} {problem}: it has no create, @applies or evolve method")
 
     def _read_aggregate(self, owner: type[T]) -> None:
         for name in dir(owner):
@@ -172,22 +163,26 @@ class Aggregator[T: BaseModel]:
     @property
     def event_types(self) -> list[type[BaseModel]]:
         """The event types that are named by the aggregate's methods."""
-        named = {**self._create, **self._apply, **self._delete}
-        return [
-            self.compacted,
-            *(kind for kind in named if issubclass(kind, BaseModel) and kind is not BaseModel),
-        ]
+        return [kind for kind in self.handled_types if issubclass(kind, BaseModel) and kind is not BaseModel]
 
     @property
     def handled_types(self) -> list[type]:
         """Everything the aggregate is built from. This can be a base class of events."""
-        return [self.compacted, *{**self._create, **self._apply, **self._delete}]
+        code = self._code.handled if self._code is not None else ()
+        return list(dict.fromkeys([self.compacted, *self._create, *self._apply, *self._delete, *code]))
 
     def handles(self, event: Event[Any]) -> bool:
         """Whether this event can change the aggregate."""
+        if self._code is not None and self._code.handles(event):
+            return True
         return isinstance(event.data, self.compacted) or any(
             _find(handlers, event) for handlers in (self._create, self._apply, self._delete)
         )
+
+    @property
+    def sees_deleted(self) -> bool:
+        """Whether it continues from a document that is soft-deleted, rather than begin anew."""
+        return self._code is not None and self._code.takes_all
 
     @property
     def required_fields(self) -> set[str]:
@@ -208,41 +203,100 @@ class Aggregator[T: BaseModel]:
 
         return attempt
 
-    def fold_as(self, identity: object, events: Iterable[Event[Any]], start: T | None = None) -> T | None:
-        """Apply events of any streams to the aggregate with this id."""
+    async def enrich(self, session: QuerySession, events: Iterable[Event[Any]]) -> None:
+        """Let the projection add to the data of events. What builds many aggregates at once does this only once."""
+        if self._enrich is not None and (own := [event for event in events if self.handles(event)]):
+            await self._enrich(session, own)
+
+    async def decide(
+        self,
+        session: QuerySession,
+        identity: object,
+        events: Iterable[Event[Any]],
+        start: T | None = None,
+        *,
+        enriched: bool = False,
+    ) -> Outcome[T]:
+        """Apply events of any streams to the aggregate with this id, and tell what should happen to its document."""
+        if not enriched and self._enrich is not None:
+            events = list(events)
+            await self.enrich(session, events)
         aggregate = start
-        for event in events:
-            aggregate = self._step(aggregate, event, identity)
-        return aggregate
+        if self._code is None:
+            for event in events:
+                aggregate = self._step(aggregate, event, identity)
+            return Outcome(aggregate)
+        if self._code.of_model:
+            for event in events:
+                aggregate = await self._evolve(self._code, aggregate, event, identity, session)
+            return Outcome(aggregate)
+        events = list(events)
+        for i in range(len(events) - 1, -1, -1):
+            if isinstance(events[i].data, self.compacted):
+                # What came before is in the snapshot.
+                aggregate, events = self._step(aggregate, events[i], identity), events[i + 1 :]
+                if not any(map(self._code.handles, events)):
+                    return Outcome(aggregate)
+                break
+        outcome: Outcome[T] = await self._code(aggregate, identity, session, events)
+        if outcome.aggregate is not None:
+            self._stamp(outcome.aggregate, "id", identity)
+        return outcome
 
-    def fold(self, events: Iterable[Event[Any]], start: T | None = None) -> T | None:
+    async def fold_as(
+        self, session: QuerySession, identity: object, events: Iterable[Event[Any]], start: T | None = None
+    ) -> T | None:
+        """Apply events of any streams to the aggregate with this id."""
+        return (await self.decide(session, identity, events, start)).aggregate
+
+    async def fold(self, session: QuerySession, events: Sequence[Event[Any]], start: T | None = None) -> T | None:
         """Apply a stream's events. The result is `None` if they never created the aggregate, or deleted it."""
-        aggregate, version = start, 0
-        for event in events:
-            aggregate, version = self._step(aggregate, event, event.stream_id), event.version
-        if aggregate is not None and version:
-            aggregate = self._stamp(aggregate, "version", version)
-        return aggregate
+        if not events:
+            return start
+        return self.at_version(await self.fold_as(session, events[-1].stream_id, events, start), events[-1].version)
 
-    def fold_query(self, events: Sequence[Event[Any]], start: T | None = None) -> T | None:
+    def at_version(self, aggregate: T | None, version: int) -> T | None:
+        """The aggregate with the version of its stream, if it has a field for that."""
+        return self._stamp(aggregate, "version", version) if aggregate is not None and version else aggregate
+
+    async def fold_query(self, session: QuerySession, events: Sequence[Event[Any]], start: T | None = None) -> T | None:
         """Apply events of any streams. As in .NET, the aggregate gets the id of the last one's stream."""
         if not events:
             return None
-        aggregate = self.fold(events, start)
+        aggregate = await self.fold(session, events, start)
         return self._stamp(aggregate, "id", events[-1].stream_id) if aggregate is not None else None
 
-    def fold_to_last_known(self, events: Sequence[Event[Any]]) -> T | None:
+    async def fold_to_last_known(self, session: QuerySession, events: Sequence[Event[Any]]) -> T | None:
         """Like `fold`, but ignoring a deletion at the end."""
         for end in range(len(events), 0, -1):
-            if (aggregate := self.fold(events[:end])) is not None:
+            if (aggregate := await self.fold(session, events[:end])) is not None:
                 return aggregate
         return None
+
+    async def _evolve(
+        self, code: ExplicitCode, aggregate: T | None, event: Event[Any], identity: object, session: QuerySession
+    ) -> T | None:
+        """Apply an event with the method of the aggregate itself, which needs an aggregate to begin with."""
+        if isinstance(event.data, self.compacted) or (aggregate is None and _find(self._create, event)):
+            return self._step(aggregate, event, identity)
+        if not code.handles(event):
+            return aggregate
+        if aggregate is None:
+            try:
+                aggregate = self._default(event, identity)
+            except Exception as error:
+                self._blame(error, event, identity)
+                raise
+        return (await code(aggregate, identity, session, [event])).aggregate
+
+    def _blame(self, error: Exception, event: Event[Any], identity: object) -> None:
+        blame(error, event, f"applying {label(event)} to {self._type.__name__} {identity}")
 
     def _step(self, aggregate: T | None, event: Event[Any], identity: object) -> T | None:
         try:
             return self._take(aggregate, event, identity)
         except Exception as error:
-            blame(error, event, f"applying {label(event)} to {self._type.__name__} {identity}")
+            self._blame(error, event, identity)
             raise
 
     def _take(self, aggregate: T | None, event: Event[Any], identity: object) -> T | None:

@@ -435,8 +435,6 @@ class DocumentRegistry:
             raise ConfigurationError(f"{model.__name__} is already registered or in use")
         if model in self._projected:
             concurrency = Concurrency.REVISIONS
-            if soft_deleted:
-                raise ConfigurationError(f"{model.__name__} is a snapshot, which cannot use soft deletes")
             if (tenancy or self._options.tenancy) is not self._options.tenancy:
                 raise ConfigurationError(f"{model.__name__} is a snapshot, so its tenancy must be that of the events")
             if subclasses is not None:
@@ -539,6 +537,10 @@ class DocumentRegistry:
                 raise ConfigurationError(f"two classes of the hierarchy of {model.__name__} are called {name!r}")
             members.append((member, name))
         return tuple(members)
+
+    def id_field_of(self, model: type[BaseModel]) -> str:
+        """The name of the id, without deciding yet how the type is stored."""
+        return self._mappings[model].id_field if model in self._mappings else "id"
 
     def mapping_for[T: BaseModel](self, model: type[T]) -> DocumentMapping[T]:
         if model in self._subclasses:

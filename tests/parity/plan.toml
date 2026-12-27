@@ -11,6 +11,7 @@ ported = [
     "AggregateToManyCompliance",
     "AggregateWriteCacheCompliance",
     "AssignTagWhereCompliance",
+    "AutoDiscoveredAggregateCompliance",
     "BinaryDocumentCompliance",
     "BinaryEventSerializationCompliance",
     "CompositeProjectionCompliance",
@@ -75,6 +76,7 @@ ported = [
     "ProjectionFloorCompliance",
     "ProjectionStatusCompliance",
     "ReadYourWritesCompliance",
+    "SelfAggregatingEvolveCompliance",
     "SingleStreamRebuildCompliance",
     "SingleTagProjectionCompliance",
     "SoftDeleteCompliance",
@@ -244,6 +246,7 @@ DeadLetterCompliance = "Skipping what fails is how Marten 9 did it; Marten 10 pa
 
 # Single tests of features PyMarten leaves out (docs/design.md, section 2.3). Applies to every suite with that test.
 [excluded_tests]
+self_aggregating_types_are_auto_discovered = "Python does not search for classes; an aggregate is known once it is used"
 explicit_apply_async_projection_publishes_the_stored_document_type = "Marten reads this from compiled code; in Python, teardown_documents() names such types"
 usage_reports_a_document_found_in_an_apply_async_body = "Marten reads this from compiled code; in Python, teardown_documents() names such types"
 a_failed_rebuild_mode_run_can_be_restarted_and_finished_from_its_committed_progress = "A rebuild is one transaction, so there is no half of it to go on from"
