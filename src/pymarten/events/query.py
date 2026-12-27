@@ -130,9 +130,10 @@ class EventQuery[T](_RecordQuery[T]):
             clauses.append(table.c.type == sa.any_(sa.literal(names, sa.ARRAY(sa.String()))))
         if self._archived is not None:
             clauses.append(table.c.is_archived == sa.literal(self._archived, sa.Boolean()))
+        binary = self._data is not None and self._context.registry.binary_serializer_for(self._data) is not None
         return Source(
             table=table,
-            contents=RecordSource(self._model, Event, self._unavailable()),
+            contents=RecordSource(self._model, Event, self._unavailable(), has_json=not binary),
             columns=[sa.literal_column(f"{DOCUMENT}.data::text"), *(table.c[name] for name in _EVENT_COLUMNS)],
             read=lambda row: dict(zip(("json", *_EVENT_COLUMNS), row, strict=True)),
             clauses=clauses,

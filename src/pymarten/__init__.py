@@ -18,6 +18,7 @@ from pymarten.documents.search import TextSearch, text_search
 from pymarten.documents.vectors import HybridMatch, VectorMatch
 from pymarten.errors import (
     ArchivedStreamError,
+    CompactingTooEarlyError,
     ConcurrencyError,
     ConfigurationError,
     DocumentAlreadyExistsError,
@@ -40,9 +41,10 @@ from pymarten.errors import (
     UnknownEventTypeError,
 )
 from pymarten.events.aggregation import applies
+from pymarten.events.binary import EventBinarySerializer, binary_event
 from pymarten.events.daemon import DaemonMode, DaemonOptions, ProjectionDaemon, ProjectionProgress
 from pymarten.events.flat_tables import FlatTableProjection, RowChanges
-from pymarten.events.model import Archived, Event, NewEvent, ProjectionDeleted, StreamState, Updated
+from pymarten.events.model import Archived, Compacted, Event, NewEvent, ProjectionDeleted, StreamState, Updated
 from pymarten.events.operations import EventStream
 from pymarten.events.parking import ParkedIdentity, ParkedOutcome, ParkedResult
 from pymarten.events.projections import (
@@ -93,6 +95,8 @@ __all__ = [
     "Casing",
     "ChangeListener",
     "ChangeSet",
+    "Compacted",
+    "CompactingTooEarlyError",
     "CompositeProjection",
     "Concurrency",
     "ConcurrencyError",
@@ -111,6 +115,7 @@ __all__ = [
     "EmptyEventStreamError",
     "EnumStorage",
     "Event",
+    "EventBinarySerializer",
     "EventGrouping",
     "EventNotFoundError",
     "EventProjection",
@@ -186,6 +191,7 @@ __all__ = [
     "VectorProjection",
     "VectorTextMatch",
     "applies",
+    "binary_event",
     "each",
     "fields",
     "projects",

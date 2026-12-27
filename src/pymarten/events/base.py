@@ -29,3 +29,8 @@ class Versioned(Protocol):
 def versioned_name(projection: Versioned) -> str:
     """The name under which progress is recorded, except for the part about shards."""
     return projection.name if projection.version == 1 else f"{projection.name}:V{projection.version}"
+
+
+def shard_name(projection: Versioned) -> str:
+    """The name under which .NET records progress."""
+    return f"{versioned_name(projection)}:All"

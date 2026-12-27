@@ -189,6 +189,7 @@ Ids are UUIDs, strings, integers or dates. `class CustomerId(RootModel[UUID], fr
 | Find streams | `query_stream_states().where(s.version > 100)`, where `s = fields(StreamState)` |
 | Set a stream aside | `archive_stream(id)`, `unarchive_stream(id)`, or append `Archived(reason="...")` as its last event |
 | Leave out events that were a mistake | `store.mark_events_as_skipped([4711])`, then repair what was built from them with `store.rebuild_single_stream(Order, id)` |
+| Shorten a long stream | `await compact_stream(Order, id, version=1000)` replaces its events up to there by one with a snapshot. If .NET reads the stream, it needs `opts.Events.AddEventType<Compacted<Order>>()` |
 | Delete a stream for good | `tombstone_stream(id)`; documents built from it stay, unless you delete them too |
 | Read | `fetch_stream(id)`, `aggregate_stream(Order, id, version=3)`, `fetch_stream_state(id)` |
 
@@ -316,6 +317,9 @@ repeats them.
 
 An application that only reads must name its event types first: `store.events.register(OrderPlaced, OrderShipped)`.
 When an event type has changed, `store.events.upcast(OldOrderPlaced, OrderPlaced, convert)` reads the old events as new ones.
+
+Events are stored as JSON. `store.events.use_binary_serializer(OrderPlaced, serializer)` stores those of one type in a
+binary format of your choice, such as MessagePack. .NET can read them if it uses the same format.
 
 Stored events can be changed when they must be: `store.apply_event_data_masking` removes personal data,
 `store.rewrite_stored_events` stores old events as they would be stored today, and `session.events.overwrite_event`

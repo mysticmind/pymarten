@@ -581,7 +581,7 @@ class ProjectionSession(DocumentSession):
 
         Returns what a later stage of a composite projection is told about it.
         """
-        runner = ProjectionRunner(self, self._reader, connection, inline=inline, failures=failures)
+        runner = ProjectionRunner(self, self._reader, self._context, connection, inline=inline, failures=failures)
         changes = await runner.run(projection, events)
         self._changes.add(*changes)
         await self._write(connection)
@@ -599,7 +599,7 @@ class ProjectionSession(DocumentSession):
         resume_after: int,
     ) -> None:
         """Build one document again, and write it."""
-        runner = ProjectionRunner(self, self._reader, connection, inline=False)
+        runner = ProjectionRunner(self, self._reader, self._context, connection, inline=False)
         changes = await runner.refold(source, stream_id, events, unreadable, discard=discard, resume_after=resume_after)
         self._changes.add(*changes)
         await self._write(connection)
@@ -613,7 +613,9 @@ class ProjectionSession(DocumentSession):
     ) -> None:
         """Build one document again and write it, without side effects."""
         self._changes.add(
-            *ProjectionRunner(self, self._reader, connection, inline=False).rebuild(source, stream_id, events)
+            *ProjectionRunner(self, self._reader, self._context, connection, inline=False).rebuild(
+                source, stream_id, events
+            )
         )
         await self._write(connection)
 

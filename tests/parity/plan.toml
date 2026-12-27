@@ -8,6 +8,7 @@
 ported = [
     "AggregateToLinqOperatorCompliance",
     "AggregateToManyCompliance",
+    "BinaryEventSerializationCompliance",
     "CompositeProjectionCompliance",
     "DaemonErrorHandlingCompliance",
     "DocumentCommitListenerCompliance",
@@ -50,6 +51,7 @@ ported = [
     "SingleStreamRebuildCompliance",
     "SoftDeleteCompliance",
     "StreamArchivingCompliance",
+    "StreamCompactingCompliance",
     "StreamReadCompliance",
     "StreamStateQueryCompliance",
     "StringIdentitySingleStreamCompliance",
@@ -259,6 +261,7 @@ an_unreadable_event_under_the_skip_policy_is_dead_lettered_and_the_shard_carries
 
 the_document_only_form_is_the_scored_form_in_the_same_order = "vector_search always returns matches with their distance"
 the_document_only_hybrid_form_is_the_scored_form_in_the_same_order = "hybrid_search always returns matches with their score"
+an_archiver_this_store_cannot_call_refuses_the_compaction = "The archiver is a function, so there is no wrong kind of it"
 an_unknown_transform_refuses_the_whole_request_before_anything_changes = "Transforms are functions, which have no names to look up"
 
 # Marten's own test projects. Port what the compliance suites do not already cover, feature by feature.

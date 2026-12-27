@@ -69,6 +69,8 @@ public static class Bridge
             opts.Events.AddEventType<OrderShipped>();
             if (request.Command == "side_effects") Effects.Configure(opts, request, outbox);
             else if (request.Command == "listen") Listening.Configure(opts, request, log);
+            else if (request.Command == "compact") Compacting.Configure(opts, request);
+            else if (request.Command == "binary") BinaryEvents.Configure(opts);
             else if (request.Command == "patch") Patches.Configure(opts, request);
             else if (request.Command == "typed_ids") TypedIds.Configure(opts, request);
             else if (request.Command == "foreign_keys") ForeignKeys.Configure(opts, request);
@@ -264,6 +266,12 @@ public static class Bridge
                     ["id"] = JasperFx.Events.Daemon.ProjectionLockIds.Compute(
                         request.Schema!, new ShardName(request.Taken!), 4444)
                 };
+
+            case "compact":
+                return await Compacting.HandleAsync(session, request);
+
+            case "binary":
+                return await BinaryEvents.HandleAsync(session, request);
 
             case "patch":
                 return await Patches.HandleAsync(session, request);

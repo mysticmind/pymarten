@@ -34,7 +34,7 @@ from pydantic import BaseModel, ValidationError
 
 from pymarten.documents.mapping import as_declared, plain
 from pymarten.errors import ConfigurationError
-from pymarten.events.model import Event, label
+from pymarten.events.model import Compacted, Event, label
 
 _APPLIES = "__pymarten_applies__"
 
@@ -123,6 +123,8 @@ class Aggregator[T: BaseModel]:
 
     def __init__(self, aggregate_type: type[T], projection: object | None = None) -> None:
         self._type = aggregate_type
+        self.compacted: type[BaseModel] = Compacted[aggregate_type]  # type: ignore[valid-type]
+        """The event that has a snapshot of this aggregate."""
         self._create: _Handlers = {}
         self._apply: _Handlers = {}
         self._delete: _Handlers = {}
@@ -165,16 +167,21 @@ class Aggregator[T: BaseModel]:
     def event_types(self) -> list[type[BaseModel]]:
         """The event types that are named by the aggregate's methods."""
         named = {**self._create, **self._apply, **self._delete}
-        return [event_type for event_type in named if issubclass(event_type, BaseModel) and event_type is not BaseModel]
+        return [
+            self.compacted,
+            *(kind for kind in named if issubclass(kind, BaseModel) and kind is not BaseModel),
+        ]
 
     @property
     def handled_types(self) -> list[type]:
-        """Everything the methods accept, which can be a base class of events."""
-        return list({**self._create, **self._apply, **self._delete})
+        """Everything the aggregate is built from. This can be a base class of events."""
+        return [self.compacted, *{**self._create, **self._apply, **self._delete}]
 
     def handles(self, event: Event[Any]) -> bool:
-        """Whether any method of the aggregate receives this event."""
-        return any(_find(handlers, event) for handlers in (self._create, self._apply, self._delete))
+        """Whether this event can change the aggregate."""
+        return isinstance(event.data, self.compacted) or any(
+            _find(handlers, event) for handlers in (self._create, self._apply, self._delete)
+        )
 
     def fold_as(self, identity: object, events: Iterable[Event[Any]], start: T | None = None) -> T | None:
         """Apply events of any streams to the aggregate with this id."""
@@ -214,6 +221,9 @@ class Aggregator[T: BaseModel]:
             raise
 
     def _take(self, aggregate: T | None, event: Event[Any], identity: object) -> T | None:
+        if isinstance(event.data, self.compacted):
+            snapshot: T | None = event.data.snapshot  # type: ignore[attr-defined]
+            return self._stamp(snapshot, "id", identity) if snapshot is not None else None
         if aggregate is None:
             if creator := _find(self._create, event):
                 return self._stamp(creator.call(creator.argument(event)), "id", identity)

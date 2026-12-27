@@ -26,7 +26,7 @@ from pymarten.errors import (
     SerializationError,
     StreamId,
 )
-from pymarten.events.base import Versioned, versioned_name
+from pymarten.events.base import shard_name
 from pymarten.events.context import EventStoreContext
 from pymarten.events.flat_tables import TableProjection
 from pymarten.events.high_water import HighWaterDetector
@@ -115,11 +115,6 @@ class ProjectionProgress:
     name: str
     sequence: int
     last_updated: datetime | None
-
-
-def shard_name(projection: Versioned) -> str:
-    """The name under which .NET records progress."""
-    return f"{versioned_name(projection)}:All"
 
 
 def lock_id_for(schema: str, shard: str, base: int) -> int:

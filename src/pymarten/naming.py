@@ -2,6 +2,8 @@
 
 from itertools import pairwise
 
+from pydantic import BaseModel
+
 from pymarten.options import Casing
 
 MAX_IDENTIFIER = 63
@@ -17,6 +19,21 @@ def type_alias(name: str) -> str:
     starts = [i for i in range(1, len(name)) if _starts_word(name[i - 1], name[i], name[i + 1 : i + 2])]
     words = [name[start:end] for start, end in pairwise([0, *starts, len(name)])]
     return "_".join(words).lower()
+
+
+def event_alias(event_type: type[BaseModel]) -> str:
+    """The name .NET Marten stores for an event type. It leaves that of a generic one as it is in C#."""
+    generic = event_type.__pydantic_generic_metadata__
+    if generic["origin"] is None:
+        return type_alias(event_type.__name__)
+    return _csharp_name(event_type)
+
+
+def _csharp_name(value: type) -> str:
+    generic = getattr(value, "__pydantic_generic_metadata__", None)
+    if not generic or generic["origin"] is None:
+        return value.__name__
+    return f"{generic['origin'].__name__}<{', '.join(map(_csharp_name, generic['args']))}>"
 
 
 def shorten(name: str) -> str:

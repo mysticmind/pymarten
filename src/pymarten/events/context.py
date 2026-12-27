@@ -4,7 +4,7 @@ import asyncio
 import inspect
 import json
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from decimal import Decimal
 from typing import Any
 
@@ -14,7 +14,7 @@ from pydantic import BaseModel
 
 from pymarten.connection import Connect
 from pymarten.errors import ConfigurationError, MartenError, SerializationError
-from pymarten.events.model import Event, StreamState, label
+from pymarten.events.model import Event, StreamState, SyntheticEvent, label
 from pymarten.events.projections import ProjectionRegistry
 from pymarten.events.registry import EventRegistry
 from pymarten.options import StoreOptions, TenancyStyle
@@ -72,15 +72,52 @@ class EventStoreContext:
             raise
         return self.describe_event(row, data)
 
+    def write_data(self, data: BaseModel) -> tuple[str, bytes | None]:
+        """What to store for the data of an event: as JSON, and as bytes if it is binary."""
+        serializer = self.registry.binary_serializer_for(type(data))
+        if serializer is None:
+            return self.serializer.dumps(data), None
+        try:
+            return "{}", serializer.serialize(data)
+        except Exception as error:
+            raise SerializationError(f"cannot write a {type(data).__name__} as bytes: {error!r}") from error
+
+    def as_stored(self, event: Event[Any]) -> Event[Any]:
+        """The event as it will be read back. A copy, so that projections can keep and change parts of it."""
+        if isinstance(event.data, SyntheticEvent):
+            return replace(event, data=event.data.model_copy(deep=True))
+        return replace(event, data=self._load(type(event.data), *self.write_data(event.data)))
+
+    def _load(self, event_type: type[BaseModel], text: str, binary: bytes | None) -> BaseModel:
+        if binary is None:
+            return self.serializer.loads(event_type, text)
+        serializer = self.registry.binary_serializer_for(event_type)
+        if serializer is None:
+            raise ConfigurationError(
+                f"the event is binary, but nothing can read that as {event_type.__name__}; call"
+                " store.events.use_binary_serializer()"
+            )
+        try:
+            data = serializer.deserialize(event_type, binary)
+        except Exception as error:
+            raise SerializationError(f"the binary data is no {event_type.__name__}: {error!r}") from error
+        if not isinstance(data, event_type):
+            raise SerializationError(f"the binary serializer returned {data!r} for a {event_type.__name__}")
+        return data
+
     async def _read_data(self, row: DictRow) -> BaseModel:
-        if row["bdata"] is not None:
-            raise ConfigurationError(f"event {row['seq_id']} has a binary payload, which is not supported yet")
         upcaster = self.registry.upcaster_for(row["type"])
         if upcaster is None:
-            return self.serializer.loads(self.registry.type_for(row["type"]), row["json"])
-        old: Any = json.loads(row["json"], parse_float=Decimal)
+            return self._load(self.registry.type_for(row["type"]), row["json"], row["bdata"])
+        old: Any
         if upcaster.source is not None:
-            old = self.serializer.loads(upcaster.source, row["json"])
+            old = self._load(upcaster.source, row["json"], row["bdata"])
+        elif row["bdata"] is not None:
+            raise ConfigurationError(
+                f"{row['type']!r} is stored as bytes, so its upcast needs the class of the old event"
+            )
+        else:
+            old = json.loads(row["json"], parse_float=Decimal)
         try:
             data = upcaster.transform(old)
             if inspect.isawaitable(data):

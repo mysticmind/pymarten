@@ -1,6 +1,6 @@
 """The event store as a session sees it."""
 
-from collections.abc import AsyncGenerator, Iterable
+from collections.abc import AsyncGenerator, Awaitable, Callable, Iterable, Sequence
 from contextlib import asynccontextmanager
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, overload
@@ -23,12 +23,13 @@ from pymarten.errors import (
     StreamVersionError,
 )
 from pymarten.events.aggregation import Aggregator
+from pymarten.events.compacting import Compaction, check_progress, write_compaction
 from pymarten.events.context import EventStoreContext
 from pymarten.events.model import Event, NewEvent, PendingStream, StreamState
 from pymarten.events.projections import AggregateSource, ProjectionLifecycle
 from pymarten.events.query import EventQuery, StreamQuery
 from pymarten.events.rewriting import EventChange, write_change
-from pymarten.events.runner import as_stored, fold_onto, open_tables, version_of
+from pymarten.events.runner import fold_onto, open_tables, version_of
 from pymarten.naming import type_alias
 from pymarten.options import StreamIdentity
 from pymarten.schema.validation import APPEND_FUNCTION
@@ -257,12 +258,14 @@ class EventStore(QueryEventStore):
     ) -> None:
         super().__init__(context, connection, reader, session)
         self._metadata = session.metadata
+        self._writer = session
         self._save = session.save_changes
         self._pending: list[PendingStream] = []
         self._archiving: dict[StreamId, bool] = {}
         """The streams to archive, or with `False` to make active again."""
         self._doomed: set[StreamId] = set()
         self._changes: list[EventChange] = []
+        self._compactions: list[Compaction] = []
 
     def start_stream(
         self,
@@ -339,6 +342,45 @@ class EventStore(QueryEventStore):
         self._changes.append(EventChange(sequence, data, new_id=new_id))
         return new_id
 
+    async def compact_stream[T: BaseModel](
+        self,
+        aggregate_type: type[T],
+        stream_id: StreamId,
+        *,
+        version: int | None = None,
+        timestamp: datetime | None = None,
+        archive: Callable[[DocumentSession, Sequence[Event[Any]]], Awaitable[None]] | None = None,
+    ) -> bool:
+        """Replace the events of a stream by one with a snapshot of its aggregate, once the session is saved::
+
+            await session.events.compact_stream(Equipment, equipment_id, timestamp=a_month_ago)
+
+        This deletes events for good, but only those up to the `version` or `timestamp`, if given. To keep them
+        elsewhere, pass a function as `archive`. It gets the session, and all events that are about to be replaced.
+        If it raises an error, nothing is compacted. The aggregate continues from the snapshot. Other
+        aggregates that are built from the same stream must handle the `Compacted` event, or they lose their past.
+
+        The result is `False` if there is nothing to compact, or if the aggregate does not exist at that point. This
+        fails with `CompactingTooEarlyError` while an async projection or subscription of this store has not read the
+        events. Those that only a .NET application knows are not checked. To read the stream, such an application needs
+        ``opts.Events.AddEventType<Compacted<Order>>()``.
+        """
+        aggregator = self._aggregator(aggregate_type)
+        events = await self.fetch_stream(stream_id, version=version, timestamp=timestamp)
+        if not events or (len(events) == 1 and isinstance(events[0].data, aggregator.compacted)):
+            return False
+        last = events[-1]
+        if (snapshot := aggregator.fold(events)) is None:
+            return False
+        async with self._connection() as connection:
+            await check_progress(self._context, connection, aggregate_type, last)
+        if archive is not None:
+            await archive(self._writer, events)
+        origin = {"previous_stream_id" if isinstance(stream_id, UUID) else "previous_stream_key": stream_id}
+        self.completely_replace_event(last.sequence, aggregator.compacted(snapshot=snapshot, **origin))
+        self._compactions.append(Compaction(stream_id, last.version, [event.sequence for event in events[:-1]]))
+        return True
+
     async def fetch_for_writing[T: BaseModel](
         self, aggregate_type: type[T], stream_id: StreamId, *, expected_version: int | None = None
     ) -> EventStream[T]:
@@ -368,7 +410,7 @@ class EventStore(QueryEventStore):
         version = row["version"] if row else 0
         current = await self._current(aggregate_type, stream_id, version) if row else None
         events = [
-            as_stored(self._as_event(stream_id, event, version + i, 0), self._context.serializer)
+            self._context.as_stored(self._as_event(stream_id, event, version + i, 0))
             for i, event in enumerate(pending, 1)
         ]
         return self._aggregator(aggregate_type).fold(events, current)
@@ -461,10 +503,13 @@ class EventStore(QueryEventStore):
     async def _write_changes(self, cursor: AsyncCursor[Any]) -> None:
         for change in self._changes:
             await write_change(cursor, self._context, self._tenant_id, change)
+        for compaction in self._compactions:
+            await write_compaction(cursor, self._context, self._tenant_id, compaction)
 
     async def _lock_all(self, cursor: AsyncCursor[Any]) -> None:
         streams = {stream.id for stream in self._pending if stream.events}
-        if len(ids := streams | self._archiving.keys() | self._doomed) > 1:
+        compacted = {compaction.stream_id for compaction in self._compactions}
+        if len(ids := streams | self._archiving.keys() | self._doomed | compacted) > 1:
             await self._lock_streams(cursor, list(ids))
 
     async def _append_all(self, cursor: AsyncCursor[Any], drawn: list[int]) -> list[Event[Any]]:
@@ -564,6 +609,7 @@ class EventStore(QueryEventStore):
         self._archiving.clear()
         self._doomed.clear()
         self._changes.clear()
+        self._compactions.clear()
 
     async def _check_version(self, cursor: AsyncCursor[Any], stream: PendingStream) -> None:
         query = sql.SQL("select version from {table} where id = %(id)s{tenant}").format(
@@ -587,6 +633,7 @@ class EventStore(QueryEventStore):
         """Append one stream's events. Returns its new version, and the sequence number of each event."""
         events, metadata = stream.events, self._metadata
         empty = [None] * len(events)
+        contents = [self._context.write_data(event.data) for event in events]
         arguments: dict[str, tuple[str, object]] = {
             "stream": (self._context.options.stream_identity.value, stream.id),
             "stream_type": ("varchar", stream.aggregate_type),
@@ -595,8 +642,8 @@ class EventStore(QueryEventStore):
             "event_types": ("varchar[]", [self._context.registry.alias_for(type(event.data)) for event in events]),
             # .NET falls back to this only for event types it has not registered.
             "dotnet_types": ("varchar[]", empty),
-            "bodies": ("jsonb[]", [self._context.serializer.dumps(event.data) for event in events]),
-            "bdatas": ("bytea[]", empty),
+            "bodies": ("jsonb[]", [text for text, _ in contents]),
+            "bdatas": ("bytea[]", [binary for _, binary in contents]),
             "causation_ids": ("varchar[]", [event.causation_id or metadata.causation_id for event in events]),
             "correlation_ids": ("varchar[]", [event.correlation_id or metadata.correlation_id for event in events]),
             "headers": ("jsonb[]", [self._headers(event) for event in events]),

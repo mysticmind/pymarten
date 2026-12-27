@@ -248,6 +248,7 @@ class RecordSource:
     """The class that describes the other columns."""
     unavailable: Mapping[str, str] = field(default_factory=dict)
     """Fields of the record that this query cannot use, and why."""
+    has_json: bool = True
 
 
 @dataclass(frozen=True, slots=True)
@@ -443,6 +444,10 @@ class Field(Expression):
                 f"a query for {contents.model.__name__} cannot use a field of {self._root.__name__}"
             )
         if isinstance(contents, RecordSource):
+            if not contents.has_json:
+                raise ConfigurationError(
+                    f"queries cannot use fields of {contents.model.__name__}, which is stored as bytes"
+                )
             return None
         return contents.own_column(".".join(str(step.key) for step in self._path))
 

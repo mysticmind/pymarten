@@ -71,7 +71,7 @@ class StreamState:
     is_archived: bool
     tenant_id: str
     compacted_version: int = 0
-    """The version up to which .NET Marten has replaced the events by a snapshot, or 0."""
+    """The version up to which `compact_stream` has replaced the events by a snapshot, or 0."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -98,6 +98,19 @@ class Archived(BaseModel):
     """
 
     reason: str | None = None
+
+
+class Compacted[T: BaseModel](BaseModel):
+    """The event that `compact_stream` leaves in the place of older ones: the aggregate that they resulted in.
+
+    The aggregate continues from the snapshot by itself. Another one that is built from the same stream can handle
+    ``Compacted[Order]`` like any event.
+    """
+
+    snapshot: T | None
+    """Only `None` if an early .NET Marten 10 has compacted a stream whose aggregate was deleted."""
+    previous_stream_id: UUID = UUID(int=0)
+    previous_stream_key: str | None = ""
 
 
 @dataclass(slots=True)

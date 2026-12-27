@@ -42,7 +42,7 @@ async def write_change(cursor: AsyncCursor[Any], context: EventStoreContext, ten
         columns = {"causation_ids": "causation_id", "correlation_ids": "correlation_id", "user_names": "user_name"}
         changes += [f"{column} = null" for parameter, column in columns.items() if parameter in recorded]
     query = sql.SQL(
-        "update {table} set data = %(data)s::jsonb, bdata = null, {changes}, type = %(type)s"
+        "update {table} set data = %(data)s::jsonb, bdata = %(bdata)s, {changes}, type = %(type)s"
         " where seq_id = %(sequence)s{tenant}"
     ).format(
         table=context.table("mt_events"),
@@ -50,10 +50,12 @@ async def write_change(cursor: AsyncCursor[Any], context: EventStoreContext, ten
         tenant=sql.SQL(" and tenant_id = %(tenant)s" if context.conjoined else ""),
     )
     headers = {} if change.new_id is not None else change.headers
+    text, binary = context.write_data(change.data)
     await cursor.execute(
         query,
         {
-            "data": context.serializer.dumps(change.data),
+            "data": text,
+            "bdata": binary,
             "type": context.registry.alias_for(type(change.data)),
             "headers": None if headers is None else context.serializer.dumps(dict(headers)),
             "id": change.new_id,
@@ -181,6 +183,7 @@ class Rewrite:
     ) -> tuple[int, int, int, int]:
         """Write what has changed. Returns how many that were, how many should have been, and the sizes."""
         new = [self.apply(event.data) for event, _ in events]
+        contents = [context.write_data(data) for data in new]
         # A row that somebody has changed since it was read has another xmin, also if this waits for them.
         query = sql.SQL(_DRY_RUN if self.dry_run else _WRITE).format(events=context.table("mt_events"))
         values = {
@@ -188,7 +191,8 @@ class Rewrite:
             "tenants": [event.tenant_id for event, _ in events],
             "versions": [version for _, version in events],
             "types": [context.registry.alias_for(type(data)) for data in new],
-            "data": [context.serializer.dumps(data) for data in new],
+            "data": [text for text, _ in contents],
+            "bdata": [binary for _, binary in contents],
         }
         async with connection.cursor(row_factory=tuple_row) as cursor:
             await cursor.execute(query, values)
@@ -201,11 +205,11 @@ _CHANGED = """
 with changed as (
     select n.*, e.xmin::text = n.version as is_current,
         pg_column_size(e.data) + coalesce(pg_column_size(e.bdata), 0) as bytes_before,
-        pg_column_size(n.data) as bytes_after
+        pg_column_size(n.data) + coalesce(pg_column_size(n.bdata), 0) as bytes_after
     from unnest(%(sequences)s::bigint[], %(tenants)s::varchar[], %(versions)s::text[], %(types)s::varchar[],
-            %(data)s::jsonb[]) as n(seq_id, tenant_id, version, type, data)
+            %(data)s::jsonb[], %(bdata)s::bytea[]) as n(seq_id, tenant_id, version, type, data, bdata)
         join {events} e on e.seq_id = n.seq_id and e.tenant_id = n.tenant_id
-    where e.type <> n.type or e.data <> n.data or e.bdata is not null
+    where e.type <> n.type or e.data <> n.data or e.bdata is distinct from n.bdata
 )"""
 _SIZES = """, (select count(*) from changed),
     (select coalesce(sum(bytes_before), 0)::bigint from changed where is_current),
@@ -214,7 +218,7 @@ _SIZES = """, (select count(*) from changed),
 _DRY_RUN = f"{_CHANGED} select (select count(*) from changed where is_current){_SIZES}"  # noqa: S608
 _WRITE = f"""{_CHANGED}, written as (
     update {{events}} e
-    set type = c.type, data = c.data, bdata = null, mt_dotnet_type = {_DOTNET_TYPE.format(table="e.", new="c.type")}
+    set type = c.type, data = c.data, bdata = c.bdata, mt_dotnet_type = {_DOTNET_TYPE.format(table="e.", new="c.type")}
     from changed c where e.seq_id = c.seq_id and e.tenant_id = c.tenant_id and e.xmin::text = c.version
     returning 1
 ) select (select count(*) from written){_SIZES}"""  # noqa: S608

@@ -1,7 +1,6 @@
 """Applies events to projected documents, in a transaction of the caller."""
 
 from collections.abc import Iterator, Sequence
-from dataclasses import replace
 from typing import TYPE_CHECKING, Any, LiteralString
 
 import psycopg
@@ -14,6 +13,7 @@ from pymarten.documents.query import Reader
 from pymarten.documents.storage import DocumentId, DocumentStorage, known_version, remember_version
 from pymarten.errors import ConfigurationError, StreamId
 from pymarten.events.aggregation import Aggregator
+from pymarten.events.context import EventStoreContext
 from pymarten.events.flat_tables import TableProjection
 from pymarten.events.model import Archived, Event, ProjectionDeleted, SyntheticEvent, Updated, label, without_stream
 from pymarten.events.parking import Failure
@@ -28,7 +28,6 @@ from pymarten.events.projections import (
 from pymarten.events.side_effects import EventSlice
 from pymarten.events.subscriptions import dead_letter
 from pymarten.options import TenancyStyle
-from pymarten.serialization import JsonSerializer
 
 if TYPE_CHECKING:
     from pymarten.session import ProjectionSession
@@ -36,13 +35,6 @@ if TYPE_CHECKING:
 _LOCK: LiteralString = (
     "select pg_advisory_xact_lock(key) from unnest(%s::text[]) as name, hashtextextended(name, 0) key"
 )
-
-
-def as_stored(event: Event[Any], serializer: JsonSerializer) -> Event[Any]:
-    """The event as it will be read back. A copy, so that projections can keep and change parts of it."""
-    if isinstance(event.data, SyntheticEvent):
-        return replace(event, data=event.data.model_copy(deep=True))
-    return replace(event, data=serializer.loads(type(event.data), serializer.dumps(event.data)))
 
 
 def version_of(reader: Reader, document: BaseModel) -> int:
@@ -91,6 +83,7 @@ class ProjectionRunner:
         self,
         session: ProjectionSession,
         reader: Reader,
+        context: EventStoreContext,
         connection: AsyncConnection[Any],
         *,
         inline: bool,
@@ -98,6 +91,7 @@ class ProjectionRunner:
     ) -> None:
         self._session = session
         self._reader = reader
+        self._context = context
         self._connection = connection
         self._inline = inline
         """Whether the events were appended just now, by this transaction. Otherwise, they come from the daemon."""
@@ -108,7 +102,7 @@ class ProjectionRunner:
         """Run one projection, and return the changes it asks for. An event projection makes them in the session."""
         serializer = self._reader.storage.serializer
         if isinstance(projection, EventProjection):
-            own = [as_stored(event, serializer) for event in events if projection.handles(event)]
+            own = [self._context.as_stored(event) for event in events if projection.handles(event)]
             if own:
                 await projection.enrich_events(self._session, own)
             for event in own:
@@ -119,14 +113,14 @@ class ProjectionRunner:
                     raise
             return []
         if isinstance(projection, TableProjection):
-            own = [as_stored(event, serializer) for event in events]
+            own = [self._context.as_stored(event) for event in events]
             schema = self._reader.storage.options.schema
             await projection.apply(self._session, self._connection, own, serializer, schema)
             return []
         if projection.grouping is None:
-            own = [as_stored(event, serializer) for event in events if not isinstance(event.data, SyntheticEvent)]
+            own = [self._context.as_stored(event) for event in events if not isinstance(event.data, SyntheticEvent)]
             return await self._streams(projection, own)
-        own = [as_stored(event, serializer) for event in events]
+        own = [self._context.as_stored(event) for event in events]
         return await self._groups(projection, projection.grouping, own)
 
     async def _streams[T: BaseModel](self, source: AggregateSource[T], events: list[Event[Any]]) -> list[Change]:
@@ -200,7 +194,7 @@ class ProjectionRunner:
         for event in events:
             # The method that fails can leave the aggregate half changed.
             before = after.model_copy(deep=True) if discard and after is not None else None
-            stored = as_stored(event, self._reader.storage.serializer)
+            stored = self._context.as_stored(event)
             try:
                 after = source.aggregator.fold([stored], after)
             except Exception as error:
@@ -225,7 +219,7 @@ class ProjectionRunner:
         self, source: AggregateSource[T], stream_id: StreamId, events: Sequence[Event[Any]]
     ) -> list[Change]:
         """Build one document again, whatever is stored now. That is not read, because it may be beyond reading."""
-        after = source.aggregator.fold([as_stored(event, self._reader.storage.serializer) for event in events], None)
+        after = source.aggregator.fold([self._context.as_stored(event) for event in events], None)
         if after is None:
             return [DeleteDocument(source.aggregate_type, stream_id)]
         remember_version(self._reader.storage.registry.mapping_for(type(after)), after, events[-1].version)

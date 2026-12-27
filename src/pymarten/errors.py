@@ -97,6 +97,18 @@ class ProjectionsBehindError(MartenError, TimeoutError):
         self.behind = behind
 
 
+class CompactingTooEarlyError(MartenError):
+    """Async projections or subscriptions have not seen the events yet that compacting would delete."""
+
+    def __init__(self, stream_id: StreamId, sequence: int, behind: dict[str, int]) -> None:
+        positions = ", ".join(f"{name} at {position}" for name, position in behind.items())
+        super().__init__(
+            f"Stream {str(stream_id)!r} cannot be compacted until all have read event {sequence}: {positions}"
+        )
+        self.stream_id = stream_id
+        self.behind = behind
+
+
 class ParkedLimitReachedError(MartenError):
     """So many documents of a projection failed that the projection itself must be wrong. It stops instead."""
 

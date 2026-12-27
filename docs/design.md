@@ -551,6 +551,8 @@ see it.
 | Rank of a text search | The search is given a second time, and can differ from the first | `match.rank` | It cannot rank by something else than was searched |
 | `ApplyEventDataMasking` | `IncludeStream` with a filter, `IncludeEvents` | Conditions on `Event`, at least one | One way to say which events |
 | Rewriting events | Also as a job of Wolverine, with its cursor in `mt_event_range_marks` | Only as a call, which reports its cursor | There is no Wolverine for Python |
+| Upcasting binary events | Not possible | Possible from the old class | The function gets an object, whatever its format was |
+| Conditions on the data of binary events | Find nothing | Refused | The database cannot look into the data |
 | Overwriting an event that does not exist | Does nothing | `EventNotFoundError` | A correction must not get lost |
 | Vector searches | Methods for documents with and without the distance; a wrong length is an error of its own | `vector_search` always returns matches with their `distance` | One way to search |
 | Vector projections | A class with a provider; `MapFromAggregate` must be async | `VectorProjection` with a function that calls the model; may be inline too | Inline projections see the events that are being saved |

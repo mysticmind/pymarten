@@ -7,8 +7,9 @@ from typing import Any, overload
 from pydantic import BaseModel
 
 from pymarten.errors import ConfigurationError, UnknownEventTypeError
+from pymarten.events.binary import EventBinarySerializer, is_binary
 from pymarten.events.model import Archived, SyntheticEvent
-from pymarten.naming import type_alias
+from pymarten.naming import event_alias
 
 
 @dataclass(frozen=True, slots=True)
@@ -25,6 +26,9 @@ class EventRegistry:
     def __init__(self) -> None:
         self._upcasters: dict[str, Upcaster] = {}
         self._masking_rules: list[tuple[type, Callable[[Any], BaseModel | None]]] = []
+        self.default_binary_serializer: EventBinarySerializer | None = None
+        """Writes the events whose class has the decorator `binary_event`."""
+        self._binary_serializers: dict[type[BaseModel], EventBinarySerializer] = {}
         self._by_alias: dict[str, type[BaseModel]] = {}
         self._by_type: dict[type[BaseModel], str] = {}
         self.register(Archived)
@@ -37,7 +41,7 @@ class EventRegistry:
     def register(self, *types: type[BaseModel]) -> None:
         """Register event types under the names Marten would give them."""
         for event_type in types:
-            self.register_as(type_alias(event_type.__name__), event_type)
+            self.register_as(event_alias(event_type), event_type)
 
     def register_as(self, alias: str, event_type: type[BaseModel]) -> None:
         """Register an event type under the name it has in a .NET store."""
@@ -90,7 +94,7 @@ class EventRegistry:
         The `alias` is the name that the old events are stored under, if that is not the usual one for their class.
         """
         source = None if isinstance(old, str) else old
-        name = old if isinstance(old, str) else alias or self._by_type.get(old) or type_alias(old.__name__)
+        name = old if isinstance(old, str) else alias or self._by_type.get(old) or event_alias(old)
         if name in self._upcasters:
             raise ConfigurationError(f"there is already an upcast for event type {name!r}")
         if self._by_alias.get(name, source) is not source:
@@ -103,6 +107,26 @@ class EventRegistry:
 
     def upcaster_for(self, alias: str) -> Upcaster | None:
         return self._upcasters.get(alias)
+
+    def use_binary_serializer(self, event_type: type[BaseModel], serializer: EventBinarySerializer) -> None:
+        """Store events of one type in a binary format, which can be smaller and faster than JSON.
+
+        Events that were stored as JSON before can still be read. Queries cannot look into binary data.
+        """
+        self._binary_serializers[event_type] = serializer
+        self.register_missing([event_type])
+
+    def binary_serializer_for(self, event_type: type[BaseModel]) -> EventBinarySerializer | None:
+        """What writes events of this type, or `None` if they are stored as JSON."""
+        serializer = self._binary_serializers.get(event_type)
+        if serializer is None and is_binary(event_type):
+            serializer = self.default_binary_serializer
+            if serializer is None:
+                raise ConfigurationError(
+                    f"{event_type.__name__} is a binary event, but there is nothing to write it with; set"
+                    " store.events.default_binary_serializer or call store.events.use_binary_serializer()"
+                )
+        return serializer
 
     def add_masking_rule[E: BaseModel](self, event_type: type[E], rule: Callable[[E], E | None]) -> None:
         """Say how to remove protected information from events of this type, or derived from it::
@@ -131,7 +155,7 @@ class EventRegistry:
         for event_type in types:
             if issubclass(event_type, SyntheticEvent):
                 continue
-            alias = type_alias(event_type.__name__)
+            alias = event_alias(event_type)
             if event_type not in self._by_type and alias not in self._by_alias and alias not in self._upcasters:
                 self.register(event_type)
 
