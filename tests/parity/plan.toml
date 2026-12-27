@@ -29,6 +29,7 @@ ported = [
     "LiveAggregationCompliance",
     "MultiStreamProjectionCompliance",
     "NumericRevisionCompliance",
+    "PatchingCompliance",
     "SingleStreamRebuildCompliance",
     "SoftDeleteCompliance",
     "StreamArchivingCompliance",

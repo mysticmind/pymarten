@@ -99,6 +99,7 @@ asyncio.run(main())
 | Save | `session.store(doc)`, or `insert` and `update` to insist that it is new or exists |
 | Read by id | `await session.load(Customer, id)`, `load_many(Customer, ids)`, `check_exists(Customer, id)` |
 | Delete | `session.delete(doc)`, `delete(Customer, id)`, `delete_where(Customer, c.city == "Pune")` |
+| Change parts, without loading | `session.patch(Customer, id).set(c.city, "Pune").increment(c.visits).append(c.tags, "new")`, or `patch_where(Customer, c.city == "Pune")` |
 | Search | `session.query(Customer).where(...).order_by(...).limit(...)`, then `to_list()`, `first()`, `one()`, `count()`, `exists()`, `to_page(1, size=20)`, `sum(...)` |
 | Pick values | `.select(c.name, c.city).distinct()` |
 | Use SQL | ``await session.query_sql(Customer, t"where d.data ->> 'City' = {city}")`` |
@@ -319,8 +320,8 @@ None of these need the store to be open. They do need the right to create tempor
 ## Not there yet
 
 Parking documents of multi-stream projections (these wait and try again instead), async projections of archived events,
-identity map and dirty-tracking sessions, document hierarchies, joins and grouping in queries (use SQL), full-text
-search, patching, and partitioned tables.
+identity map and dirty-tracking sessions, joins and grouping in queries (use SQL), full-text search, and partitioned
+tables.
 
 ## Development
 

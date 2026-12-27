@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from enum import Enum
-from typing import Any, get_args, get_origin, override
+from typing import Any, cast, get_args, get_origin, override
 from uuid import UUID
 
 import sqlalchemy as sa
@@ -124,11 +124,14 @@ def _scalar(python_type: Any, *, big: bool, enums: EnumStorage) -> _Scalar:  # n
 class _Step:
     """One step into a document: a field of a model, or the key or position in a collection."""
 
-    key: str | int
+    key: object
     model: type[BaseModel] | None = None
+    is_position: bool = False
 
     def stored(self, serializer: JsonSerializer) -> str | int:
-        return serializer.name_of(self.model, str(self.key)) if self.model else self.key
+        if self.model:
+            return serializer.name_of(self.model, str(self.key))
+        return cast("int", self.key) if self.is_position else serializer.key_text(self.key)
 
 
 type _Path = tuple[_Step, ...]
@@ -245,6 +248,11 @@ class Field(_Expression):
         self._big = big
         self.type = _scalar(annotation, big=big, enums=EnumStorage.INTEGER).sql_type
 
+    @property
+    def path(self) -> _Path:
+        """Where the value is within the document."""
+        return self._path
+
     @override
     def write(self, compiler: SQLCompiler, **kw: Any) -> str:
         dialect = _dialect(compiler)
@@ -259,10 +267,11 @@ class Field(_Expression):
         """The column that holds this value, if it has one of its own."""
         if self._root is None or contents is None:
             return None
-        known = [contents.model]
         if isinstance(contents, DocumentMapping):
-            known += [model for model, _ in contents.hierarchy or () if issubclass(model, contents.model)]
-        if not any(issubclass(model, self._root) for model in known):
+            known = contents.has_fields_of(self._root)
+        else:
+            known = issubclass(contents.model, self._root)
+        if not known:
             raise ConfigurationError(
                 f"a query for {contents.model.__name__} cannot use a field of {self._root.__name__}"
             )
@@ -370,7 +379,7 @@ class Items:
     def __getitem__(self, position: int) -> Any:  # noqa: ANN401
         if position < 0:
             raise ConfigurationError("positions in a list start at 0")
-        return _member(self._alias, None, (*self._path, _Step(position)), self._item)
+        return _member(self._alias, None, (*self._path, _Step(position, is_position=True)), self._item)
 
     def whole(self) -> Field:
         return Field(self._alias, None, self._path, str, big=False)
@@ -391,12 +400,12 @@ class Entries:
         self._path = path
         self.annotation = annotation
 
-    def __getitem__(self, key: str) -> Any:  # noqa: ANN401
+    def __getitem__(self, key: object) -> Any:  # noqa: ANN401
         return _member(self._alias, None, (*self._path, _Step(key)), get_args(self.annotation)[1])
 
-    def has_key(self, key: str) -> Condition:
+    def has_key(self, key: str | int | UUID) -> Condition:
         """Whether the dictionary has this key."""
-        return Condition("jsonb_exists(CAST({} as jsonb), {})", self.whole(), sa.literal(key, sa.Text()))
+        return Condition("jsonb_exists(CAST({} as jsonb), {})", self.whole(), sa.literal(str(key), sa.Text()))
 
     def whole(self) -> Field:
         return Field(self._alias, None, self._path, str, big=False)
@@ -440,6 +449,11 @@ def whole(value: Fields | Items | Entries) -> Field:
     if isinstance(value, Fields):
         return Field(value._alias, None, value._path, str, big=False)
     return value.whole()
+
+
+def item_of(value: Items) -> Any:  # noqa: ANN401
+    """Stands for any item of a list, in a condition that is not about SQL."""
+    return _member("item", None, (), get_args(value.annotation)[0])
 
 
 def annotation_of(value: Fields | Items | Entries) -> Any:  # noqa: ANN401

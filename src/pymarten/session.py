@@ -19,12 +19,14 @@ from pymarten.documents.changes import (
     DeleteWhere,
     Deletion,
     DocumentChanges,
+    PatchWhere,
     Write,
     WriteDocument,
     writes,
 )
 from pymarten.documents.expressions import Predicate
 from pymarten.documents.mapping import Concurrency
+from pymarten.documents.patching import Patch
 from pymarten.documents.query import DocumentMetadata, Query, Reader
 from pymarten.documents.storage import DocumentId, DocumentStorage, check_id
 from pymarten.errors import ConfigurationError, StreamId
@@ -289,6 +291,23 @@ class DocumentSession(QuerySession):
         """Bring back the soft-deleted documents that meet all of these conditions."""
         self._where(self.query(model).only_deleted(), model, conditions, Deletion.UNDO_DELETE)
 
+    def patch[T: BaseModel](self, model: type[T], document_id: DocumentId) -> Patch[T]:
+        """Change parts of a document without loading it. Nothing happens if there is no such document::
+
+        session.patch(Order, order_id).set(o.status, "sent").increment(o.count)
+        """
+        check_id(self._reader.storage.registry.mapping_for(model), document_id)
+        return self._patch(model, self.query(model).with_id(document_id))
+
+    def patch_where[T: BaseModel](self, model: type[T], *conditions: Predicate) -> Patch[T]:
+        """Change parts of every document that meets all of these conditions."""
+        return self._patch(model, self.query(model).where(*_required(conditions)))
+
+    def _patch[T: BaseModel](self, model: type[T], query: Query[T]) -> Patch[T]:
+        patch = Patch[T](self._reader.storage.registry.mapping_for(model), self._reader.storage.serializer)
+        self._changes.add(PatchWhere(query, model, patch))
+        return patch
+
     def _add(self, *changes: WriteDocument) -> None:
         self._changes.add(*changes)
         for change in changes:
@@ -298,9 +317,7 @@ class DocumentSession(QuerySession):
     def _where(
         self, query: Query[Any], model: type[BaseModel], conditions: tuple[Predicate, ...], deletion: Deletion
     ) -> None:
-        if not conditions:
-            raise ConfigurationError("give at least one condition; use sqlalchemy.true() for every document")
-        self._changes.add(DeleteWhere(query.where(*conditions), model, deletion))
+        self._changes.add(DeleteWhere(query.where(*_required(conditions)), model, deletion))
 
     def _deletion(
         self, target: BaseModel | type[BaseModel], document_id: DocumentId | None, *, hard: bool
@@ -548,3 +565,9 @@ class SubscriptionSession(ProjectionSession):
         for session in self._tenants.values():
             await session.flush(connection)
             await session.finish(connection)
+
+
+def _required(conditions: tuple[Predicate, ...]) -> tuple[Predicate, ...]:
+    if not conditions:
+        raise ConfigurationError("give at least one condition; use sqlalchemy.true() for every document")
+    return conditions

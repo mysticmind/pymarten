@@ -69,6 +69,7 @@ public static class Bridge
             opts.Events.AddEventType<OrderShipped>();
             if (request.Command == "side_effects") Effects.Configure(opts, request, outbox);
             else if (request.Command == "listen") Listening.Configure(opts, request, log);
+            else if (request.Command == "patch") Patches.Configure(opts, request);
             else if (request.Setup is not null) Migrations.Configure(opts, request);
             else if (request.Schema is not null)
             {
@@ -257,6 +258,9 @@ public static class Bridge
                     ["id"] = JasperFx.Events.Daemon.ProjectionLockIds.Compute(
                         request.Schema!, new ShardName(request.Taken!), 4444)
                 };
+
+            case "patch":
+                return await Patches.HandleAsync(session, request);
 
             case "hierarchy":
                 return await Migrations.HierarchyAsync(session, request);

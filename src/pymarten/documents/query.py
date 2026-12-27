@@ -115,7 +115,10 @@ def check_tenant(options: StoreOptions, mapping: DocumentMapping[Any], tenant_id
 
 def table_clause(mapping: DocumentMapping[Any], schema: str) -> sa.Alias:
     """The table of a document type, under the alias that Marten gives it."""
-    names = ("tenant_id", "id", "data", "mt_last_modified", "mt_version", "mt_doc_type", "mt_deleted", "mt_deleted_at")
+    names = (
+        *("tenant_id", "id", "data", "mt_last_modified", "mt_version", "mt_doc_type", "mt_deleted", "mt_deleted_at"),
+        *("correlation_id", "causation_id", "last_modified_by"),
+    )
     types: dict[str, sa.types.TypeEngine[Any]] = {
         "tenant_id": sa.String(),
         "data": JSONB(),
@@ -365,6 +368,10 @@ class Query[T](BaseQuery[T]):
     @override
     def select(self, *values: Selection) -> Query[Any]:
         return cast("Query[Any]", super().select(*values))
+
+    def with_id(self, document_id: DocumentId) -> Self:
+        """Only the document with this id."""
+        return self._filter(lambda table: table.c.id == sa.literal(document_id))
 
     def modified_since(self, moment: datetime) -> Self:
         return self._filter(lambda table: table.c.mt_last_modified > _aware(moment))

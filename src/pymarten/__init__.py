@@ -1,6 +1,7 @@
 """Marten for Python: a document database and event store on PostgreSQL."""
 
 from pymarten.documents.mapping import Concurrency, Index, Int64
+from pymarten.documents.patching import Patch
 from pymarten.documents.query import DocumentMetadata, Page, Query
 from pymarten.errors import (
     ArchivedStreamError,
@@ -116,6 +117,7 @@ __all__ = [
     "ParkedLimitReachedError",
     "ParkedOutcome",
     "ParkedResult",
+    "Patch",
     "ProjectionDaemon",
     "ProjectionDeleted",
     "ProjectionLifecycle",

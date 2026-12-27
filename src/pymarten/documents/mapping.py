@@ -128,6 +128,11 @@ class DocumentMapping[T: BaseModel]:
             f" {self.root.__name__} that were registered"
         )
 
+    def has_fields_of(self, other: type[BaseModel]) -> bool:
+        """Whether documents of this class, or some of its subclasses, have the fields of another class."""
+        members = [model for model, _ in self.hierarchy or () if issubclass(model, self.model)]
+        return any(issubclass(model, other) for model in (self.model, *members))
+
     def owner_of(self, path: str) -> type[BaseModel]:
         """The first class in the hierarchy that has this field."""
         return _owner_of([model for model, _ in self.hierarchy or ()] or [self.model], path)

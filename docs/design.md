@@ -1,8 +1,8 @@
 # PyMarten design
 
 **Status:** in development. The document store and the event store are usable; the README shows how. Phase 2 lacks some
-suites, append notifications and partitioned tables. Phase 3 lacks identity sessions, joins, grouping and
-patching. `tests/parity/plan.toml` lists the suites that are ported in full.
+suites, append notifications and partitioned tables. Phase 3 lacks identity sessions, joins and
+grouping. `tests/parity/plan.toml` lists the suites that are ported in full.
 **Reference:** the released Marten 10.7.0 package, which the tests run. The source in `../marten` is commit `f066b68f7`,
 49 commits later, so it can describe fixes that 10.7.0 lacks. File paths below are relative to that repo.
 
@@ -507,6 +507,10 @@ the store and not to the model.
 Document writes also need care. Marten 10 no longer creates `mt_upsert_*` functions for documents
 (`docs/documents/storage.md`), so PyMarten generates equivalent SQL, including version checks.
 
+`session.patch(Order, id)` and `patch_where(Order, *conditions)` change parts of documents with Marten's own SQL
+functions, and then refresh the duplicated columns. The methods are those of .NET, except that `where=`, `key=` and
+`every=` replace overloads, and `remove_where` and `remove_key` have names of their own.
+
 **Deliberate differences from .NET Marten 10.7.0**
 
 | Topic | .NET | PyMarten | Why |
@@ -533,6 +537,9 @@ Document writes also need care. Marten 10 no longer creates `mt_upsert_*` functi
 | Rebuilding one document of a projection that is behind, without a daemon | From all events of the stream | As far as the projection is | The other events still need their side effects |
 | A version of a part of a composite projection | Ignored; that of the composite projection counts | Refused | It would have no effect |
 | Inline documents of a stream to which the daemon appends | Updated with the next save to that stream | Updated at once | They should not be out of date |
+| Patches that rename or duplicate a property that a document lacks | The save fails | The document stays as it is | Fixed in .NET after 10.7.0 |
+| Patches with a field of another type, a value the model would not accept, or the id | Written | Refused | The document could not be read afterwards |
+| Patches inside a dictionary, under a key with a dot | Change nothing | Refused | Fixed in .NET after 10.7.0, with a newer SQL function |
 
 A flag that is missing counts as not set, as in .NET, and `!=` leaves out missing values, as .NET 10.7.0 does.
 

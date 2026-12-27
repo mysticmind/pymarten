@@ -101,7 +101,7 @@ class JsonSerializer:
             case bytes():
                 return f'"{base64.b64encode(value).decode()}"'
             case Mapping():
-                return self._dump_object({self._dump_key(key): item for key, item in value.items()})
+                return self._dump_object({self.key_text(key): item for key, item in value.items()})
             case list() | tuple() | set() | frozenset():
                 return f"[{','.join(map(self.dumps, value))}]"
             case _:
@@ -167,7 +167,8 @@ class JsonSerializer:
         unknown = {**model.__dict__.get(_UNKNOWN, {}), **(model.__pydantic_extra__ or {})}
         return self._dump_object({**items, **{key: item for key, item in unknown.items() if key not in items}})
 
-    def _dump_key(self, key: object) -> str:
+    def key_text(self, key: object) -> str:
+        """The JSON form of a dictionary key."""
         match key:
             case Enum():
                 raise SerializationError("enum dictionary keys are not supported yet")

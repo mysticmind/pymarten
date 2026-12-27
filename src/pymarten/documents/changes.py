@@ -14,6 +14,7 @@ from psycopg.rows import tuple_row
 from pydantic import BaseModel
 
 from pymarten.documents.mapping import Concurrency, DocumentMapping
+from pymarten.documents.patching import Patch
 from pymarten.documents.query import Query, Reader, table_clause
 from pymarten.documents.storage import DocumentId, has_numeric_id, known_version, remember_version, set_id
 from pymarten.documents.table import DocumentTable
@@ -65,7 +66,14 @@ class DeleteWhere:
     deletion: Deletion
 
 
-type Change = WriteDocument | DeleteDocument | DeleteWhere
+@dataclass(frozen=True, slots=True)
+class PatchWhere:
+    query: Query[Any]
+    model: type[BaseModel]
+    patch: Patch[Any]
+
+
+type Change = WriteDocument | DeleteDocument | DeleteWhere | PatchWhere
 
 
 class DocumentChanges:
@@ -126,8 +134,10 @@ class DocumentChanges:
             for (kind, model), group in groupby(self._pending, key=_kind):
                 if kind == "where":
                     for change in group:
-                        assert isinstance(change, DeleteWhere)  # noqa: S101
-                        await self._delete_where(cursor, change)
+                        if isinstance(change, DeleteWhere):
+                            await self._delete_where(cursor, change)
+                        elif isinstance(change, PatchWhere) and change.patch:
+                            await self._patch(cursor, change)
                     continue
                 table = await self._reader.table(model)
                 changes = list(group)
@@ -234,6 +244,35 @@ class DocumentChanges:
             statement = sa.delete(target).where(*conditions)
         await cursor.execute(*self._reader.compile(statement, table.mapping))
 
+    async def _patch(self, cursor: AsyncCursor[Any], change: PatchWhere) -> None:
+        table = await self._reader.table(change.model)
+        mapping, metadata = table.mapping, self._metadata
+        target = table_clause(mapping, table.schema)
+        revisions = mapping.concurrency is Concurrency.REVISIONS
+        values = {
+            "data": change.patch.expression(table.schema),
+            "mt_last_modified": sa.func.transaction_timestamp(),
+            "mt_version": target.c.mt_version + sa.literal_column("1") if revisions else sa.literal(uuid7()),
+            "correlation_id": sa.literal(metadata.correlation_id, sa.String()),
+            "causation_id": sa.literal(metadata.causation_id, sa.String()),
+            "last_modified_by": sa.literal(metadata.last_modified_by, sa.String()),
+        }
+        statement = (
+            sa.update(target)
+            .values({column: value for column, value in values.items() if column in table.columns})
+            .where(*change.query.where_clauses(target, mapping))
+            .returning(target.c.id)
+        )
+        await cursor.execute(*self._reader.compile(statement, mapping))
+        if mapping.duplicated and (ids := [document_id for (document_id,) in await cursor.fetchall()]):
+            await cursor.execute(
+                table.refresh(self._reader.storage.serializer),
+                {
+                    "ids": ids,
+                    "tenant": self._reader.tenant_id,
+                },
+            )
+
 
 def _kind(change: Change) -> tuple[object, type[BaseModel]]:
     match change:
@@ -241,7 +280,7 @@ def _kind(change: Change) -> tuple[object, type[BaseModel]]:
             return change.write, type(change.document)
         case DeleteDocument():
             return ("delete", change.hard), change.model
-        case DeleteWhere():
+        case DeleteWhere() | PatchWhere():
             return "where", change.model
 
 

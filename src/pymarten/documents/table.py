@@ -253,6 +253,15 @@ class DocumentTable[T: Any]:
         where = f"{self._key} and {self._guard}" if self._guard else self._key
         return _sql(f"update {self.name} set {self._changes(excluded=False)} where {where} {self._returning}")
 
+    def refresh(self, serializer: JsonSerializer) -> sql.SQL:
+        """Copies fields of some documents to their duplicated columns again."""
+        changes = ", ".join(
+            f"{column} = {value_sql(self.mapping, path, serializer, self.schema)}"
+            for column, path in self.mapping.duplicated_columns.items()
+        ).replace("%", "%%")
+        tenant = "tenant_id = %(tenant)s and " if self.mapping.conjoined else ""
+        return _sql(f"update {self.name} set {changes} where {tenant}id = any(%(ids)s)")
+
     @cached_property
     def hard_delete(self) -> sql.SQL:
         return _sql(f"delete from {self.name} where {self._key}")
