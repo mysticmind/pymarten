@@ -2,6 +2,7 @@
 
 import re
 from dataclasses import dataclass, field
+from datetime import timedelta
 from enum import Enum, auto
 from typing import TYPE_CHECKING
 
@@ -109,6 +110,23 @@ class JsonOptions:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class LateEventDetection:
+    """Looks for events that turn up after daemons have gone on without them.
+
+    This happens if a transaction stays open for long, and the daemon was told not to wait for it with
+    `DaemonOptions.skip_live_gap_after` or `DocumentStore.advance_high_water_mark_to_latest`. Such an event is logged,
+    counted, and noted in `mt_high_water_late_events`. Async projections of single streams build the document again,
+    without side effects. Others and subscriptions cannot take in an event out of order. Meanwhile, `compact_stream`
+    refuses streams with events that could be late.
+    """
+
+    window: timedelta = timedelta(hours=1)
+    """How long to look, after the daemon has gone on."""
+    interval: timedelta = timedelta(seconds=10)
+    """How often to look."""
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class StoreOptions:
     schema: str = "public"
     stream_identity: StreamIdentity = StreamIdentity.GUID
@@ -147,6 +165,8 @@ class StoreOptions:
     """Where `store.events.cache_for_writing` keeps aggregates. By default, these are the 1000 last used ones."""
     telemetry: TelemetryOptions = field(default_factory=TelemetryOptions)
     """What to report to OpenTelemetry, if the application has set it up."""
+    late_events: LateEventDetection | None = None
+    """Whether to look for events that daemons have missed."""
     initial_data: tuple[Callable[[DocumentStore], Awaitable[None]], ...] = ()
     """What `DocumentStore.populate_initial_data` calls. These functions must not mind data that is already there."""
 

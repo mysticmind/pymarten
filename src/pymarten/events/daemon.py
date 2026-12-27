@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import random
 from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, field
@@ -10,6 +11,7 @@ from enum import Enum, auto
 from itertools import batched, chain
 from types import TracebackType
 from typing import Any, NamedTuple, Self, cast
+from uuid import UUID
 
 from psycopg import AsyncConnection, sql
 from psycopg.rows import DictRow, dict_row, scalar_row
@@ -32,6 +34,7 @@ from pymarten.events.document_events import find_events, slice_index_of
 from pymarten.events.flat_tables import TableProjection
 from pymarten.events.high_water import HighWaterDetector
 from pymarten.events.key_lookup import KeyLookup, open_lookups
+from pymarten.events.late_events import LateEventLog, OwedRepair
 from pymarten.events.model import Event
 from pymarten.events.natural_keys import LookupKey
 from pymarten.events.parking import (
@@ -76,13 +79,15 @@ from pymarten.events.tag_storage import TagStore
 from pymarten.events.tombstones import TombstoneWriter
 from pymarten.listeners import ChangeListener, ChangeLog, describe_saved
 from pymarten.naming import type_alias
-from pymarten.options import DEFAULT_TENANT
+from pymarten.options import DEFAULT_TENANT, StreamIdentity
 from pymarten.session import DocumentSession, ProjectionSession, SubscriptionSession
 from pymarten.telemetry import SessionSpan, ShardTelemetry
 
 logger = logging.getLogger(__name__)
 
 _LONGEST_RETRY = 60.0
+_PURGE_INTERVAL = 3600.0
+_PURGE_CHECK = timedelta(minutes=1)
 
 _LOAD = """
 select e.*, e.data::text as json from {events} e {filter}
@@ -120,6 +125,14 @@ class DaemonOptions:
     """How soon to look for events after finding none."""
     stale_gap_after: timedelta = timedelta(seconds=3)
     """How long to wait for missing events, before finding out whether they can still arrive."""
+    skip_live_gap_after: timedelta | None = None
+    """How long to wait for events that can still arrive. Without this, the daemon waits until they cannot.
+
+    Projections miss events that arrive even later, except for what `StoreOptions.late_events` does. It is better to let
+    PostgreSQL end such transactions, with `idle_in_transaction_session_timeout`.
+    """
+    skip_retention: timedelta | None = timedelta(days=7)
+    """How long to keep notes about gaps, and about the late events in them. `None` keeps them forever."""
     lock_id: int = 4444
     """Must be the same in all processes that share the work, and different in others."""
     drain_timeout: timedelta = timedelta(seconds=5)
@@ -262,7 +275,8 @@ class ProjectionDaemon:
             for name in [shard_name(projection)]
         ]
         lock_ids = [options.lock_id, *(shard.lock_id for shard in self._shards)]
-        self._high_water = HighWaterDetector(context, options.stale_gap_after, lock_ids)
+        self._high_water = HighWaterDetector(context, options.stale_gap_after, lock_ids, options.skip_live_gap_after)
+        self._late_events = LateEventLog(context)
         self._parking = ParkingLot(context)
         self._next_heartbeat = 0.0
         self._next_beat = 0.0
@@ -841,6 +855,7 @@ class ProjectionDaemon:
                 try:
                     async with asyncio.TaskGroup() as group:
                         group.create_task(self._watch())
+                        group.create_task(self._tend_skips())
                         for shard in self._shards:
                             group.create_task(self._work(connect, shard))
                 finally:
@@ -877,6 +892,64 @@ class ProjectionDaemon:
                 await self._forget_watcher()
             self._looked.set()
             await self._pause(delay.total_seconds())
+
+    async def _tend_skips(self) -> None:
+        """Look for events that the mark has passed, let projections take them in, and forget what is old."""
+        detection, retention = self._context.options.late_events, self._options.skip_retention
+        if detection is None and retention is None:
+            return
+        interval = (detection.interval if detection is not None else _PURGE_CHECK).total_seconds()
+        next_purge = 0.0
+        # Daemons of many databases take turns, as each keeps its place within the interval.
+        await self._pause(random.uniform(0, interval))  # noqa: S311
+        while not self._stopping.is_set():
+            now = asyncio.get_running_loop().time()
+            leads = bool(self._shards) and min(self._shards, key=lambda shard: shard.name).owned
+            try:
+                async with self._context.connect() as connection:
+                    if detection is not None:
+                        if leads:
+                            await self._late_events.find(connection, detection.window)
+                        await self._take_in_late_events(connection)
+                    if (
+                        leads
+                        and retention is not None
+                        and now >= next_purge
+                        and await self._late_events.exists(connection)
+                    ):
+                        next_purge = now + _PURGE_INTERVAL
+                        keep = max(retention, detection.window) if detection is not None else retention
+                        names = [shard.projection.name for shard in self._shards if _is_of_one_stream(shard.projection)]
+                        await self._late_events.purge(connection, names, keep, detects=detection is not None)
+            except Exception:
+                logger.exception("The daemon cannot look for late events, and will try again")
+            await self._pause(interval)
+
+    async def _take_in_late_events(self, connection: AsyncConnection[Any]) -> None:
+        """Build the documents again that lack a late event, for the projections that run here."""
+        shards = [shard for shard in self._shards if shard.owned and _is_of_one_stream(shard.projection)]
+        if not shards or not (late := await self._late_events.owed(connection, [s.projection.name for s in shards])):
+            return
+        for shard in shards:
+            projection = cast("AggregateSource[Any]", shard.projection)
+            handled = self._context.registry.aliases_of(tuple(projection.event_types))
+            streams: dict[tuple[str, str], list[OwedRepair]] = {}
+            for event in late:
+                if projection.name not in event.repaired:
+                    streams.setdefault((event.tenant_id, event.stream_id), []).append(event)
+            for (tenant, stream), events in streams.items():
+                sequences = [event.sequence for event in events]
+                if any(event.event_type in handled for event in events):
+                    guids = self._context.options.stream_identity is StreamIdentity.GUID
+                    try:
+                        await self.rebuild_identity(projection.name, UUID(stream) if guids else stream, tenant=tenant)
+                    except Exception:
+                        logger.exception(
+                            "%s cannot take in the late events %s, and will try again", shard.name, sequences
+                        )
+                        continue
+                    logger.info("%s has taken in the late events %s", shard.name, sequences)
+                await self._late_events.note_repaired(connection, projection.name, tenant, sequences)
 
     async def _seek_shards(self, watcher: AsyncConnection[Any]) -> None:
         for shard in self._shards:
@@ -1414,6 +1487,10 @@ def _parts(projection: Runnable | Subscription) -> list[str]:
     if not isinstance(projection, CompositeProjection):
         return []
     return [shard_name(_Part(member.name, projection.version)) for member in members_of(projection)]
+
+
+def _is_of_one_stream(projection: Runnable | Subscription) -> bool:
+    return isinstance(projection, AggregateSource) and projection.grouping is None
 
 
 def _count_skipped(log: ChangeLog) -> int:

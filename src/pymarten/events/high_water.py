@@ -22,6 +22,7 @@ logger = logging.getLogger(__name__)
 
 HIGH_WATER_MARK = "HighWaterMark"
 _FENCE = "HighWaterAllocationFence"
+_STUCK = "HighWaterStuckGap"
 _STEP = 10_000
 
 # The time is that of the start of the statement, so it is never later than the reading of the sequence. The fence is
@@ -66,7 +67,7 @@ _SKIP = "select {skip}(%(mark_name)s, %(target)s, %(mark)s)"
 
 # What was missing when it was skipped, so that .NET can notice if it turns up after all.
 _EXPLAIN_SKIP = """
-update {skips} set reason = 'Proven', gaps = (
+update {skips} set reason = %(reason)s, gaps = (
     select coalesce(array_agg(bound.number order by gap.low, bound.place), '{{}}'::bigint[])
     from (select previous + 1 as low, seq_id - 1 as high
           from (select seq_id, coalesce(lag(seq_id) over (order by seq_id), %(mark)s::bigint) as previous
@@ -75,6 +76,21 @@ update {skips} set reason = 'Proven', gaps = (
           where seq_id - previous > 1) as gap
     cross join lateral (values (gap.low, 0), (gap.high, 1)) as bound (number, place))
 where ending_sequence = %(target)s and tenant_id = '' and starting_sequence = %(mark)s and gaps is null
+"""
+
+_RECORD_SKIP = """
+insert into {skips} (ending_sequence, tenant_id, starting_sequence) values (%(target)s, '', %(mark)s)
+on conflict (ending_sequence, tenant_id) do nothing
+"""
+
+# Since when the mark has not moved, whatever daemon has noticed it.
+_REMEMBER_STUCK = """
+insert into {progression} as p (name, last_seq_id, last_updated)
+values (%(stuck_name)s, %(mark)s, transaction_timestamp())
+on conflict (name) do update set
+    last_updated = case when p.last_seq_id = excluded.last_seq_id then p.last_updated else excluded.last_updated end,
+    last_seq_id = excluded.last_seq_id
+returning transaction_timestamp() - p.last_updated > %(limit)s::interval
 """
 
 _OBSERVE = "select clock_timestamp() as since, pg_snapshot_xmax(pg_current_snapshot())::text::bigint as xmax"
@@ -178,8 +194,15 @@ class _Gap:
 class HighWaterDetector:
     """Moves the mark forward. Any number of daemons can do so at once, because each only relies on what it saw."""
 
-    def __init__(self, context: EventStoreContext, stale_after: timedelta, lock_ids: list[int]) -> None:
+    def __init__(
+        self,
+        context: EventStoreContext,
+        stale_after: timedelta,
+        lock_ids: list[int],
+        skip_live_after: timedelta | None = None,
+    ) -> None:
         self._stale_after = stale_after
+        self._skip_live_after = skip_live_after
         self._database = context.uri
         self._gap: _Gap | None = None
         self._readings: deque[tuple[datetime, int]] = deque(maxlen=128)
@@ -187,6 +210,7 @@ class HighWaterDetector:
         self._values: dict[str, Any] = {
             "mark_name": HIGH_WATER_MARK,
             "fence_name": _FENCE,
+            "stuck_name": _STUCK,
             "lock_ids": lock_ids,
             "events": self._events,
             "step": _STEP,
@@ -253,6 +277,9 @@ class HighWaterDetector:
             if not seen.would_advance:
                 return HighWaterAdvance(AdvanceOutcome.ALREADY_THERE, seen.mark, seen.mark, 0)
             mark = await self._scalar(connection, _ADVANCE, mark=seen.ceiling)
+            if seen.missing:
+                await self._execute(connection, _RECORD_SKIP, mark=seen.mark, target=seen.ceiling)
+                await self._execute(connection, _EXPLAIN_SKIP, mark=seen.mark, target=seen.ceiling, reason="Manual")
             return HighWaterAdvance(AdvanceOutcome.ADVANCED, seen.mark, mark, seen.missing)
 
     async def advance(self, connection: AsyncConnection[Any], to: int) -> None:
@@ -263,7 +290,11 @@ class HighWaterDetector:
         fences = [moment for moment, allocated in self._readings if allocated <= gap.mark]
         fence = max([*fences, *([stored_fence] if stored_fence else [])], default=None)
         candidates = await self._scalar(connection, _CANDIDATES, since=gap.since, xmax=gap.xmax, fence=fence)
-        if candidates:
+        reason = "Proven"
+        if candidates and self._skip_live_after is not None:
+            too_long = await self._scalar(connection, _REMEMBER_STUCK, mark=gap.mark, limit=self._skip_live_after)
+            reason = "LiveTransaction" if too_long else reason
+        if candidates and reason == "Proven":
             logger.warning(
                 "The daemon waits for a gap after event %s, which %s open transactions could still fill, since %s",
                 gap.mark,
@@ -271,11 +302,11 @@ class HighWaterDetector:
                 gap.since,
             )
             return gap.mark
-        # Every number that was drawn by then has now been committed, or never will be.
-        logger.warning("The daemon skips a gap after event %s, up to %s at most", gap.mark, gap.ceiling)
+        # Every number that was drawn by then has now been committed, or never will be, if this is proven.
+        logger.warning("The daemon skips a gap after event %s, up to %s at most (%s)", gap.mark, gap.ceiling, reason)
         async with connection.transaction():
             mark = await self._scalar(connection, _SKIP, mark=gap.mark, target=gap.ceiling)
-            await self._execute(connection, _EXPLAIN_SKIP, mark=gap.mark, target=gap.ceiling)
+            await self._execute(connection, _EXPLAIN_SKIP, mark=gap.mark, target=gap.ceiling, reason=reason)
         self._gap = None
         return mark
 

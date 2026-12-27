@@ -599,7 +599,7 @@ class EventStore(QueryEventStore):
         if (snapshot := await aggregator.fold(self._session, events)) is None:
             return False
         async with self._connection() as connection:
-            await check_progress(self._context, connection, aggregate_type, last)
+            await check_progress(self._context, connection, aggregate_type, events)
         if archive is not None:
             await archive(self._writer, events)
         origin = {"previous_stream_id" if isinstance(stream_id, UUID) else "previous_stream_key": stream_id}

@@ -430,6 +430,10 @@ Stored events can be changed when they must be: `store.apply_event_data_masking`
 `store.rewrite_stored_events` stores old events as they would be stored today, and `session.events.overwrite_event`
 corrects a single one.
 
+A daemon does not go past an event that is still being saved. If you let it, with `DaemonOptions(skip_live_gap_after=...)`
+or `store.advance_high_water_mark_to_latest()`, then also set `StoreOptions(late_events=LateEventDetection())`. The daemon
+then looks for such events, logs them, and builds the documents of their streams again.
+
 ## Listening to changes
 
 A `SessionListener` learns what sessions save, and can add to it first. A `ChangeListener` does the same for the daemon:

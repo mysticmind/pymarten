@@ -186,6 +186,19 @@ class CompactingTooEarlyError(MartenError):
         self.behind = behind
 
 
+class OpenSkipError(MartenError):
+    """Compacting would delete events that async projections may have missed, before a daemon has looked for them."""
+
+    def __init__(self, stream_id: StreamId, sequences: Sequence[int], starting: int, ending: int) -> None:
+        super().__init__(
+            f"Stream {str(stream_id)!r} cannot be compacted yet: its events {', '.join(map(str, sequences))} may have"
+            f" been committed after daemons had gone from {starting} to {ending} without them. A daemon stops looking"
+            " for such events after the time set by LateEventDetection.window"
+        )
+        self.stream_id = stream_id
+        self.sequences = tuple(sequences)
+
+
 class ParkedLimitReachedError(MartenError):
     """So many documents of a projection failed that the projection itself must be wrong. It stops instead."""
 

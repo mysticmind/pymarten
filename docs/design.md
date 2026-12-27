@@ -642,6 +642,8 @@ row has not changed, and both use the same advisory locks to divide the work. Th
 - One transaction holds a batch of events, its documents and the progress. So each event is applied exactly once.
 - The high-water mark waits at a gap for as long as an open transaction could fill it, with the evidence .NET uses. It also
   waits for every prepared transaction in the database, because one can have drawn a number without leaving a trace.
+- What was missing when the mark went on is noted as in .NET. With `late_events`, the daemon with the first shard looks for
+  events that turn up there, and each daemon repairs its own projections of single streams. The other side can do either.
 - A projection that fails parks the document, with the rows and rules of .NET. What is parked is read from
   the database for each batch, so either side can park, replay and discard.
 - **A .NET daemon in Solo mode takes no locks, and remembers what is parked.** Replay or discard there while it runs, or

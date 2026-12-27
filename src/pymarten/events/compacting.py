@@ -1,14 +1,16 @@
 """Replaces the events of a stream by a snapshot of its aggregate."""
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
 from psycopg import AsyncConnection, AsyncCursor, sql
 from pydantic import BaseModel
 
-from pymarten.errors import CompactingTooEarlyError, StreamId
+from pymarten.errors import CompactingTooEarlyError, OpenSkipError, StreamId
 from pymarten.events.base import shard_name
 from pymarten.events.context import EventStoreContext
+from pymarten.events.late_events import LateEventLog
 from pymarten.events.model import Event
 from pymarten.events.projections import AggregateSource
 
@@ -41,9 +43,18 @@ async def write_compaction(
 
 
 async def check_progress(
-    context: EventStoreContext, connection: AsyncConnection[Any], aggregate_type: type[BaseModel], last: Event[Any]
+    context: EventStoreContext,
+    connection: AsyncConnection[Any],
+    aggregate_type: type[BaseModel],
+    events: Sequence[Event[Any]],
 ) -> None:
     """Refuse to delete events that an async projection or subscription still has to see."""
+    last = events[-1]
+    if context.options.late_events is not None:
+        sequences = [event.sequence for event in events]
+        skip = await LateEventLog(context).open_skip_of(connection, sequences, last.tenant_id)
+        if skip is not None:
+            raise OpenSkipError(last.stream_id, skip.sequences, skip.starting_sequence, skip.ending_sequence)
     names = [
         shard_name(projection)
         for projection in context.projections.asynchronous

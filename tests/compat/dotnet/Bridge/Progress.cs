@@ -33,6 +33,15 @@ public static class Progress
             opts.DisableNpgsqlLogging = true;
             opts.Events.AddEventType<WeightMeasured>();
             opts.Projections.Snapshot<Weighing>(SnapshotLifecycle.Async);
+            if (request.Start == "look")
+            {
+                opts.Projections.EnableLateEventDetection = true;
+                opts.Projections.LateEventProbeInterval = TimeSpan.FromMilliseconds(100);
+                opts.Projections.StaleSequenceThreshold = TimeSpan.FromMilliseconds(200);
+                opts.Projections.SkipStaleGapsDespiteLiveTransactionsAfter = TimeSpan.FromMilliseconds(300);
+                opts.Projections.SlowPollingTime = opts.Projections.FastPollingTime = TimeSpan.FromMilliseconds(50);
+            }
+
             opts.Projections.Errors.ApplyErrors = JasperFx.Events.Daemon.ProjectionErrorAction.Pause;
         });
         switch (request.Start)
@@ -59,6 +68,15 @@ public static class Progress
                         TimeSpan.FromSeconds(request.TimeoutSeconds));
                     // The reason is written shortly after the daemon knows.
                     await Task.Delay(500);
+                    await daemon.StopAllAsync();
+                }
+
+                return new JsonObject();
+            case "look":
+                using (var daemon = await store.BuildProjectionDaemonAsync())
+                {
+                    await daemon.StartAllAsync();
+                    await Task.Delay(TimeSpan.FromSeconds(request.RunSeconds));
                     await daemon.StopAllAsync();
                 }
 

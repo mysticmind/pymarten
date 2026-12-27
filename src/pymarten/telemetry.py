@@ -173,6 +173,12 @@ def high_water_span(database: str) -> Iterator[Span]:
         yield span
 
 
+def note_late_event(event_type: str, tenant: str, reason: str) -> None:
+    """Count an event that was committed where the high water mark had already passed."""
+    attributes = {"event.type": event_type, "tenant.id": tenant, "skip.reason": reason}
+    _counter("marten.daemon.late_events", "events").add(1, attributes)
+
+
 def note_high_water(status: str, sequence: int, mark: int, skipped_from: int | None = None) -> None:
     tags: Mapping[str, str | int] = {"sequence": sequence, "status": status, "current.mark": mark}
     span = trace.get_current_span()
