@@ -2,7 +2,7 @@
 
 import asyncio
 import random
-from collections.abc import Iterable, Sequence
+from collections.abc import Awaitable, Iterable, Sequence
 from dataclasses import replace
 from string.templatelib import Template
 from typing import Any, overload, override
@@ -107,6 +107,38 @@ class QuerySession:
         for document_id in ids:
             check_id(self._reader.storage.registry.mapping_for(model), document_id)
         return await self._reader.load(model, ids)
+
+    async def check_exists(self, model: type[BaseModel], document_id: DocumentId) -> bool:
+        """Whether there is a document with this id, without loading it. As in `load`, it can be soft-deleted."""
+        check_id(self._reader.storage.registry.mapping_for(model), document_id)
+        return await self._reader.exists(model, document_id)
+
+    @overload
+    async def batch[A, B](self, a: Awaitable[A], b: Awaitable[B], /) -> tuple[A, B]: ...
+    @overload
+    async def batch[A, B, C](self, a: Awaitable[A], b: Awaitable[B], c: Awaitable[C], /) -> tuple[A, B, C]: ...
+    @overload
+    async def batch[A, B, C, D](
+        self, a: Awaitable[A], b: Awaitable[B], c: Awaitable[C], d: Awaitable[D], /
+    ) -> tuple[A, B, C, D]: ...
+    @overload
+    async def batch[A, B, C, D, E](
+        self, a: Awaitable[A], b: Awaitable[B], c: Awaitable[C], d: Awaitable[D], e: Awaitable[E], /
+    ) -> tuple[A, B, C, D, E]: ...
+    @overload
+    async def batch[T](self, *reads: Awaitable[T]) -> tuple[T, ...]: ...
+    async def batch(self, *reads: Awaitable[Any]) -> tuple[Any, ...]:
+        """Do several reads of this session at once, to save round trips to the database::
+
+            customer, orders, count = await session.batch(
+                session.load(Customer, customer_id),
+                session.query(Order).where(o.customer_id == customer_id).to_list(),
+                session.query(Order).count(),
+            )
+
+        If one of them fails, they all do.
+        """
+        return tuple(await self._connection.batch(reads))
 
     def query[T: BaseModel](self, model: type[T]) -> Query[T]:
         """Search the documents of one type. Use `fields` to refer to their fields."""
@@ -294,6 +326,8 @@ class DocumentSession(QuerySession):
 
         If it fails, nothing is written and the changes stay.
         """
+        if self._connection.is_batching:
+            raise ConfigurationError("a batch is for reading, so save the session after it")
         listeners = self._listeners if self._is_pending else ()
         for listener in listeners:
             await listener.before_save_changes(self)

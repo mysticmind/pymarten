@@ -9,7 +9,7 @@ from uuid import UUID
 
 import sqlalchemy as sa
 from psycopg import sql
-from psycopg.rows import tuple_row
+from psycopg.rows import scalar_row, tuple_row
 from pydantic import BaseModel
 from sqlalchemy.dialects.postgresql import JSONB
 
@@ -79,6 +79,13 @@ class Reader:
         async with self.connection() as connection, connection.cursor(row_factory=tuple_row) as cursor:
             await cursor.execute(table.load, {"ids": ids, "tenant": self.tenant_id})
             return [self.read(table, row) for row in await cursor.fetchall()]
+
+    async def exists(self, model: type[BaseModel], document_id: DocumentId) -> bool:
+        table = await self.table(model)
+        query = sql.SQL("select exists({})").format(table.load)
+        async with self.connection() as connection, connection.cursor(row_factory=scalar_row) as cursor:
+            await cursor.execute(query, {"ids": [document_id], "tenant": self.tenant_id})
+            return bool(await cursor.fetchone())
 
     def compile(
         self, statement: sa.ClauseElement, contents: DocumentMapping[Any] | RecordSource

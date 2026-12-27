@@ -97,11 +97,12 @@ asyncio.run(main())
 | To | Write |
 |---|---|
 | Save | `session.store(doc)`, or `insert` and `update` to insist that it is new or exists |
-| Read by id | `await session.load(Customer, id)`, `load_many(Customer, ids)` |
+| Read by id | `await session.load(Customer, id)`, `load_many(Customer, ids)`, `check_exists(Customer, id)` |
 | Delete | `session.delete(doc)`, `delete(Customer, id)`, `delete_where(Customer, c.city == "Pune")` |
 | Search | `session.query(Customer).where(...).order_by(...).limit(...)`, then `to_list()`, `first()`, `one()`, `count()`, `exists()`, `to_page(1, size=20)`, `sum(...)` |
 | Pick values | `.select(c.name, c.city).distinct()` |
 | Use SQL | ``await session.query_sql(Customer, t"where d.data ->> 'City' = {city}")`` |
+| Read several things at once | `customer, count = await session.batch(session.load(Customer, id), session.query(Order).count())`, in one trip to the database |
 
 Conditions are SQLAlchemy expressions: `==`, `<`, `in_`, `is_(None)`, `contains`, `istartswith`, `sqlalchemy.or_(...)`,
 `~condition`. Reach into nested objects with `c.address.city`, and into lists with

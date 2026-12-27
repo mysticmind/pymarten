@@ -1,7 +1,4 @@
-"""Ports ``FetchForWritingCompliance`` for live aggregates, and ``AlwaysEnforceConsistencyCompliance``.
-
-Batched queries are not written yet.
-"""
+"""Ports ``FetchForWritingCompliance`` for live aggregates, and ``AlwaysEnforceConsistencyCompliance``."""
 
 import asyncio
 from uuid import uuid4

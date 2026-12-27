@@ -316,6 +316,7 @@ Marten's names are kept, in Python form, so its documentation still helps PyMart
 | `session.Store(order)`, `Insert`, `Update`, `Delete` | `session.store(order)`, `insert`, `update`, `delete` |
 | `session.SaveChangesAsync()` | `await session.save_changes()` |
 | `session.Events.StartStream<Order>(id, e)` | `session.events.start_stream(id, e, aggregate=Order)` |
+| `session.CreateBatchQuery()`, then `batch.Load<Order>(id)`, then `batch.Execute()` | `await session.batch(session.load(Order, id), ...)` |
 | `session.Events.FetchForWriting<Order>(id)` | `await session.events.fetch_for_writing(Order, id)` |
 | `session.Events.FetchForExclusiveWriting<Order>(id)` | `await session.events.fetch_for_exclusive_writing(Order, id)` |
 | `session.Events.FetchLatest<Order>(id)` | `await session.events.fetch_latest(Order, id)` |
