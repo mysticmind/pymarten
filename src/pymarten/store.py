@@ -63,6 +63,7 @@ from pymarten.events.tombstones import TombstoneWriter
 from pymarten.listeners import SessionListener
 from pymarten.metadata import SessionMetadata
 from pymarten.options import DEFAULT_TENANT, AutoCreate, StoreOptions, TenancyStyle
+from pymarten.row_security import access_of, apply_access, current_settings
 from pymarten.schema.storage import MartenStorage, update_event_store
 from pymarten.schema.tenants import registered_tenants
 from pymarten.schema.validation import EventSchema, inspect_schema
@@ -398,9 +399,15 @@ class DocumentStore:
         _, storage, _ = self._require_open()
         own_tenant = self._tenant(tenant)
         async with self._bulk_connection(connection) as own:
+            settings = sorted(self.documents.tenant_settings)
+            before = await current_settings(own, settings) if connection is not None else ()
             with self._connection(own_tenant) as reads:
-                insert = BulkInsert(DocumentChanges(Reader(storage, reads, own_tenant), SessionMetadata()), own, mode)
-                return sum([await insert.add(batch) async for batch in batches(documents)])
+                reader = Reader(storage, reads, own_tenant).of_tenants((own_tenant,))
+                await apply_access(own, access_of(settings, (own_tenant,)))
+                insert = BulkInsert(DocumentChanges(reader, SessionMetadata()), own, mode)
+                count = sum([await insert.add(batch) async for batch in batches(documents)])
+            await apply_access(own, before)
+            return count
 
     async def bulk_insert_streams(
         self,

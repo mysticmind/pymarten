@@ -13,6 +13,7 @@ from pymarten.errors import NO_PARTITION, ConfigurationError, SchemaMismatchErro
 from pymarten.naming import MAX_IDENTIFIER
 from pymarten.options import DEFAULT_TENANT, AutoCreate, StoreOptions
 from pymarten.partitioning import ManagedTenantPartitions
+from pymarten.row_security import access_of, apply_access, settings_in_use
 from pymarten.schema.migration import SchemaPart, bring_up_to_date
 from pymarten.schema.partitions import BY_TENANT, EVENT_TABLES, listed_values, tenant_sequence
 from pymarten.schema.snapshot import TEMPORARY
@@ -270,6 +271,7 @@ async def delete_tenant(connection: AsyncConnection[Any], options: StoreOptions,
         for schema in tenant_registry(options):
             table = sql.Identifier(schema, TENANTS_TABLE)
             await connection.execute(sql.SQL("delete from {} where partition_value = %s").format(table), (tenant,))
+    await apply_access(connection, access_of(await settings_in_use(connection, options.schema), (tenant,)))
     for name in tables:
         await _delete_rows(connection, options, name, [tenant])
     if options.partition_events_by_tenant and tables:

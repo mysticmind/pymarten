@@ -56,7 +56,8 @@ class BulkInsert:
 
     async def _store(self, table: DocumentTable[Any], changes: list[WriteDocument]) -> int:
         async with self._connection.cursor() as cursor:
-            if self._mode is BulkInsertMode.INSERTS_ONLY and table.mapping.moving_column is None:
+            copies = table.mapping.moving_column is None and table.mapping.tenant_setting is None
+            if self._mode is BulkInsertMode.INSERTS_ONLY and copies:
                 with refusals(table.mapping, changes[0].tenant):
                     await self._copy(cursor, sql.SQL(table.name), table, changes)
                 return len(changes)
@@ -68,7 +69,8 @@ class BulkInsert:
                 )
             await self._copy(cursor, staging, table, changes)
             if self._mode is BulkInsertMode.INSERTS_ONLY:
-                # PostgreSQL does not notice if the other one is in another partition.
+                # PostgreSQL does not notice if the other one is in another partition, and cannot copy to a table with
+                # row level security.
                 await cursor.execute(table.find_present.format(staging=staging))
                 if present := await cursor.fetchone():
                     raise DocumentAlreadyExistsError(table.mapping.model, present[0])
@@ -88,6 +90,8 @@ class BulkInsert:
                         await cursor.execute(preparation.format(staging=staging))
                 await cursor.execute(merge.format(staging=staging))
             stored = cursor.rowcount
+            if self._mode is BulkInsertMode.INSERTS_ONLY and stored < len(changes):  # Somebody was faster.
+                raise DocumentAlreadyExistsError(table.mapping.model, self._changes.id_of(changes[0].document))
             await cursor.execute(sql.SQL("truncate {}").format(staging))
             return stored
 

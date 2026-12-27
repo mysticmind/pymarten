@@ -17,6 +17,7 @@ from pymarten.metadata import OPTIONAL_METADATA, Metadata
 from pymarten.naming import MAX_IDENTIFIER, type_alias
 from pymarten.options import DEFAULT_TENANT, StoreOptions, TenancyStyle
 from pymarten.partitioning import BY_DELETION, ManagedTenantPartitions, Partitions, RollingPartitions
+from pymarten.row_security import tenant_setting
 
 
 class _BigInt:
@@ -243,6 +244,8 @@ class DocumentMapping[T: BaseModel]:
     binary_field: str | None = None
     """The field that has a column of its own, and is not in the JSON."""
     partitions: Partitions | None = None
+    tenant_setting: str | None = None
+    """What the policy of the table compares the tenant with, if there is row level security."""
 
     @property
     def root(self) -> type[BaseModel]:
@@ -405,6 +408,9 @@ class DocumentRegistry:
     def __init__(self, options: StoreOptions) -> None:
         self._options = options
         self._mappings: dict[type[BaseModel], DocumentMapping[Any]] = {}
+        own = tenant_setting(options.row_level_security)
+        self.tenant_settings: set[str] = {own} if own else set()
+        """Those that sessions tell PostgreSQL their tenant with."""
         self._subclasses: dict[type[BaseModel], DocumentMapping[Any]] = {}
         self._projected: dict[type[BaseModel], int] = {}
         """The documents that projections write, with the version of the projection."""
@@ -473,6 +479,7 @@ class DocumentRegistry:
         subclasses: Iterable[type[T]] | Mapping[type[T], str | None] | None = None,
         foreign_keys: Iterable[ForeignKey] = (),
         partition_by: Partitions | Literal[Metadata.DELETED] | FromStore | None = FromStore.VALUE,
+        row_level_security: bool | str | None = None,
     ) -> None:
         """Choose how a document type is stored. The settings must match those of any .NET store on the same database.
 
@@ -493,6 +500,7 @@ class DocumentRegistry:
         - `partition_by` splits the table, so that queries for some values only look at a part of it. The field gets a
           column of its own. `Metadata.DELETED` keeps deleted documents apart. For multi-tenant types, the default is
           what `StoreOptions.partition_tenants` says, and `None` makes an exception.
+        - `row_level_security` makes an exception from `StoreOptions.row_level_security`.
         """
         if model in self._mappings or model in self._subclasses:
             raise ConfigurationError(f"{model.__name__} is already registered or in use")
@@ -579,7 +587,10 @@ class DocumentRegistry:
             foreign_keys=foreign_keys,
             not_indexed=frozenset(not_indexed),
             partitions=partitions,
+            tenant_setting=self._tenant_setting(model, row_level_security, tenancy or self._options.tenancy),
         )
+        if mapping.tenant_setting:
+            self.tenant_settings.add(mapping.tenant_setting)
         if len(mapping.table) > MAX_IDENTIFIER:
             raise ConfigurationError(f"{mapping.table} is too long for a table name; give {model.__name__} an alias")
         for other in self._mappings.values():
@@ -600,6 +611,15 @@ class DocumentRegistry:
         if isinstance(given, ManagedTenantPartitions) and given != self._options.partition_tenants:
             raise ConfigurationError("ManagedTenantPartitions are for StoreOptions.partition_tenants")
         return BY_DELETION if given is Metadata.DELETED else given
+
+    def _tenant_setting(self, model: type[BaseModel], given: bool | str | None, tenancy: TenancyStyle) -> str | None:
+        if tenancy is not TenancyStyle.CONJOINED:
+            if given:
+                raise ConfigurationError(f"{model.__name__} is not multi-tenant, so it has no row level security")
+            return None
+        if given is None or given is True:
+            return tenant_setting(self._options.row_level_security) or tenant_setting(given or False)
+        return tenant_setting(given)
 
     def _hierarchy[T: BaseModel](
         self, model: type[T], subclasses: Iterable[type[T]] | Mapping[type[T], str | None]

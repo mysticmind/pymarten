@@ -28,6 +28,7 @@ from pymarten.metadata import Metadata
 from pymarten.naming import MAX_IDENTIFIER, shorten
 from pymarten.options import AutoCreate, StoreOptions
 from pymarten.partitioning import ManagedTenantPartitions, PartitionOwner
+from pymarten.row_security import policy_statements
 from pymarten.schema.creation import document_functions, numeric_ids, table_exists
 from pymarten.schema.migration import Reference, SchemaPart, bring_up_to_date
 from pymarten.schema.partitions import create_partitioned
@@ -163,6 +164,8 @@ def document_table(
         by = f"{partitions.strategy} ({mapping.partition_column})"
         create = create_partitioned(TEMPORARY, mapping.table, body, by, bounds)
 
+    if mapping.tenant_setting:
+        create = (*create, *policy_statements(table, mapping.tenant_setting))
     references = tuple(_reference(registry, mapping, key, serializer) for key in mapping.foreign_keys)
     if len({reference.name for reference in references}) < len(references):
         raise ConfigurationError(f"two foreign keys of {mapping.model.__name__} have the same name; give one another")

@@ -89,6 +89,8 @@ class QuerySession:
         scope: TenantScope | None = None,
         tracking: Tracking = Tracking.NONE,
     ) -> None:
+        tenants = (tenant_id,) if scope is None else scope.tenants
+        connection = connection.for_tenants(tenants, storage.registry.tenant_settings)
         self._connection = connection
         self._tenant_id = tenant_id
         self._listeners = tuple(listeners)

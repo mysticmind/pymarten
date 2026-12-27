@@ -309,6 +309,18 @@ What .NET does with a database per tenant, and so does PyMarten:
   Npgsql has, and refuses to write settings that only libpq has.
 - There is no default tenant. A disabled tenant is refused with an error of its own.
 
+Row level security (`row_level_security`) uses the policy, setting and names of .NET, so both sides can share it. What
+differs is how sessions use it:
+
+- The setting only lasts for a transaction. .NET sets it for the connection, and resets it afterwards.
+- Every setting that a document type names is set, not only that of the store.
+- The changes of `for_tenant` are saved as the tenant that they are for. A query for several tenants fails unless the
+  role may see all rows. In .NET, the rows of others are missing.
+- PostgreSQL cannot `COPY` to such a table, so `bulk_insert` always goes through a temporary one. `rebuild` truncates the
+  table, because no tenant can see all rows.
+- While a table is changed, its owner is exempt from the policy. Otherwise, rows that have to move would be lost.
+- As in .NET, a store without this setting removes the policy when it updates the schema.
+
 `DatabasePool` is the sharded tenancy of .NET:
 
 - `mt_database_pool` and `mt_tenant_assignments` are the same tables, and both sides take the advisory lock 41730001 while

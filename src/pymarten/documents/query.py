@@ -94,6 +94,11 @@ class Reader:
         self.loaded(document)
         return document
 
+    def of_tenants(self, tenants: tuple[str, ...] | None) -> Reader:
+        """For a query about these tenants, or about all."""
+        connection = self.connection.for_tenants(tenants, self.storage.registry.tenant_settings)
+        return self if connection is self.connection else replace(self, connection=connection)
+
     @property
     def untracked(self) -> Reader:
         """For what must come from the database, or belongs to another tenant."""
@@ -372,7 +377,7 @@ class BaseQuery[T]:
         """Every result."""
         source = await self._open()
         statement = self._ordered()._statement(source, self._columns(source))
-        rows = await self._reader.fetch(statement, source.contents, self._settings)
+        rows = await self._reader.of_tenants(self._tenants).fetch(statement, source.contents, self._settings)
         return await self._read_all(source, rows)
 
     async def to_page(self, number: int, size: int) -> Page[T]:
@@ -588,7 +593,7 @@ class BaseQuery[T]:
         if columns is None:
             return await query.to_list()
         source = await self._open()
-        return await self._reader.fetch(query._statement(source, columns), source.contents)
+        return await self._reader.of_tenants(self._tenants).fetch(query._statement(source, columns), source.contents)
 
     async def _aggregate(self, value: sa.ColumnElement[Any] | None, function: sa.ColumnElement[Any]) -> Any:  # noqa: ANN401
         """Apply a function to the results, after any limit and offset."""
@@ -602,7 +607,9 @@ class BaseQuery[T]:
         else:
             columns = [sa.literal_column("1").label("value")]
         rows = query._statement(source, columns).subquery("results")
-        [[result]] = await self._reader.fetch(sa.select(function).select_from(rows), source.contents)
+        [[result]] = await self._reader.of_tenants(self._tenants).fetch(
+            sa.select(function).select_from(rows), source.contents
+        )
         if value is not None and isinstance(value, Field) and result is not None:
             return self._convert(value, result)
         return result

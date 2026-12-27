@@ -19,7 +19,10 @@ public static class Migrations
         if (Has("only_events")) return;
 
         if (Has("tenants")) opts.Policies.AllDocumentsAreMultiTenanted();
+        if (Has("secured")) opts.UseRowLevelSecurity();
         var crate = opts.Schema.For<Crate>();
+        if (Has("other_setting")) crate.UseRowLevelSecurity("app.org_id");
+        if (Has("exception")) crate.DisableRowLevelSecurity();
         if (Has("soft_deleted")) crate.SoftDeleted();
         if (Has("optimistic")) crate.UseOptimisticConcurrency(true);
         if (Has("revisions")) crate.UseNumericRevisions(true);

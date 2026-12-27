@@ -82,6 +82,7 @@ from pymarten.events.tombstones import TombstoneWriter
 from pymarten.listeners import ChangeListener, ChangeLog, describe_saved
 from pymarten.naming import type_alias
 from pymarten.options import DEFAULT_TENANT, StreamIdentity
+from pymarten.row_security import access_of, apply_access, is_restricted
 from pymarten.schema.tenants import hold_tenant
 from pymarten.session import DocumentSession, ProjectionSession, SubscriptionSession
 from pymarten.telemetry import SessionSpan, ShardTelemetry
@@ -591,8 +592,15 @@ class ProjectionDaemon:
         if isinstance(projection, TableProjection):
             names.append(projection.location(self._context.options.schema))
         own = sql.SQL("" if tenant is None else " where tenant_id = %(tenant)s")
+        settings = self._storage.registry.tenant_settings
+        if tenant is not None:
+            await apply_access(connection, access_of(settings, (tenant,)))
         for name in names:
-            await connection.execute(sql.SQL("delete from {}{}").format(name, own), {"tenant": tenant})
+            query = sql.SQL("delete from {}{}").format(name, own)
+            if settings and tenant is None and await is_restricted(connection, name):
+                # No policy lets rows of all tenants through, but this does not ask any.
+                query = sql.SQL("truncate {}").format(name)
+            await connection.execute(query, {"tenant": tenant})
         await forget_dead_letters(self._context, connection, projection.name, tenant=tenant)
 
     async def rebuild_identity(

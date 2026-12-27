@@ -205,29 +205,38 @@ class DocumentChanges:
         """Write the changes in the caller's transaction."""
         self._given.clear()
         async with connection.cursor(row_factory=tuple_row) as cursor:
-            # Neighbours that use the same SQL are sent together.
-            for (_, model), group in groupby(self.in_order(), key=_kind):
-                if model is None:
-                    for change in group:
-                        if isinstance(change, DeleteWhere):
-                            await self._delete_where(cursor, change)
-                        elif isinstance(change, PatchWhere) and change.patch:
-                            await self._patch(cursor, change)
-                        elif isinstance(change, RunSql):
-                            await cursor.execute(change.statement)
-                    continue
-                table = await self._reader.storage.table(model)
-                changes = list(group)
-                writes = [change for change in changes if isinstance(change, WriteDocument)]
-                if writes:
-                    await self._write(cursor, table, writes)
-                else:
-                    deletes = [change for change in changes if isinstance(change, DeleteDocument)]
-                    query = table.hard_delete if deletes[0].hard else table.delete
-                    values = [{"id": change.id, "tenant": change.tenant} for change in deletes]
-                    if table.forget_old and not deletes[0].hard:
-                        await cursor.executemany(table.forget_old, values)
-                    await cursor.executemany(query, values)
+            settings = self._reader.storage.registry.tenant_settings
+            for tenant, changes in groupby(self.in_order(), key=self._tenant_of if settings else lambda _: ""):
+                async with self._reader.of_tenants((tenant,)).connection.acting():
+                    await self._flush(cursor, changes)
+
+    def _tenant_of(self, change: Change) -> str:
+        return self._reader.tenant_id if isinstance(change, RunSql) else change.tenant
+
+    async def _flush(self, cursor: AsyncCursor[Any], pending: Iterable[Change]) -> None:
+        # Neighbours that use the same SQL are sent together.
+        for (_, model), group in groupby(pending, key=_kind):
+            if model is None:
+                for change in group:
+                    if isinstance(change, DeleteWhere):
+                        await self._delete_where(cursor, change)
+                    elif isinstance(change, PatchWhere) and change.patch:
+                        await self._patch(cursor, change)
+                    elif isinstance(change, RunSql):
+                        await cursor.execute(change.statement)
+                continue
+            table = await self._reader.storage.table(model)
+            changes = list(group)
+            writes = [change for change in changes if isinstance(change, WriteDocument)]
+            if writes:
+                await self._write(cursor, table, writes)
+            else:
+                deletes = [change for change in changes if isinstance(change, DeleteDocument)]
+                query = table.hard_delete if deletes[0].hard else table.delete
+                values = [{"id": change.id, "tenant": change.tenant} for change in deletes]
+                if table.forget_old and not deletes[0].hard:
+                    await cursor.executemany(table.forget_old, values)
+                await cursor.executemany(query, values)
 
     def in_order(self) -> Iterable[Change]:
         """The changes in an order that foreign keys allow, and otherwise that in which they were made."""

@@ -10,6 +10,7 @@ from pymarten.errors import ConfigurationError
 from pymarten.events.write_cache import AggregateWriteCache, RecentlyUsedAggregates
 from pymarten.metadata import Metadata
 from pymarten.partitioning import HashPartitions, ListPartitions, ManagedTenantPartitions, RangePartitions
+from pymarten.row_security import tenant_setting
 from pymarten.telemetry import TelemetryOptions
 
 if TYPE_CHECKING:
@@ -178,6 +179,14 @@ class StoreOptions:
     With `ManagedTenantPartitions`, add tenants before they store anything.
     """
 
+    row_level_security: bool | str = False
+    """Let PostgreSQL itself keep the documents of tenants apart, also from SQL that forgets to.
+
+    The tables of multi-tenant documents get a policy, and sessions tell PostgreSQL their tenant with the setting
+    `app.tenant_id`, or another one whose name you give. It has no effect on superusers and roles with `BYPASSRLS`, so
+    use another role. Events have no such policy.
+    """
+
     partition_events_by_tenant: bool = False
     """Give each tenant partitions for its events and streams, and an event sequence of its own.
 
@@ -206,6 +215,7 @@ class StoreOptions:
 
     def __post_init__(self) -> None:
         check_schema(self.schema)
+        tenant_setting(self.row_level_security)
         if self.partition_tenants and self.partition_tenants.field is not Metadata.TENANT_ID:
             raise ConfigurationError("the field for `partition_tenants` must be Metadata.TENANT_ID")
         if self.partition_events_by_tenant and self.tenancy is not TenancyStyle.CONJOINED:

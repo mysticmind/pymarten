@@ -14,6 +14,7 @@ from psycopg import AsyncConnection, sql
 from pymarten.errors import SchemaMigrationError, SchemaMismatchError
 from pymarten.options import AutoCreate
 from pymarten.partitioning import PartitionOwner
+from pymarten.row_security import POLICY
 from pymarten.schema.partitions import BY_ARCHIVED, BY_TENANT, EVENT_TABLES, listed_values
 from pymarten.schema.snapshot import (
     Column,
@@ -453,8 +454,12 @@ class _Changes:
         same = {*self._altered, *self._rebuilt}
         gone = [name for name in self._old.tables if name not in same]
         made = [name for name in self._new.tables if name not in same]
+        altered = {name: self._alter(name) for name in self._altered}
+        moving = {*self._rebuilt, *(name for name, statements in altered.items() if statements)}
+        """The tables whose rows may be read or written, which a policy would not allow."""
         # In an order that never leaves anything without what it depends on.
         return [
+            *(statement for name in same for statement in self._lift_policy(name, name in moving)),
             *self._drop_foreign_keys(),
             *self._write_functions(),
             *(
@@ -464,7 +469,7 @@ class _Changes:
             ),
             *(f"drop table {self._table(self._old.tables[name])}" for name in reversed(gone)),
             *(statement for name in made for statement in self._create(self._new.tables[name])),
-            *(statement for name in self._altered for statement in self._alter(name)),
+            *(statement for statements in altered.values() for statement in statements),
             *(statement for name in self._rebuilt for statement in self._rebuild(name)),
             *(
                 f"drop function {signature}"
@@ -477,6 +482,36 @@ class _Changes:
                 if key not in self._new.sequences
             ),
             *self._add_foreign_keys(made),
+            *(statement for name in same for statement in self._restore_policy(name, name in moving)),
+        ]
+
+    def _lift_policy(self, name: str, moving: bool) -> list[str]:
+        """Let the owner of a table see all rows, and drop a policy that changes."""
+        old, new = self._old.tables[name], self._new.tables[name]
+        alter = f"alter table {self._table(old)}"
+        if old.policy is None:
+            return []
+        if (old.policy, old.is_forced) == (new.policy, new.is_forced):
+            return [f"{alter} no force row level security"] if moving and old.is_forced else []
+        return [
+            f"drop policy {POLICY} on {self._table(old)}",
+            f"{alter} no force row level security",
+            f"{alter} disable row level security",
+        ]
+
+    def _restore_policy(self, name: str, moving: bool) -> list[str]:
+        old, new = self._old.tables[name], self._new.tables[name]
+        if name not in self._rebuilt and (old.policy, old.is_forced) == (new.policy, new.is_forced):
+            return [f"alter table {self._table(new)} force row level security"] if moving and new.is_forced else []
+        return self._create_policy(new)
+
+    def _create_policy(self, table: Table) -> list[str]:
+        if table.policy is None:
+            return []
+        alter = f"alter table {self._table(table)}"
+        return [
+            *([f"{alter} enable row level security", f"{alter} force row level security"] if table.is_forced else []),
+            f"create policy {POLICY} on {self._table(table)} {table.policy}",
         ]
 
     def _table(self, table: Table) -> str:
@@ -521,6 +556,9 @@ class _Changes:
     def _create(self, table: Table) -> list[str]:
         if table.source:
             return list(table.source)
+        return [*self._create_bare(table), *self._create_policy(table)]
+
+    def _create_bare(self, table: Table) -> list[str]:
         constraints = [
             f"constraint {constraint.name} {constraint.definition}"
             for constraint in table.constraints.values()
@@ -563,7 +601,7 @@ class _Changes:
                 if constraint.kind != "f"
             ),
             *(f"alter table {self._schema}.{part} rename to {_BEFORE}_{i}" for i, part in enumerate(old.partitions)),
-            *self._create(replace(new, source=None)),
+            *self._create_bare(new),
             f"insert into {self._table(new)} ({', '.join(columns)}) select {', '.join(values)} from {before} old",
             f"drop table {before}",
         ]

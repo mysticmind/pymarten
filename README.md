@@ -242,6 +242,10 @@ tenant too, and `daemon.rebuild(Order, tenant="acme")` rebuilds the documents of
 split, but `ConjoinedToPartitionedMigration(old_store, new_store)` copies it into another schema or database, with all
 sequence numbers.
 
+With `StoreOptions(tenancy=TenancyStyle.CONJOINED, row_level_security=True)`, PostgreSQL itself keeps the documents of
+tenants apart, also from your own SQL that forgets to. Connect as a role that is not a superuser, because those see
+everything. Events have no such policy.
+
 If all tenants should share some streams, say so when you register their aggregate:
 `store.projections.snapshot(Catalogue, SnapshotLifecycle.INLINE, is_global=True)`. This is `AddGlobalProjection` in .NET.
 Every stream that gets an event of such an aggregate then belongs to all tenants, so use these events for nothing else.

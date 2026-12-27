@@ -77,6 +77,10 @@ class Table:
     columns: Mapping[str, Column]
     constraints: Mapping[str, Constraint]
     indexes: Mapping[str, TableIndex]
+    policy: str | None = None
+    """What rows a tenant can see and write, if there is row level security that Marten has set up."""
+    is_forced: bool = False
+    """Whether the policy is in effect, also for the owner of the table."""
     source: tuple[str, ...] | None = field(default=None, compare=False)
     """The statements to create it with, if not derived from the rest."""
     references: frozenset[str] = field(default=frozenset(), compare=False)
@@ -126,7 +130,11 @@ def rename_schema(text: str, schema: str) -> str:
 _TABLES = """
 select c.relname, quote_ident(c.relname), pg_get_partkeydef(c.oid),
     array(select array[quote_ident(p.relname), pg_get_expr(p.relpartbound, p.oid)] from pg_inherits i
-          join pg_class p on p.oid = i.inhrelid where i.inhparent = c.oid and p.relpartbound is not null order by p.oid)
+          join pg_class p on p.oid = i.inhrelid where i.inhparent = c.oid and p.relpartbound is not null
+          order by p.oid),
+    (select format('using (%%s) with check (%%s)', pg_get_expr(polqual, polrelid), pg_get_expr(polwithcheck, polrelid))
+     from pg_policy where polrelid = c.oid and polname = 'marten_tenant_isolation'),
+    c.relrowsecurity and c.relforcerowsecurity
 from pg_class c
 where c.relnamespace = %(schema)s and c.relkind in ('r', 'p') and not c.relispartition
     and (%(tables)s::text[] is null or c.relname = any(%(tables)s))
@@ -242,8 +250,17 @@ async def take_snapshot(
         sequences = {name: (quoted, start) async for name, quoted, start in await cursor.execute(_SEQUENCES, values)}
     return Snapshot(
         tables={
-            name: Table(quoted, key, dict(partitions), columns[name], constraints[name], indexes[name])
-            for name, quoted, key, partitions in found
+            name: Table(
+                quoted,
+                key,
+                dict(partitions),
+                columns[name],
+                constraints[name],
+                indexes[name],
+                policy,
+                is_forced=policy is not None and forced,
+            )
+            for name, quoted, key, partitions, policy, forced in found
         },
         functions={function.signature: function for function in functions},
         sequences=sequences,

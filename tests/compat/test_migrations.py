@@ -79,6 +79,7 @@ def new_store(conninfo: str, schema: str, setup: set[str]) -> DocumentStore:
         stream_identity=StreamIdentity.STRING if "string_streams" in setup else StreamIdentity.GUID,
         tenancy=TenancyStyle.CONJOINED if "tenants" in setup else TenancyStyle.SINGLE,
         event_metadata="event_metadata" in setup,
+        row_level_security="secured" in setup,
     )
     store = DocumentStore(conninfo, options)
     store.events.register(OrderShipped)
@@ -108,6 +109,7 @@ def new_store(conninfo: str, schema: str, setup: set[str]) -> DocumentStore:
             *(["lift"] if "hierarchy" in setup else []),
         ],
         subclasses=subclasses if "hierarchy" in setup else None,
+        row_level_security="app.org_id" if "other_setting" in setup else False if "exception" in setup else None,
     )
     if "numbered" in setup:
         store.documents.register(Invoice, concurrency=Concurrency.REVISIONS)
@@ -148,6 +150,10 @@ class Schemas:
             " where pronamespace = %(schema)s::regnamespace",
             "partitions": "select oid::regclass::text, pg_get_partkeydef(oid), pg_get_expr(relpartbound, oid)"
             " from pg_class where relnamespace = %(schema)s::regnamespace and relkind in ('r', 'p')",
+            "policies": "select tablename, policyname, permissive, roles::text, cmd, qual, with_check from pg_policies"
+            " where schemaname = %(schema)s",
+            "secured": "select relname, relrowsecurity, relforcerowsecurity from pg_class"
+            " where relnamespace = %(schema)s::regnamespace and relkind in ('r', 'p')",
             "sequences": "select sequencename, last_value from pg_sequences where schemaname = %(schema)s",
         }
         with psycopg.connect(self.conninfo) as connection:
@@ -197,6 +203,12 @@ CHANGES = [
     ("", "hierarchy"),
     ("hierarchy soft_deleted", "hierarchy soft_deleted duplicated optimistic"),
     ("duplicated indexes soft_deleted", "tenants duplicated indexes soft_deleted"),
+    ("tenants", "tenants secured"),
+    ("tenants secured", "tenants duplicated"),
+    ("tenants secured", "tenants secured other_setting duplicated soft_deleted"),
+    ("tenants secured", "tenants secured exception"),
+    ("tenants", "tenants other_setting"),
+    ("tenants other_setting", "tenants secured"),
     ("", "event_metadata"),
     ("event_metadata", ""),
     ("only_events string_streams", "string_streams event_metadata duplicated"),
@@ -250,6 +262,7 @@ async def test_revisions_can_be_given_up(schemas: Schemas) -> None:
 async def test_dotnet_accepts_a_schema_that_python_made(schemas: Schemas) -> None:
     setup = {
         "tenants",
+        "secured",
         "duplicated",
         "indexes",
         "unique",
