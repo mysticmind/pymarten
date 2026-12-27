@@ -200,6 +200,10 @@ see real versions and sequence numbers, and simultaneous appends cannot overwrit
 the append. A snapshot that is missing, or behind its stream, is completed from the stored events. `mt_version` is the
 version of the stream, always as a `bigint`. As in .NET, an event that the aggregate ignores leaves the snapshot alone.
 
+Multi-stream projections lock each document they change, with an advisory lock, before they read it. Marten warns that
+simultaneous saves can overwrite each other's changes to such documents. Between Python writers they cannot. .NET does
+not take these locks, so a multi-stream projection that both sides run inline still has that risk.
+
 The database does not reveal which projections are inline, so PyMarten cannot detect a mistake. As a safeguard, a
 stream type must be explicitly declared safe before Python can append to it:
 

@@ -26,7 +26,7 @@ A method that returns an aggregate replaces the current one, which suits frozen 
 import inspect
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass
-from functools import cache
+from functools import cache, partial
 from types import NoneType, UnionType
 from typing import Any, Union, get_args, get_origin, get_type_hints
 
@@ -47,6 +47,7 @@ def applies[F: Callable[..., Any]](method: F) -> F:
 @dataclass(frozen=True, slots=True)
 class _Handler:
     call: Callable[..., Any]
+    """Takes the aggregate, unless it creates one, and the event."""
     wants_metadata: bool
     returns_aggregate: bool
 
@@ -65,24 +66,44 @@ def _options(annotation: Any) -> Iterator[Any]:  # noqa: ANN401
         yield annotation
 
 
-def _register(handlers: _Handlers, function: Callable[..., Any], owner: type) -> None:
+def event_option(annotation: Any) -> tuple[Any, bool]:  # noqa: ANN401
+    """The event type an annotation stands for, and whether it asks for the metadata too: ``Event[OrderPlaced]``."""
+    wants_metadata = annotation is Event or get_origin(annotation) is Event
+    event_type = next(iter(get_args(annotation)), Any) if wants_metadata else annotation
+    return object if event_type is Any else event_type, wants_metadata
+
+
+@dataclass(frozen=True, slots=True)
+class Signature:
+    """What a method that receives events takes and returns."""
+
+    event_types: list[tuple[type, bool]]
+    extra: int
+    """How many parameters follow the event."""
+    returns: Any
+
+
+def signature_of(function: Callable[..., Any], owner: type, extra: tuple[int, ...] = (0,), then: str = "") -> Signature:
+    """Read the signature of a method whose first parameter after `self` or `cls` is an event."""
     where = f"{owner.__name__}.{function.__name__}"
     parameters = list(inspect.signature(function).parameters)
     hints = get_type_hints(function)
-    if len(parameters) != 2 or parameters[1] not in hints:
-        raise ConfigurationError(f"{where} must take one event, with a type annotation")
-
-    returns = hints.get("return", NoneType)
+    if len(parameters) - 2 not in extra or parameters[1] not in hints:
+        raise ConfigurationError(f"{where} must take one event, with a type annotation{then}")
+    event_types = []
     for option in _options(hints[parameters[1]]):
-        wants_metadata = option is Event or get_origin(option) is Event
-        event_type = next(iter(get_args(option)), Any) if wants_metadata else option
-        if event_type is Any:
-            event_type = object
+        event_type, wants_metadata = event_option(option)
         if not isinstance(event_type, type):
             raise ConfigurationError(f"{where} has an event parameter of type {option}, which is not a class")
+        event_types.append((event_type, wants_metadata))
+    return Signature(event_types, len(parameters) - 2, hints.get("return", NoneType))
+
+
+def _register(handlers: _Handlers, signature: Signature, call: Callable[..., Any], owner: type) -> None:
+    for event_type, wants_metadata in signature.event_types:
         if event_type in handlers:
             raise ConfigurationError(f"{owner.__name__} handles {event_type.__name__} twice")
-        handlers[event_type] = _Handler(function, wants_metadata, returns_aggregate=returns is not NoneType)
+        handlers[event_type] = _Handler(call, wants_metadata, returns_aggregate=signature.returns is not NoneType)
 
 
 def _find(handlers: _Handlers, event: Event[Any]) -> _Handler | None:
@@ -90,26 +111,54 @@ def _find(handlers: _Handlers, event: Event[Any]) -> _Handler | None:
     return next((handlers[base] for base in type(event.data).__mro__ if base in handlers), None)
 
 
+def _swapped(method: Callable[..., Any], projection: object, extra: int) -> Callable[..., Any]:
+    if extra:
+        return lambda aggregate, event: method(projection, event, aggregate)
+    return lambda _, event: method(projection, event)
+
+
 class Aggregator[T: BaseModel]:
     """Folds a stream into an aggregate."""
 
-    def __init__(self, aggregate_type: type[T]) -> None:
+    def __init__(self, aggregate_type: type[T], projection: object | None = None) -> None:
         self._type = aggregate_type
         self._create: _Handlers = {}
         self._apply: _Handlers = {}
         self._delete: _Handlers = {}
-        for name in dir(aggregate_type):
-            member = inspect.getattr_static(aggregate_type, name)
-            if name == "create" and isinstance(member, classmethod):
-                _register(self._create, member.__func__, aggregate_type)
-            elif name == "should_delete" and inspect.isfunction(member):
-                _register(self._delete, member, aggregate_type)
-            elif hasattr(member, _APPLIES):
-                _register(self._apply, member, aggregate_type)
+        if projection is None:
+            self._read_aggregate(aggregate_type)
+        else:
+            self._read_projection(projection)
         if not self._create and not self._apply:
-            raise ConfigurationError(
-                f"{aggregate_type.__name__} cannot be built from events: it has no create or @applies method"
-            )
+            owner = type(projection) if projection is not None else aggregate_type
+            problem = "cannot be built from events" if projection is None else "builds nothing"
+            raise ConfigurationError(f"{owner.__name__} {problem}: it has no create or @applies method")
+
+    def _read_aggregate(self, owner: type[T]) -> None:
+        for name in dir(owner):
+            member = inspect.getattr_static(owner, name)
+            if name == "create" and isinstance(member, classmethod):
+                create = member.__func__
+                _register(self._create, signature_of(create, owner), partial(create, owner), owner)
+            elif name == "should_delete" and inspect.isfunction(member):
+                _register(self._delete, signature_of(member, owner), member, owner)
+            elif hasattr(member, _APPLIES):
+                _register(self._apply, signature_of(member, owner), member, owner)
+
+    def _read_projection(self, projection: object) -> None:
+        """The same methods, but on a class of their own, so that they take the aggregate after the event."""
+        owner = type(projection)
+        then = f", and then the {self._type.__name__}"
+        for name in dir(owner):
+            member = inspect.getattr_static(owner, name)
+            if name == "create" and inspect.isfunction(member):
+                _register(self._create, signature_of(member, owner), partial(member, projection), owner)
+            elif name == "should_delete" and inspect.isfunction(member):
+                signature = signature_of(member, owner, (0, 1), then)
+                _register(self._delete, signature, _swapped(member, projection, signature.extra), owner)
+            elif hasattr(member, _APPLIES):
+                signature = signature_of(member, owner, (1,), then)
+                _register(self._apply, signature, _swapped(member, projection, 1), owner)
 
     @property
     def event_types(self) -> list[type[BaseModel]]:
@@ -121,11 +170,18 @@ class Aggregator[T: BaseModel]:
         """Whether any method of the aggregate receives this event."""
         return any(_find(handlers, event) for handlers in (self._create, self._apply, self._delete))
 
+    def fold_as(self, identity: object, events: Iterable[Event[Any]], start: T | None = None) -> T | None:
+        """Apply events of any streams to the aggregate with this id."""
+        aggregate = start
+        for event in events:
+            aggregate = self._step(aggregate, event, identity)
+        return aggregate
+
     def fold(self, events: Iterable[Event[Any]], start: T | None = None) -> T | None:
-        """Apply the events in order. The result is `None` if they never created the aggregate, or deleted it."""
+        """Apply a stream's events. The result is `None` if they never created the aggregate, or deleted it."""
         aggregate, version = start, 0
         for event in events:
-            aggregate, version = self._step(aggregate, event), event.version
+            aggregate, version = self._step(aggregate, event, event.stream_id), event.version
         if aggregate is not None and version:
             aggregate = self._stamp(aggregate, "version", version)
         return aggregate
@@ -137,13 +193,13 @@ class Aggregator[T: BaseModel]:
                 return aggregate
         return None
 
-    def _step(self, aggregate: T | None, event: Event[Any]) -> T | None:
+    def _step(self, aggregate: T | None, event: Event[Any], identity: object) -> T | None:
         if aggregate is None:
             if creator := _find(self._create, event):
-                return self._stamp(creator.call(self._type, creator.argument(event)), "id", event.stream_id)
+                return self._stamp(creator.call(creator.argument(event)), "id", identity)
             if _find(self._apply, event) is None:
                 return None
-            aggregate = self._default(event)
+            aggregate = self._default(event, identity)
 
         if (deleter := _find(self._delete, event)) and deleter.call(aggregate, deleter.argument(event)):
             return None
@@ -153,9 +209,9 @@ class Aggregator[T: BaseModel]:
                 return result  # type: ignore[no-any-return]
         return aggregate
 
-    def _default(self, event: Event[Any]) -> T:
+    def _default(self, event: Event[Any], identity: object) -> T:
         try:
-            return self._type.model_validate({"id": event.stream_id}, by_name=True)
+            return self._type.model_validate({"id": identity}, by_name=True)
         except ValidationError as error:
             raise ConfigurationError(
                 f"{self._type.__name__} cannot start from {event.type_name!r}: add it to create, or give every field"

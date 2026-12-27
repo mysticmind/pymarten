@@ -11,11 +11,13 @@ ported = [
     "DocumentQueryCompliance",
     "DocumentSessionCompliance",
     "EventAppendCompliance",
+    "EventProjectionEnrichmentCompliance",
     "GuidOptimisticConcurrencyCompliance",
     "LiveAggregationCompliance",
     "NumericRevisionCompliance",
     "SoftDeleteCompliance",
     "StreamReadCompliance",
+    "StringIdentitySingleStreamCompliance",
 ]
 
 [phases]

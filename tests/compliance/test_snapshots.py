@@ -501,8 +501,11 @@ async def test_registration(new_store: OpenStore) -> None:
         with pytest.raises(ConfigurationError, match="soft deletes"):
             store.documents.register(Parcel, soft_deleted=True)
         store.documents.register(Parcel, alias="package", indexes=[Index("destination")])
-        with pytest.raises(ConfigurationError, match="once, and first"):
+        with pytest.raises(ConfigurationError, match="already has a projection"):
             store.projections.snapshot(Parcel, INLINE)
+        store.documents.register(ParcelRoute)
+        with pytest.raises(ConfigurationError, match="once, and first"):
+            store.projections.snapshot(ParcelRoute, INLINE)
         stream_id = await Depot(store).start(*STORY)
         async with store.query_session() as session:
             p = fields(Parcel)

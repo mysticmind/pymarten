@@ -7,12 +7,13 @@ from typing import Any, overload, override
 from uuid import UUID
 
 import psycopg
-from psycopg import sql
+from psycopg import AsyncConnection, sql
 from psycopg.rows import dict_row, tuple_row
 from pydantic import BaseModel
 
 from pymarten.connection import SessionConnection
 from pymarten.documents.changes import (
+    Change,
     DeleteDocument,
     DeleteWhere,
     Deletion,
@@ -27,6 +28,8 @@ from pymarten.documents.query import DocumentMetadata, Query, Reader
 from pymarten.documents.storage import DocumentId, DocumentStorage, check_id
 from pymarten.errors import ConfigurationError
 from pymarten.events.context import EventStoreContext
+from pymarten.events.inline import InlineProjections
+from pymarten.events.model import Event
 from pymarten.events.operations import EventStore, QueryEventStore
 from pymarten.events.tombstones import TombstoneWriter
 from pymarten.metadata import SessionMetadata
@@ -143,11 +146,19 @@ class DocumentSession(QuerySession):
     """Reads for one tenant, and collects changes until `save_changes`."""
 
     def __init__(
-        self, context: EventStoreContext, storage: DocumentStorage, tombstones: TombstoneWriter, tenant_id: str
+        self,
+        context: EventStoreContext,
+        storage: DocumentStorage,
+        tombstones: TombstoneWriter,
+        tenant_id: str,
+        *,
+        connection: SessionConnection | None = None,
+        metadata: SessionMetadata | None = None,
     ) -> None:
-        super().__init__(context, storage, SessionConnection(context.connect), tenant_id)
+        super().__init__(context, storage, connection or SessionConnection(context.connect), tenant_id)
+        self._context = context
         self._tombstones = tombstones
-        self.metadata = SessionMetadata()
+        self.metadata = metadata or SessionMetadata()
         """Recorded with every change this session saves."""
         self._events: EventStore = EventStore(context, self._connection, self._reader, self.metadata)
         self._changes = DocumentChanges(self._reader, self.metadata)
@@ -268,7 +279,8 @@ class DocumentSession(QuerySession):
             await self._connection.begin()
             async with self._connection() as connection:
                 await self._changes.flush(connection)
-                await self._events.flush(connection, drawn)
+                if (events := await self._events.flush(connection, drawn)) and self._context.projections.inline:
+                    await self._project(connection, events)
             await self._connection.commit()
         except BaseException:  # A cancelled save leaves gaps too.
             await self._connection.rollback()
@@ -276,6 +288,19 @@ class DocumentSession(QuerySession):
             raise
         self._changes.saved()
         self._events.clear()
+
+    async def _project(self, connection: AsyncConnection[Any], events: list[Event[Any]]) -> None:
+        session = _ProjectionSession(
+            self._context,
+            self._reader.storage,
+            self._tombstones,
+            self._tenant_id,
+            connection=self._connection,
+            metadata=self.metadata,
+        )
+        projections = InlineProjections(session, self._reader, connection)
+        for projection in self._context.projections.inline:
+            await session.write(connection, await projections.run(projection, events))
 
     def eject_all_pending_changes(self) -> None:
         """Forget every change that has not been saved."""
@@ -285,3 +310,20 @@ class DocumentSession(QuerySession):
     async def close(self) -> None:
         """Release what the session holds, such as locks on streams."""
         await self._connection.rollback()
+
+
+class _ProjectionSession(DocumentSession):
+    """What an inline projection works with, inside the save of another session."""
+
+    @override
+    async def save_changes(self) -> None:
+        raise ConfigurationError("a projection is part of a save, so it cannot save its session itself")
+
+    async def write(self, connection: AsyncConnection[Any], changes: list[Change]) -> None:
+        """Write what one projection asked for, so that the next one can read it."""
+        if self._events.has_changes:
+            raise ConfigurationError("an inline projection cannot append events")
+        self._changes.add(*changes)
+        await self._changes.prepare()
+        await self._changes.flush(connection)
+        self._changes.saved()

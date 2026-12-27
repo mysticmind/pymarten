@@ -63,7 +63,7 @@ class DocumentStore:
             open_schema=self._open_event_store,
             found=found,
         )
-        self._storage = DocumentStorage(self._conninfo, self.options, self.documents, serializer, self._pool.connection)
+        self._storage = DocumentStorage(self._conninfo, self.options, self.documents, serializer)
         self._tombstones = TombstoneWriter(self._context)
         return self
 

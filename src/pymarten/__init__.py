@@ -24,7 +24,15 @@ from pymarten.errors import (
 from pymarten.events.aggregation import applies
 from pymarten.events.model import Event, NewEvent, StreamState
 from pymarten.events.operations import EventStream
-from pymarten.events.projections import SnapshotLifecycle
+from pymarten.events.projections import (
+    EventGrouping,
+    EventProjection,
+    MultiStreamProjection,
+    ProjectionLifecycle,
+    SingleStreamProjection,
+    SnapshotLifecycle,
+    projects,
+)
 from pymarten.options import (
     DEFAULT_TENANT,
     AutoCreate,
@@ -55,19 +63,24 @@ __all__ = [
     "EmptyEventStreamError",
     "EnumStorage",
     "Event",
+    "EventGrouping",
+    "EventProjection",
     "EventStream",
     "Index",
     "Int64",
     "JsonOptions",
     "MartenError",
+    "MultiStreamProjection",
     "MultipleDocumentsError",
     "NewEvent",
     "NoDocumentError",
     "Page",
+    "ProjectionLifecycle",
     "Query",
     "QuerySession",
     "SchemaMismatchError",
     "SerializationError",
+    "SingleStreamProjection",
     "SnapshotLifecycle",
     "StoreOptions",
     "StreamAlreadyExistsError",
@@ -79,4 +92,5 @@ __all__ = [
     "UnknownEventTypeError",
     "applies",
     "fields",
+    "projects",
 ]

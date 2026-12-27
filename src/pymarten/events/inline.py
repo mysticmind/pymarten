@@ -1,0 +1,131 @@
+"""Runs inline projections, in the transaction of a save that has just appended events."""
+
+from collections.abc import Sequence
+from dataclasses import replace
+from typing import TYPE_CHECKING, Any, LiteralString
+
+from psycopg import AsyncConnection
+from pydantic import BaseModel
+
+from pymarten.documents.changes import Change, DeleteDocument, Write, WriteDocument
+from pymarten.documents.query import Reader
+from pymarten.documents.storage import DocumentId, check_id, known_version, remember_version
+from pymarten.errors import StreamId
+from pymarten.events.aggregation import Aggregator
+from pymarten.events.model import Event
+from pymarten.events.projections import AggregateSource, EventProjection, MultiStreamProjection
+from pymarten.serialization import JsonSerializer
+
+if TYPE_CHECKING:
+    from pymarten.session import DocumentSession
+
+_LOCK: LiteralString = (
+    "select pg_advisory_xact_lock(key) from unnest(%s::text[]) as name, hashtextextended(name, 0) key"
+)
+
+
+def as_stored(event: Event[Any], serializer: JsonSerializer) -> Event[Any]:
+    """The event as it will be read back. A copy, so that projections can keep and change parts of it."""
+    return replace(event, data=serializer.loads(type(event.data), serializer.dumps(event.data)))
+
+
+def version_of(reader: Reader, document: BaseModel) -> int:
+    """The version of a projected document. If it is built from one stream, this is how far into it."""
+    version = known_version(reader.storage.registry.mapping_for(type(document)), document)
+    return version if isinstance(version, int) else 0
+
+
+def fold_onto[T: BaseModel](
+    reader: Reader, aggregator: Aggregator[T], snapshot: T | None, events: Sequence[Event[Any]]
+) -> T | None:
+    """Apply later events of its stream to a stored snapshot, or build it if there is none."""
+    result = aggregator.fold(events, snapshot)
+    if result is not None and events:
+        remember_version(reader.storage.registry.mapping_for(type(result)), result, events[-1].version)
+    return result
+
+
+class InlineProjections:
+    """The changes that one save makes to projected documents."""
+
+    def __init__(self, session: DocumentSession, reader: Reader, connection: AsyncConnection[Any]) -> None:
+        self._session = session
+        self._reader = reader
+        self._connection = connection
+
+    async def run(
+        self, projection: AggregateSource[Any] | EventProjection, events: Sequence[Event[Any]]
+    ) -> list[Change]:
+        """Run one projection, and return the changes it asks for. An event projection makes them in the session."""
+        serializer = self._reader.storage.serializer
+        if isinstance(projection, EventProjection):
+            own = [as_stored(event, serializer) for event in events if projection.handles(event)]
+            if own:
+                await projection.enrich_events(self._session, own)
+            for event in own:
+                await projection.apply(self._session, event)
+            return []
+        own = [as_stored(event, serializer) for event in events]
+        if projection.grouping is None:
+            return await self._streams(projection, own)
+        return await self._groups(projection, projection.grouping, own)
+
+    async def _streams[T: BaseModel](self, source: AggregateSource[T], events: list[Event[Any]]) -> list[Change]:
+        """Documents built from one stream each.
+
+        The append has locked the streams, so nobody else can change these documents until the transaction ends.
+        """
+        aggregator, streams = source.aggregator, dict[StreamId, list[Event[Any]]]()
+        for event in events:
+            streams.setdefault(event.stream_id, []).append(event)
+        streams = {stream_id: group for stream_id, group in streams.items() if any(map(aggregator.handles, group))}
+        existing = [stream_id for stream_id, group in streams.items() if group[0].version > 1]
+        stored = await self._stored(source.aggregate_type, existing)
+
+        changes: list[Change] = []
+        for stream_id, group in streams.items():
+            before = stored.get(stream_id)
+            known = version_of(self._reader, before) if before is not None else 0
+            if known + 1 < group[0].version:
+                # The snapshot lacks earlier events, perhaps because they were saved before it was registered.
+                group = await self._session.events.fetch_stream(stream_id, from_version=known + 1)
+            after = fold_onto(self._reader, aggregator, before, group)
+            changes += self._change(stream_id, before, after)
+        return changes
+
+    async def _groups[T: BaseModel](
+        self, source: AggregateSource[T], grouping: MultiStreamProjection[T], events: list[Event[Any]]
+    ) -> list[Change]:
+        """Documents built from events of many streams."""
+        mapping = self._reader.storage.registry.mapping_for(source.aggregate_type)
+        groups = {
+            document_id: group
+            for document_id, group in await grouping.group(self._session, events)
+            if any(map(source.aggregator.handles, group))
+        }
+        for document_id in groups:
+            check_id(mapping, document_id)
+        # Saves to other streams can change the same documents, which may not exist yet. In .NET, these can overwrite
+        # each other. Sorted, so that saves which share several documents do not deadlock.
+        names = sorted(f"{mapping.table}/{self._session.tenant_id}/{document_id}" for document_id in groups)
+        await self._connection.execute(_LOCK, (names,))
+        stored = await self._stored(source.aggregate_type, list(groups))
+
+        changes: list[Change] = []
+        for document_id, group in groups.items():
+            before = stored.get(document_id)
+            version = version_of(self._reader, before) + 1 if before is not None else 1
+            after = source.aggregator.fold_as(document_id, group, before)
+            if after is not None:
+                remember_version(mapping, after, version)
+            changes += self._change(document_id, before, after)
+        return changes
+
+    async def _stored[T: BaseModel](self, model: type[T], ids: Sequence[DocumentId]) -> dict[DocumentId, T]:
+        mapping = self._reader.storage.registry.mapping_for(model)
+        return {mapping.id_of(document): document for document in await self._reader.load(model, ids)}
+
+    def _change(self, document_id: DocumentId, before: BaseModel | None, after: BaseModel | None) -> list[Change]:
+        if after is not None:
+            return [WriteDocument(after, Write.OVERWRITE, expected=version_of(self._reader, after))]
+        return [DeleteDocument(type(before), document_id)] if before is not None else []

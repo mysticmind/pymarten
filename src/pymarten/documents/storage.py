@@ -10,7 +10,6 @@ import psycopg
 from psycopg import AsyncConnection
 from pydantic import BaseModel
 
-from pymarten.connection import Connect
 from pymarten.documents.expressions import MartenDialect
 from pymarten.documents.mapping import DocumentMapping, DocumentRegistry, field_type
 from pymarten.documents.table import DocumentTable, open_table
@@ -35,10 +34,11 @@ class _Sequence:
         self._next = 0
         self._end = 0
 
-    async def next(self, connect: Connect, schema: str, entity: str) -> int:
+    async def next(self, conninfo: str, schema: str, entity: str) -> int:
         async with self._lock:
             if self._next == self._end:
-                async with connect() as connection:
+                # Not from the pool, for the reason given below, and not undone if a save fails.
+                async with await AsyncConnection.connect(conninfo) as connection:
                     query = psycopg.sql.SQL("select {}(%s)").format(psycopg.sql.Identifier(schema, "mt_get_next_hi"))
                     [[block]] = await (await connection.execute(query, (entity,))).fetchall()
                 self._next, self._end = block * _BLOCK + 1, (block + 1) * _BLOCK + 1
@@ -55,14 +55,12 @@ class DocumentStorage:
         options: StoreOptions,
         registry: DocumentRegistry,
         serializer: JsonSerializer,
-        connect: Connect,
     ) -> None:
         self.options = options
         self.registry = registry
         self.serializer = serializer
         self.dialect = MartenDialect(options.schema, serializer)
         self._conninfo = conninfo
-        self._connect = connect
         self._lock = asyncio.Lock()
         self._tables: dict[type[BaseModel], DocumentTable[Any]] = {}
         self._sequences: dict[str, _Sequence] = {}
@@ -82,7 +80,7 @@ class DocumentStorage:
     async def next_id(self, mapping: DocumentMapping[Any]) -> int:
         entity = mapping.model.__name__
         sequence = self._sequences.setdefault(entity, _Sequence())
-        return await sequence.next(self._connect, self.options.schema, entity)
+        return await sequence.next(self._conninfo, self.options.schema, entity)
 
     def read[T: BaseModel](self, table: DocumentTable[T], row: Sequence[Any]) -> T:
         """A document from its JSON and the columns in `table.selected`."""

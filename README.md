@@ -132,7 +132,15 @@ date in the same transaction as its events:
 store.projections.snapshot(Order, SnapshotLifecycle.INLINE)
 ```
 
-With `SnapshotLifecycle.ASYNC`, .NET's daemon writes the document. `fetch_latest` and `fetch_for_writing` add the events
+Projections can also be classes. Register them with `store.projections.add(..., ProjectionLifecycle.INLINE)`:
+
+| Class | Builds |
+|---|---|
+| `SingleStreamProjection[Order]` | One document per stream, with the methods outside the document |
+| `MultiStreamProjection[Customer]` | Documents from many streams, grouped by rules: `self.identity(OrderPlaced, lambda e: e.customer_id)` |
+| `EventProjection` | Whatever its `@projects` methods return or do for each event |
+
+With the `ASYNC` lifecycle, .NET's daemon writes the document. `fetch_latest` and `fetch_for_writing` add the events
 that it does not reflect yet.
 
 An application that only reads must name its event types first: `store.events.register(OrderPlaced, OrderShipped)`.
@@ -143,13 +151,13 @@ An application that only reads must name its event types first: `store.events.re
 - `StoreOptions` must match the .NET store: `schema`, `stream_identity`, `tenancy`, and `json` for casing and enums.
 - Register each document type with the settings it has in .NET. PyMarten refuses tables that do not fit.
 - **Inline projections written in .NET do not run for events that Python appends.** Make them async in .NET first, or
-  register the same snapshot in Python; see
+  register the same projection in Python; see
   [the design](docs/design.md#inline-projections).
 - Properties that your model does not have are kept when you save a document you loaded.
 
 ## Not there yet
 
-Multi-stream and event projections, projection classes, the async daemon, identity map and dirty-tracking sessions, document hierarchies, joins and grouping in
+The async daemon, flat-table and composite projections, identity map and dirty-tracking sessions, document hierarchies, joins and grouping in
 queries (use SQL), full-text search, patching, partitioned tables, and changing tables that already exist.
 
 ## Development

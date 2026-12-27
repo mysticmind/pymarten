@@ -7,6 +7,7 @@ using JasperFx.Events;
 using JasperFx.Events.Projections;
 using JasperFx.MultiTenancy;
 using Marten;
+using Marten.Events.Projections;
 using Marten.Exceptions;
 using Marten.Storage;
 using Npgsql;
@@ -54,6 +55,8 @@ public static class Bridge
             if (request.Inline)
             {
                 opts.Policies.ForAllDocuments(m => m.TenancyStyle = opts.Events.TenancyStyle);
+                opts.Projections.Add(new CarrierProjection(), ProjectionLifecycle.Inline);
+                opts.Projections.Add(new ShipmentProjection(), ProjectionLifecycle.Inline);
                 if (request.StringIds) opts.Projections.Snapshot<KeyedInvoiceTotal>(SnapshotLifecycle.Inline);
                 else opts.Projections.Snapshot<InvoiceTotal>(SnapshotLifecycle.Inline);
             }
@@ -112,6 +115,13 @@ public static class Bridge
                     ? (await session.Events.FetchForWriting<KeyedInvoiceTotal>(request.Stream!)).Aggregate
                     : (await session.Events.FetchForWriting<InvoiceTotal>(Guid.Parse(request.Stream!))).Aggregate;
                 return new JsonObject { ["total"] = JsonSerializer.SerializeToNode(total) };
+
+            case "read_shipments":
+                return JsonSerializer.SerializeToNode(new
+                {
+                    carrier = await session.LoadAsync<Carrier>(request.Taken!),
+                    shipments = await session.Query<Shipment>().Where(x => x.Carrier == request.Taken).CountAsync()
+                })!;
 
             case "read":
                 return await ReadAsync(session, request);
@@ -243,6 +253,30 @@ public partial class Order
     public OrderSummary Summary { get; set; } = OrderSummary.Empty;
     public void Apply(OrderPlaced e) => Summary = Summary with { Total = Summary.Total + e.Total };
     public void Apply(OrderShipped e) => Summary = Summary with { Carrier = e.Carrier };
+}
+
+public class Carrier
+{
+    public string Id { get; set; } = "";
+    public int Version { get; set; }
+    public int Shipments { get; set; }
+}
+
+public partial class CarrierProjection : MultiStreamProjection<Carrier, string>
+{
+    public CarrierProjection() => Identity<OrderShipped>(e => e.Carrier);
+    public void Apply(OrderShipped e, Carrier carrier) => carrier.Shipments++;
+}
+
+public class Shipment
+{
+    public Guid Id { get; set; }
+    public string Carrier { get; set; } = "";
+}
+
+public partial class ShipmentProjection : EventProjection
+{
+    public Shipment Create(IEvent<OrderShipped> e) => new() { Id = e.Id, Carrier = e.Data.Carrier };
 }
 
 // Ignores OrderShipped.
