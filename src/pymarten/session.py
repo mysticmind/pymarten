@@ -105,14 +105,13 @@ class QuerySession:
 
     async def load_many[T: BaseModel](self, model: type[T], document_ids: Iterable[DocumentId]) -> list[T]:
         """The documents with these ids, in no particular order. Ids that do not exist are left out."""
-        ids = list(document_ids)
-        for document_id in ids:
-            check_id(self._reader.storage.registry.mapping_for(model), document_id)
+        mapping = self._reader.storage.registry.mapping_for(model)
+        ids = [check_id(mapping, document_id) for document_id in document_ids]
         return await self._reader.load(model, ids)
 
     async def check_exists(self, model: type[BaseModel], document_id: DocumentId) -> bool:
         """Whether there is a document with this id, without loading it. As in `load`, it can be soft-deleted."""
-        check_id(self._reader.storage.registry.mapping_for(model), document_id)
+        document_id = check_id(self._reader.storage.registry.mapping_for(model), document_id)
         return await self._reader.exists(model, document_id)
 
     @overload
@@ -296,7 +295,7 @@ class DocumentSession(QuerySession):
 
         session.patch(Order, order_id).set(o.status, "sent").increment(o.count)
         """
-        check_id(self._reader.storage.registry.mapping_for(model), document_id)
+        document_id = check_id(self._reader.storage.registry.mapping_for(model), document_id)
         return self._patch(model, self.query(model).with_id(document_id))
 
     def patch_where[T: BaseModel](self, model: type[T], *conditions: Predicate) -> Patch[T]:
@@ -325,11 +324,10 @@ class DocumentSession(QuerySession):
         model = target if isinstance(target, type) else type(target)
         mapping = self._reader.storage.registry.mapping_for(model)
         if not isinstance(target, type):
-            document_id = mapping.id_of(target)
+            document_id = getattr(target, mapping.id_field)
         if document_id is None:
             raise ConfigurationError(f"{model.__name__} needs an id to be deleted")
-        check_id(mapping, document_id)
-        return DeleteDocument(model, document_id, hard)
+        return DeleteDocument(model, check_id(mapping, document_id), hard)
 
     def _require(self, model: type[BaseModel], concurrency: Concurrency) -> None:
         if self._reader.storage.registry.mapping_for(model).concurrency is not concurrency:

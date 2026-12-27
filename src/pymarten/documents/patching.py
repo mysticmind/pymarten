@@ -5,7 +5,6 @@ import operator
 from collections.abc import Callable
 from enum import Enum
 from typing import Any, Self, get_args, get_origin
-from uuid import UUID
 
 import sqlalchemy as sa
 from pydantic import TypeAdapter
@@ -15,6 +14,7 @@ from sqlalchemy.sql.elements import BooleanClauseList, False_, Grouping, Null, T
 
 from pymarten.documents.expressions import (
     DOCUMENT,
+    DictionaryKey,
     Entries,
     Field,
     Fields,
@@ -24,11 +24,9 @@ from pymarten.documents.expressions import (
     item_of,
     whole,
 )
-from pymarten.documents.mapping import DocumentMapping
+from pymarten.documents.mapping import DocumentMapping, plain
 from pymarten.errors import ConfigurationError
 from pymarten.serialization import JsonSerializer
-
-type DictionaryKey = str | int | UUID
 
 type Part = Any
 """A part of a document: something from `fields()`, or the name of a stored JSON property, with dots for nested ones."""
@@ -65,7 +63,7 @@ class Patch[T]:
     def set(self, part: Part, value: object) -> Self:
         """Give a field another value. A name can also be that of a property that is not stored yet."""
         if isinstance(part, Field | Fields | Items | Entries) and value is not None:
-            value = _valid(part.annotation if isinstance(part, Field) else annotation_of(part), value)
+            value = _valid(part.declared if isinstance(part, Field) else annotation_of(part), value)
         return self._add("set", part, value=value)
 
     def increment(self, part: Part, by: Any = 1) -> Self:  # noqa: ANN401
@@ -73,7 +71,7 @@ class Patch[T]:
         if not isinstance(part, str):
             if not isinstance(part, Field) or part.annotation is bool or issubclass(part.annotation, Enum | str):
                 raise ConfigurationError("only a number can be incremented")
-            by = _valid(part.annotation, by)
+            by = _valid(part.annotation, plain(by))
         return self._add("increment" if isinstance(by, int) else "increment_float", part, increment=by)
 
     def append(self, part: Part, value: object, *, key: DictionaryKey | None = None) -> Self:

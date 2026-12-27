@@ -1,5 +1,5 @@
 """Ports ``DocumentSessionCompliance``, ``DocumentDeleteCompliance``, ``DocumentIdentityAssignmentCompliance``, and
-``DocumentLoadAndStoreCompliance`` except for its strongly typed ids."""
+``DocumentLoadAndStoreCompliance``, whose typed ids are in ``test_typed_ids.py``."""
 
 from uuid import UUID, uuid4
 

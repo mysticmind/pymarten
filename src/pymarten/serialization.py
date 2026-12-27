@@ -13,10 +13,10 @@ from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from enum import Enum
 from types import UnionType
-from typing import Annotated, Any, TypeAliasType, Union, get_args, get_origin
+from typing import Annotated, Any, NewType, TypeAliasType, Union, get_args, get_origin
 from uuid import UUID
 
-from pydantic import BaseModel, TypeAdapter, ValidationError
+from pydantic import BaseModel, RootModel, TypeAdapter, ValidationError
 
 from pymarten.errors import SerializationError
 from pymarten.naming import json_name, pascal
@@ -46,6 +46,12 @@ def parse_timespan(text: str) -> timedelta | None:
         microseconds=int((match["f"] or "").ljust(7, "0")[:6]),
     )
     return -value if match["sign"] else value
+
+
+def _check_serializers(cls: type[BaseModel]) -> None:
+    decorators = cls.__pydantic_decorators__
+    if decorators.field_serializers or decorators.model_serializers:
+        raise SerializationError(f"{cls.__name__} has custom Pydantic serializers, which are not supported yet")
 
 
 _UNKNOWN = "__pymarten_unknown__"
@@ -84,6 +90,9 @@ class JsonSerializer:
                 return json.dumps(self.enum_value(value), ensure_ascii=False)
             case None | bool() | int() | str():
                 return json.dumps(value, ensure_ascii=False)
+            case RootModel():
+                _check_serializers(type(value))
+                return self.dumps(value.root)
             case BaseModel():
                 return self._dump_model(value)
             case float() | Decimal():
@@ -129,14 +138,18 @@ class JsonSerializer:
         except ValidationError as error:
             raise SerializationError(f"stored JSON is not a valid {annotation}: {error}") from error
 
-    def read_enum(self, annotation: Any, value: Any) -> Any:
-        """The enum member for a value from a column, or the value itself if it is not an enum."""
+    def read_column(self, annotation: Any, value: Any) -> Any:
+        """A value from a column, as its enum or value type if it has one."""
+        if isinstance(annotation, type) and issubclass(annotation, RootModel):
+            return annotation(self.read_column(annotation.model_fields["root"].annotation, value))
         if not (isinstance(annotation, type) and issubclass(annotation, Enum)):
             return value
         return TypeAdapter(annotation).validate_python(self._to_python(annotation, value))
 
     def _keep_unknown(self, value: object, stored: object) -> None:
         match value, stored:
+            case RootModel(), _:
+                self._keep_unknown(value.root, stored)
             case BaseModel(), dict():
                 model = type(value)
                 names = self._field_names(model)
@@ -159,9 +172,7 @@ class JsonSerializer:
 
     def _dump_model(self, model: BaseModel) -> str:
         cls = type(model)
-        decorators = cls.__pydantic_decorators__
-        if decorators.field_serializers or decorators.model_serializers:
-            raise SerializationError(f"{cls.__name__} has custom Pydantic serializers, which are not supported yet")
+        _check_serializers(cls)
         names = self._field_names(cls)
         items = {names[field]: getattr(model, field) for field in names}
         unknown = {**model.__dict__.get(_UNKNOWN, {}), **(model.__pydantic_extra__ or {})}
@@ -176,6 +187,10 @@ class JsonSerializer:
                 return key
             case int() | UUID():
                 return str(key)
+            case date() if not isinstance(key, datetime):
+                return key.isoformat()
+            case RootModel():
+                return self.key_text(key.root)
             case _:
                 raise SerializationError(f"cannot use a {type(key).__name__} as a JSON key")
 
@@ -199,12 +214,16 @@ class JsonSerializer:
             return None
         if isinstance(annotation, TypeAliasType):
             return self._to_python(annotation.__value__, value)
+        if isinstance(annotation, NewType):
+            return self._to_python(annotation.__supertype__, value)
 
         origin, args = get_origin(annotation), get_args(annotation)
         if origin is Annotated:
             return self._to_python(args[0], value)
         if origin in (Union, UnionType):
             return self._union_to_python(args, value)
+        if isinstance(annotation, type) and issubclass(annotation, RootModel):
+            return self._to_python(annotation.model_fields["root"].annotation, value)
         if isinstance(value, list) and args:
             if origin is tuple and args[-1] is not Ellipsis:
                 return [self._to_python(a, v) for a, v in zip(args, value, strict=False)]

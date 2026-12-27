@@ -15,14 +15,14 @@ from typing import Any, cast, get_args, get_origin, override
 from uuid import UUID
 
 import sqlalchemy as sa
-from pydantic import BaseModel
+from pydantic import BaseModel, RootModel
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.dialects.postgresql.psycopg import PGDialect_psycopg
 from sqlalchemy.engine.interfaces import Dialect
 from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.sql.compiler import SQLCompiler
 
-from pymarten.documents.mapping import DocumentMapping, field_type, unwrap
+from pymarten.documents.mapping import DocumentMapping, field_type, plain, unwrap, value_type_of
 from pymarten.errors import ConfigurationError, SerializationError
 from pymarten.options import EnumStorage, StreamIdentity
 from pymarten.serialization import JsonSerializer
@@ -58,6 +58,25 @@ class _EnumType(sa.TypeDecorator[Any]):
     def process_bind_param(self, value: object, dialect: Dialect) -> object:
         assert isinstance(dialect, MartenDialect)  # noqa: S101
         return dialect.serializer.enum_value(value) if isinstance(value, Enum) else value
+
+
+class _ValueType(sa.TypeDecorator[Any]):
+    """Something of a value type, compared as the value it holds."""
+
+    impl = sa.String
+    cache_ok = False
+
+    def __init__(self, stored: sa.types.TypeEngine[Any]) -> None:
+        super().__init__()
+        self.impl = stored  # type: ignore[assignment]
+
+    @override
+    def load_dialect_impl(self, dialect: Dialect) -> sa.types.TypeEngine[Any]:
+        return dialect.type_descriptor(self.impl)  # type: ignore[arg-type]
+
+    @override
+    def process_bind_param(self, value: object, dialect: Dialect) -> object:
+        return plain(value)
 
 
 class Instant(sa.TypeDecorator[datetime]):
@@ -133,6 +152,8 @@ class _Step:
             return serializer.name_of(self.model, str(self.key))
         return cast("int", self.key) if self.is_position else serializer.key_text(self.key)
 
+
+type DictionaryKey = str | int | UUID | date | RootModel[Any]
 
 type _Path = tuple[_Step, ...]
 
@@ -240,13 +261,25 @@ class Field(_Expression):
 
     inherit_cache = False
 
-    def __init__(self, alias: str, root: type[BaseModel] | None, path: _Path, annotation: Any, *, big: bool) -> None:  # noqa: ANN401
+    def __init__(
+        self,
+        alias: str,
+        root: type[BaseModel] | None,
+        path: _Path,
+        annotation: Any,  # noqa: ANN401
+        *,
+        big: bool,
+        value_type: type | None = None,
+    ) -> None:
         self._alias = alias
         self._root = root
         self._path = path
         self.annotation = annotation
         self._big = big
-        self.type = _scalar(annotation, big=big, enums=EnumStorage.INTEGER).sql_type
+        self.declared = value_type or annotation
+        """The type of the values in Python. `annotation` is what they are stored as."""
+        stored = _scalar(annotation, big=big, enums=EnumStorage.INTEGER).sql_type
+        self.type = _ValueType(stored) if value_type else stored
 
     @property
     def path(self) -> _Path:
@@ -403,9 +436,9 @@ class Entries:
     def __getitem__(self, key: object) -> Any:  # noqa: ANN401
         return _member(self._alias, None, (*self._path, _Step(key)), get_args(self.annotation)[1])
 
-    def has_key(self, key: str | int | UUID) -> Condition:
+    def has_key(self, key: DictionaryKey) -> Condition:
         """Whether the dictionary has this key."""
-        return Condition("jsonb_exists(CAST({} as jsonb), {})", self.whole(), sa.literal(str(key), sa.Text()))
+        return Condition("jsonb_exists(CAST({} as jsonb), {})", self.whole(), sa.literal(str(plain(key)), sa.Text()))
 
     def whole(self) -> Field:
         return Field(self._alias, None, self._path, str, big=False)
@@ -475,4 +508,4 @@ def _member(
         return Items(alias, path, args[0])
     if origin is dict:
         return Entries(alias, path, python_type)
-    return Field(alias, root, path, python_type, big=big)
+    return Field(alias, root, path, python_type, big=big, value_type=value_type_of(annotation))

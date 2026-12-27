@@ -328,7 +328,7 @@ class BaseQuery[T]:
         serializer = self._reader.storage.serializer
         if isinstance(selected, Fields | Items | Entries):
             return serializer.load_value(annotation_of(selected), value)
-        return serializer.read_enum(selected.annotation, value) if isinstance(selected, Field) else value
+        return serializer.read_column(selected.declared, value) if isinstance(selected, Field) else value
 
     async def _at_most(self, count: int, columns: list[sa.ColumnElement[Any]] | None = None) -> list[Any]:
         query = self.limit(count if self._limit is None else min(count, self._limit))

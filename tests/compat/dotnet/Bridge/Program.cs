@@ -70,6 +70,7 @@ public static class Bridge
             if (request.Command == "side_effects") Effects.Configure(opts, request, outbox);
             else if (request.Command == "listen") Listening.Configure(opts, request, log);
             else if (request.Command == "patch") Patches.Configure(opts, request);
+            else if (request.Command == "typed_ids") TypedIds.Configure(opts, request);
             else if (request.Setup is not null) Migrations.Configure(opts, request);
             else if (request.Schema is not null)
             {
@@ -261,6 +262,9 @@ public static class Bridge
 
             case "patch":
                 return await Patches.HandleAsync(session, request);
+
+            case "typed_ids":
+                return await TypedIds.HandleAsync(session, request);
 
             case "hierarchy":
                 return await Migrations.HierarchyAsync(session, request);

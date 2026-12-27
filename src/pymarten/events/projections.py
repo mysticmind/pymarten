@@ -14,7 +14,7 @@ from uuid import UUID, uuid7
 
 from pydantic import BaseModel
 
-from pymarten.documents.mapping import DocumentRegistry, field_type
+from pymarten.documents.mapping import DocumentRegistry, field_type, plain
 from pymarten.documents.storage import DocumentId
 from pymarten.errors import ConfigurationError
 from pymarten.events.aggregation import Aggregator, aggregator_for, event_option, signature_of
@@ -142,7 +142,7 @@ class EventGrouping:
         """
         if not isinstance(event, Event):
             event = without_stream(event)
-        self._groups.setdefault(document_id, {})[event.id] = event
+        self._groups.setdefault(plain(document_id), {})[event.id] = event
 
     def add_events(self, document_id: DocumentId, events: Iterable[Event[Any]]) -> None:
         for event in events:

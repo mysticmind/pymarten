@@ -3,12 +3,13 @@
 import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, replace
+from datetime import date, datetime
 from enum import Enum, auto
 from types import NoneType, UnionType
-from typing import Annotated, Any, TypeAliasType, Union, get_args, get_origin
+from typing import Annotated, Any, NewType, TypeAliasType, Union, get_args, get_origin
 from uuid import UUID
 
-from pydantic import BaseModel
+from pydantic import BaseModel, RootModel
 
 from pymarten.errors import ConfigurationError, SchemaMismatchError
 from pymarten.naming import MAX_IDENTIFIER, type_alias
@@ -55,11 +56,17 @@ class Index:
 
 
 def unwrap(annotation: Any, metadata: Iterable[Any] = ()) -> tuple[Any, bool]:  # noqa: ANN401
-    """The type inside `Annotated`, aliases and `| None`, and whether it is marked as `Int64`."""
+    """The type inside `Annotated`, aliases, `| None` and value types, and whether it is marked as `Int64`."""
     big = any(item is type_is_bigint for item in metadata)
     while True:
         if isinstance(annotation, TypeAliasType):
             annotation = annotation.__value__
+        elif isinstance(annotation, NewType):
+            annotation = annotation.__supertype__
+        elif is_value_type(annotation):
+            root = annotation.model_fields["root"]
+            annotation = root.annotation
+            big = big or any(item is type_is_bigint for item in root.metadata)
         elif get_origin(annotation) is Annotated:
             annotation, *extra = get_args(annotation)
             big = big or any(item is type_is_bigint for item in extra)
@@ -70,6 +77,41 @@ def unwrap(annotation: Any, metadata: Iterable[Any] = ()) -> tuple[Any, bool]:  
             [annotation] = options
         else:
             return annotation, big
+
+
+def is_value_type(annotation: object) -> bool:
+    """Whether this is a class like ``class OrderId(RootModel[UUID])``, which is stored as the value it holds."""
+    return isinstance(annotation, type) and issubclass(annotation, RootModel) and "root" in annotation.model_fields
+
+
+def value_type_of(annotation: Any) -> type[RootModel[Any]] | None:  # noqa: ANN401
+    """The value type that a field is declared with, if any."""
+    while not is_value_type(annotation):
+        if isinstance(annotation, TypeAliasType):
+            annotation = annotation.__value__
+        elif get_origin(annotation) is Annotated:
+            annotation = get_args(annotation)[0]
+        elif get_origin(annotation) in (Union, UnionType):
+            options = [option for option in get_args(annotation) if option is not NoneType]
+            if len(options) != 1:
+                return None
+            [annotation] = options
+        else:
+            return None
+    return annotation  # type: ignore[no-any-return]
+
+
+def plain(value: Any) -> Any:  # noqa: ANN401
+    """The value that is stored for one of a value type, and any other value itself."""
+    while isinstance(value, RootModel):
+        value = value.root
+    return value
+
+
+def as_declared(model: type[BaseModel], field: str, value: object) -> object:
+    """A plain value as the field needs it, which may be as a value type."""
+    value_type = value_type_of(model.model_fields[field].annotation)
+    return value if value_type is None or value is None or isinstance(value, value_type) else value_type(value)
 
 
 def field_type(model: type[BaseModel], name: str) -> tuple[Any, bool]:
@@ -151,9 +193,11 @@ class DocumentMapping[T: BaseModel]:
         python_type, big = field_type(self.model, self.id_field)
         if python_type is int:
             return "bigint" if big else "integer"
-        types = {UUID: "uuid", str: "varchar"}
+        types = {UUID: "uuid", str: "varchar", date: "date"}
         if python_type not in types:
-            raise ConfigurationError(f"{self.model.__name__}.{self.id_field} must be a UUID, a str or an int")
+            raise ConfigurationError(
+                f"{self.model.__name__}.{self.id_field} must be a UUID, a str, an int or a date, or a RootModel of one"
+            )
         return types[python_type]
 
     @property
@@ -170,11 +214,27 @@ class DocumentMapping[T: BaseModel]:
         return {path.replace(".", "_"): path for path in self.duplicated}
 
     def id_of(self, document: BaseModel) -> Any:  # noqa: ANN401
-        return getattr(document, self.id_field)
+        """The id as it is stored."""
+        return plain(getattr(document, self.id_field))
+
+    @property
+    def id_name(self) -> str:
+        """The type of the ids in Python."""
+        annotation = self.model.model_fields[self.id_field].annotation
+        name: str = (value_type_of(annotation) or field_type(self.model, self.id_field)[0]).__name__
+        return name
 
     def is_own_id(self, value: object) -> bool:
+        """Whether a stored value can be an id."""
         python_type, _ = field_type(self.model, self.id_field)
-        return isinstance(value, python_type) and not isinstance(value, bool)
+        return isinstance(value, python_type) and not isinstance(value, bool | datetime)
+
+    def is_declared_id(self, value: object) -> bool:
+        """Whether this is an id of the type that the model has."""
+        value_type = value_type_of(self.model.model_fields[self.id_field].annotation)
+        return self.is_own_id(plain(value)) and isinstance(value, value_type or object) == (
+            value_type is not None or not isinstance(value, RootModel)
+        )
 
 
 class DocumentRegistry:

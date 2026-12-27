@@ -2,7 +2,7 @@
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from typing import Any
 from uuid import UUID, uuid7
 
@@ -25,7 +25,7 @@ class Updated[T: BaseModel](SyntheticEvent):
 class ProjectionDeleted[T: BaseModel](SyntheticEvent):
     """An earlier stage of a composite projection has deleted a document of this type."""
 
-    identity: UUID | str | int
+    identity: UUID | str | int | date
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

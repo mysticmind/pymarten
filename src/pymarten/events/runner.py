@@ -9,8 +9,9 @@ from psycopg import AsyncConnection, sql
 from pydantic import BaseModel
 
 from pymarten.documents.changes import Change, DeleteDocument, Write, WriteDocument
+from pymarten.documents.mapping import plain
 from pymarten.documents.query import Reader
-from pymarten.documents.storage import DocumentId, DocumentStorage, check_id, known_version, remember_version
+from pymarten.documents.storage import DocumentId, DocumentStorage, known_version, remember_version
 from pymarten.errors import ConfigurationError, StreamId
 from pymarten.events.aggregation import Aggregator
 from pymarten.events.flat_tables import FlatTableProjection
@@ -79,7 +80,7 @@ def outcomes(changes: Sequence[Change], tenant_id: str) -> list[Event[Any]]:
                 result.append(without_stream(Updated[model](entity=document), tenant_id))
             case DeleteDocument(model, identity):
                 deleted: Any = model
-                result.append(without_stream(ProjectionDeleted[deleted](identity=identity), tenant_id))
+                result.append(without_stream(ProjectionDeleted[deleted](identity=plain(identity)), tenant_id))
     return result
 
 
@@ -240,7 +241,8 @@ class ProjectionRunner:
             if any(map(source.handles, group))
         }
         for document_id in groups:
-            check_id(mapping, document_id)
+            if not mapping.is_own_id(document_id):
+                raise ConfigurationError(f"{document_id!r} cannot be the id of a {mapping.model.__name__}")
         # Saves to other streams can change the same documents, which may not exist yet. In .NET, these can overwrite
         # each other. Sorted, so that saves which share several documents do not deadlock.
         if self._inline:

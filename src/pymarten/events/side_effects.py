@@ -5,6 +5,7 @@ from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Self
+from uuid import UUID
 
 from pydantic import BaseModel
 
@@ -92,7 +93,7 @@ class EventSlice[T: BaseModel]:
         append another event in response to that one. Projections that run inline cannot append events.
         """
         if stream_id is None:
-            if isinstance(self.id, int):
+            if not isinstance(self.id, UUID | str):
                 raise ConfigurationError(f"there is no stream with the id {self.id}; name the one to append to")
             stream_id = self.id
         self.raised.append((stream_id, event if isinstance(event, NewEvent) else NewEvent(event)))

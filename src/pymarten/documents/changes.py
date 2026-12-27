@@ -2,6 +2,7 @@
 
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
+from datetime import date
 from enum import Enum, auto
 from itertools import groupby
 from typing import Any
@@ -13,7 +14,7 @@ from psycopg.errors import UniqueViolation
 from psycopg.rows import tuple_row
 from pydantic import BaseModel
 
-from pymarten.documents.mapping import Concurrency, DocumentMapping
+from pymarten.documents.mapping import Concurrency, DocumentMapping, plain
 from pymarten.documents.patching import Patch
 from pymarten.documents.query import Query, Reader, table_clause
 from pymarten.documents.storage import DocumentId, has_numeric_id, known_version, remember_version, set_id
@@ -113,7 +114,7 @@ class DocumentChanges:
             return  # Reserving a number needs the database, so that waits for the save.
         if mapping.id_type == "uuid" and (current is None or current == UUID(int=0)):
             set_id(mapping, document, uuid7())
-        elif not current:
+        elif not current or current == date.min:
             raise ConfigurationError(f"{type(document).__name__} needs an id before it can be stored")
 
     async def prepare(self) -> None:
@@ -228,7 +229,7 @@ class DocumentChanges:
         for name in path.split("."):
             if value is None:
                 return None
-            value = getattr(value, name, None)  # It may be a field of another subclass.
+            value = plain(getattr(value, name, None))  # It may be a field of another subclass.
         return self._reader.storage.serializer.enum_value(value) if isinstance(value, Enum) else value
 
     async def _delete_where(self, cursor: AsyncCursor[Any], change: DeleteWhere) -> None:

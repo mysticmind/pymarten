@@ -511,6 +511,12 @@ Document writes also need care. Marten 10 no longer creates `mt_upsert_*` functi
 functions, and then refresh the duplicated columns. The methods are those of .NET, except that `where=`, `key=` and
 `every=` replace overloads, and `remove_where` and `remove_key` have names of their own.
 
+Ids can be of a type of their own, a `RootModel` around a UUID, a string, an integer or a date:
+`class OrderId(RootModel[UUID], frozen=True)`. Such value types can also be used in other fields and in events. They are
+stored as the value alone, as those of Vogen and StronglyTypedId are. A plain C# `record struct` needs a JSON converter
+that does the same, because .NET would otherwise write `{"Value": ...}`. `NewType` works too, but only type checkers
+see it.
+
 **Deliberate differences from .NET Marten 10.7.0**
 
 | Topic | .NET | PyMarten | Why |

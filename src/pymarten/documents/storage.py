@@ -3,24 +3,25 @@
 import asyncio
 from collections.abc import Sequence
 from dataclasses import replace
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any
 from uuid import UUID
 
 import psycopg
 import sqlalchemy as sa
 from psycopg import AsyncConnection
-from pydantic import BaseModel
+from pydantic import BaseModel, RootModel
 
 from pymarten.documents.expressions import MartenDialect
-from pymarten.documents.mapping import DocumentMapping, DocumentRegistry, field_type
+from pymarten.documents.mapping import DocumentMapping, DocumentRegistry, as_declared, field_type, plain
 from pymarten.documents.table import DocumentTable, open_table
 from pymarten.errors import ConfigurationError
 from pymarten.options import StoreOptions
 from pymarten.schema.flat_tables import open_flat_table
 from pymarten.serialization import JsonSerializer
 
-type DocumentId = UUID | str | int
+type DocumentId = UUID | str | int | date | RootModel[Any]
+"""The id of a document. A `RootModel` gives the ids of one type a class of their own."""
 
 _VERSION = "__pymarten_version__"
 """Where a document keeps the version it was loaded with, next to its fields but not one of them."""
@@ -126,7 +127,7 @@ def _set_field(document: BaseModel, field: str, value: object) -> None:
 
 
 def set_id(mapping: DocumentMapping[Any], document: BaseModel, value: DocumentId) -> None:
-    _set_field(document, mapping.id_field, value)
+    _set_field(document, mapping.id_field, as_declared(type(document), mapping.id_field, value))
 
 
 def remember_version(mapping: DocumentMapping[Any], document: BaseModel, version: UUID | int) -> None:
@@ -150,6 +151,10 @@ def has_numeric_id(mapping: DocumentMapping[Any]) -> bool:
     return field_type(mapping.model, mapping.id_field)[0] is int
 
 
-def check_id(mapping: DocumentMapping[Any], value: object) -> None:
-    if not mapping.is_own_id(value):
-        raise ConfigurationError(f"{value!r} is not an id of {mapping.model.__name__}, which are {mapping.id_type}")
+def check_id(mapping: DocumentMapping[Any], value: object) -> Any:  # noqa: ANN401
+    """The stored form of an id that a user gave, which must be of the declared type."""
+    if not mapping.is_declared_id(value):
+        raise ConfigurationError(
+            f"{value!r} is not an id of {mapping.model.__name__}, which are of type {mapping.id_name}"
+        )
+    return plain(value)

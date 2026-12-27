@@ -17,7 +17,7 @@ from psycopg_pool import AsyncConnectionPool
 from pydantic import BaseModel
 
 from pymarten.connection import SessionConnection
-from pymarten.documents.storage import DocumentStorage, check_id
+from pymarten.documents.storage import DocumentStorage
 from pymarten.errors import (
     ConfigurationError,
     ParkedLimitReachedError,
@@ -378,7 +378,7 @@ class ProjectionDaemon:
         runnable = self._context.projections.find(projection)
         if not isinstance(runnable, AggregateSource) or runnable.grouping is not None:
             raise ConfigurationError(f"{runnable.name} does not build documents of one stream each, so use rebuild()")
-        check_id(self._storage.registry.mapping_for(runnable.aggregate_type), identity)
+        self._check_id(runnable, identity)
         await self._prepare(runnable)
         async with self._connections() as connect, self._transaction(connect) as (held, connection):
             if runnable in self._context.projections.inline:
@@ -463,6 +463,10 @@ class ProjectionDaemon:
         """
         return await self._settle_one(projection, identity, tenant, ParkedAction.DISCARD)
 
+    def _check_id(self, source: AggregateSource[Any], identity: object) -> None:
+        if not self._storage.registry.mapping_for(source.aggregate_type).is_own_id(identity):
+            raise ConfigurationError(f"{identity!r} is not an id of {source.aggregate_type.__name__}")
+
     async def _settle_one(
         self, projection: str | type, identity: StreamId, tenant: str, action: ParkedAction
     ) -> ParkedResult:
@@ -471,7 +475,7 @@ class ProjectionDaemon:
         if shard is None:
             raise ConfigurationError(f"{runnable.name} is not async, so it never parks")
         if isinstance(runnable, AggregateSource):
-            check_id(self._storage.registry.mapping_for(runnable.aggregate_type), identity)
+            self._check_id(runnable, identity)
         async with self._connections() as connect:
             return await self._settle(connect, shard, identity, tenant, action)
 

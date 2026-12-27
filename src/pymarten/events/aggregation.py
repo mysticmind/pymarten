@@ -32,6 +32,7 @@ from typing import Any, Union, get_args, get_origin, get_type_hints
 
 from pydantic import BaseModel, ValidationError
 
+from pymarten.documents.mapping import as_declared, plain
 from pymarten.errors import ConfigurationError
 from pymarten.events.model import Event, label
 
@@ -238,9 +239,9 @@ class Aggregator[T: BaseModel]:
             ) from error
 
     def _stamp(self, aggregate: T, field: str, value: object) -> T:
-        if field in self._type.model_fields and getattr(aggregate, field) != value:
+        if field in self._type.model_fields and plain(getattr(aggregate, field)) != value:
             # Directly, because the model may be frozen.
-            object.__setattr__(aggregate, field, value)
+            object.__setattr__(aggregate, field, as_declared(self._type, field, value))
         return aggregate
 
 
