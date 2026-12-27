@@ -886,7 +886,8 @@ class ProjectionRegistry:
         if aggregate_type in {type_alias(source.aggregate_type.__name__) for source in sources}:
             return True
         kinds = tuple(kind for source in sources for kind in source.aggregator.event_types)
-        return any(issubclass(event_type, kinds) for event_type in event_types)
+        # Any stream can end with `Archived`, so that does not tell, even if one of these aggregates handles it.
+        return any(issubclass(event_type, kinds) for event_type in event_types if not issubclass(event_type, Archived))
 
     @property
     def natural_keys(self) -> list[LookupKey]:

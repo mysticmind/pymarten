@@ -89,6 +89,20 @@ class TextCounter(Counter[str]):
     pass
 
 
+class Closable(BaseModel):
+    id: UUID
+    ticks: int = 0
+    is_closed: bool = False
+
+    @applies
+    def ticked(self, _: Ticked) -> None:
+        self.ticks += 1
+
+    @applies
+    def archived(self, _: Archived) -> None:
+        self.is_closed = True
+
+
 class Local(BaseModel):
     id: UUID
     noises: int = 0
@@ -292,7 +306,12 @@ async def test_projections_see_who_has_appended(stores: Stores, store: DocumentS
         assert saved.tenants == seen == ["blue", "red"]
         assert (stored := await session.events.aggregate_stream(GuidCounter, stream)) is not None
         assert stored.tenants == [DEFAULT_TENANT] * 2
-    assert stores.tenants_of(stream) == [DEFAULT_TENANT] * 2
+        # Also if the stream is known to be shared before there are events for it.
+        fetched = await blue.events.fetch_for_writing(GuidCounter, stream)
+        fetched.append(Ticked())
+        await session.save_changes()
+    assert seen == ["blue", "red", "blue"]
+    assert stores.tenants_of(stream) == [DEFAULT_TENANT] * 3
 
 
 async def test_versions_are_checked(store: DocumentStore) -> None:
@@ -338,6 +357,20 @@ async def test_a_stream_of_a_tenant_can_have_the_same_id(stores: Stores, lifecyc
         await daemon.rebuild_identity(GuidCounter, stream, tenant="blue")
         async with store.query_session(tenant="green") as session:
             assert (found := await session.load(GuidCounter, stream)) is not None
+
+
+@pytest.mark.parametrize("lifecycle", [SnapshotLifecycle.INLINE, SnapshotLifecycle.ASYNC])
+async def test_a_tenant_archives_a_stream_with_the_same_id(stores: Stores, lifecycle: SnapshotLifecycle) -> None:
+    store = stores.open(ProjectionLifecycle.LIVE)
+    store.projections.snapshot(Closable, lifecycle, is_global=True)
+    async with store:
+        await stores.prepare(store)
+        stream = uuid4()
+        await append(store, "red", stream, Ticked())
+        await append(store, "blue", stream, Noise(), Archived(reason="done"))
+        await store.projection_daemon().catch_up()
+        async with store.query_session(tenant="blue") as session:
+            assert await session.load(Closable, stream) == Closable(id=stream, ticks=1)
 
 
 @pytest.mark.baseline(
