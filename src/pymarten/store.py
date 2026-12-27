@@ -5,6 +5,7 @@ from contextlib import asynccontextmanager
 from datetime import timedelta
 from types import TracebackType
 from typing import Self
+from weakref import WeakSet
 
 from psycopg import AsyncConnection
 from psycopg_pool import AsyncConnectionPool
@@ -12,7 +13,7 @@ from psycopg_pool import AsyncConnectionPool
 from pymarten.connection import SessionConnection
 from pymarten.documents.mapping import DocumentRegistry
 from pymarten.documents.storage import DocumentStorage
-from pymarten.errors import ConfigurationError, SchemaMismatchError
+from pymarten.errors import ConfigurationError, SchemaMismatchError, StreamId
 from pymarten.events.context import EventStoreContext
 from pymarten.events.daemon import (
     DaemonOptions,
@@ -63,6 +64,7 @@ class DocumentStore:
         self._context: EventStoreContext | None = None
         self._storage: DocumentStorage | None = None
         self._tombstones: TombstoneWriter | None = None
+        self._daemons = WeakSet[ProjectionDaemon]()
 
     async def __aenter__(self) -> Self:
         await self._pool.open(wait=True)
@@ -130,7 +132,22 @@ class DocumentStore:
     def projection_daemon(self, options: DaemonOptions | None = None) -> ProjectionDaemon:
         """Runs the async projections and subscriptions that are registered by now."""
         context, storage, tombstones = self._require_open()
-        return ProjectionDaemon(self._conninfo, context, storage, tombstones, options or DaemonOptions())
+        daemon = ProjectionDaemon(self._conninfo, context, storage, tombstones, options or DaemonOptions())
+        self._daemons.add(daemon)
+        return daemon
+
+    async def rebuild_single_stream(
+        self, projection: str | type, stream_id: StreamId, *, tenant: str | None = None
+    ) -> None:
+        """Repair the document that a single-stream projection has built from one stream.
+
+        See `ProjectionDaemon.rebuild_identity`. This uses the daemon of this store that runs the projection, if any.
+        """
+        self._require_open()
+        found = self.projections.find(projection)
+        running = (daemon for daemon in self._daemons if daemon.runs(found))
+        daemon = next(running, None) or self.projection_daemon()
+        await daemon.rebuild_identity(projection, stream_id, tenant=self._tenant(tenant))
 
     async def projection_progress(self) -> list[ProjectionProgress]:
         """How far async projections have come, including those of .NET, and the high water mark."""

@@ -529,6 +529,7 @@ Document writes also need care. Marten 10 no longer creates `mt_upsert_*` functi
 | An error in a daemon listener before the commit | Logged, and the work is saved | The work is undone and repeated | Marten's documentation promises "at least once" |
 | `HardDeleteWhere` on soft-deleted types | Listeners are not told | Told, like other deletions by a condition | They would miss it |
 | Events that projections or subscriptions append in the daemon | Listeners are not told | Told | They would miss them |
+| Rebuilding one document of a projection that is behind, without a daemon | From all events of the stream | As far as the projection is | The other events still need their side effects |
 | A version of a part of a composite projection | Ignored; that of the composite projection counts | Refused | It would have no effect |
 | Inline documents of a stream to which the daemon appends | Updated with the next save to that stream | Updated at once | They should not be out of date |
 
@@ -580,6 +581,8 @@ row has not changed, and both use the same advisory locks to divide the work. Th
 - A version of a projection above 1 has progress, parked documents and, for aggregates, a table of its own. As in .NET, it
   has no side effects up to the event that the previous version had reached when the new one started. Stop the old one
   before, or both have side effects for the events after that. Old tables and progress are never removed.
+- `rebuild_single_stream` takes the row lock of the projection's progress, like any batch, or that of the stream if the
+  projection is inline. It is refused if another process has the advisory lock of the projection.
 - A floor in `mt_event_projection_floors` applies to all versions of a projection or subscription, and wins over the start
   it asks for, except the present. Rebuilds and rewinds respect it too.
 - A rebuild is one transaction. In .NET, readers see missing documents while it runs. For an inline projection, it

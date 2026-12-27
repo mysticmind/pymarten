@@ -21,6 +21,7 @@ from pymarten.documents.storage import DocumentStorage, check_id
 from pymarten.errors import (
     ConfigurationError,
     ParkedLimitReachedError,
+    ProjectionRunningElsewhereError,
     ProjectionsBehindError,
     SerializationError,
     StreamId,
@@ -65,6 +66,7 @@ where stream_id = %(stream)s and tenant_id = %(tenant)s and seq_id <= %(up_to)s 
     and not is_archived and not is_skipped
 order by seq_id
 """
+_EVERYTHING = 2**63 - 1
 _STREAM_TYPE = "join {streams} s on s.id = e.stream_id and s.type = %(stream_type)s"
 
 
@@ -255,6 +257,10 @@ class ProjectionDaemon:
         """The names of the projections and subscriptions that this process runs in the background."""
         return [shard.name.removesuffix(":All") for shard in self._shards if shard.owned]
 
+    def runs(self, projection: Runnable) -> bool:
+        """Whether this process runs a projection in the background."""
+        return any(shard.owned for shard in self._shards if shard.projection is projection)
+
     async def __aenter__(self) -> Self:
         await self.start()
         return self
@@ -358,6 +364,43 @@ class ProjectionDaemon:
         for name in names:
             await connection.execute(sql.SQL("delete from {}").format(name))
         await self._parking.clear(connection, _Part(projection.name, version))
+
+    async def rebuild_identity(
+        self, projection: str | type, identity: StreamId, *, tenant: str = DEFAULT_TENANT
+    ) -> None:
+        """Build the document of one stream again, and leave all others alone.
+
+        This repairs a wrong document much faster than `rebuild`. Name the single-stream projection, or give its class
+        or the type of its documents. If the events result in no document, it is deleted. There are no side effects, and
+        listeners are not told. An async projection goes on after it, but must not run in another process. A daemon of
+        .NET in Solo mode cannot be noticed, so stop that first.
+        """
+        runnable = self._context.projections.find(projection)
+        if not isinstance(runnable, AggregateSource) or runnable.grouping is not None:
+            raise ConfigurationError(f"{runnable.name} does not build documents of one stream each, so use rebuild()")
+        check_id(self._storage.registry.mapping_for(runnable.aggregate_type), identity)
+        await self._prepare(runnable)
+        async with self._connections() as connect, self._transaction(connect) as (held, connection):
+            if runnable in self._context.projections.inline:
+                up_to = await self._lock_stream(connection, identity, tenant)
+            else:
+                shard = next(shard for shard in self._shards if shard.projection is runnable)
+                if not await self._may_run(connection, shard):
+                    raise ProjectionRunningElsewhereError(runnable.name)
+                up_to = await self._claim(connection, shard.name)
+                if await self._parking.find(connection, runnable, tenant, identity):
+                    raise ConfigurationError(f"{runnable.name} {identity} is parked; use replay_parked_identity()")
+            # If the projection has not begun, take all events. It will notice that it need not apply them again.
+            events, unreadable = await self._load_stream(connection, runnable, identity, tenant, up_to or _EVERYTHING)
+            if unreadable:
+                raise unreadable[0].error
+            await self._session(held, tenant, None).rebuild(connection, runnable, identity, events)
+
+    async def _lock_stream(self, connection: AsyncConnection[Any], stream_id: StreamId, tenant: str) -> int:
+        """Wait for saves that append to a stream, and hold up others."""
+        query = sql.SQL("select from {} where id = %s and tenant_id = %s for update")
+        await connection.execute(query.format(self._context.table("mt_streams")), (stream_id, tenant))
+        return _EVERYTHING
 
     async def rewind_subscription(
         self, subscription: str | type, *, after: int = 0, since: datetime | None = None

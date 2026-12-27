@@ -215,6 +215,16 @@ class ProjectionRunner:
         self._archive(stream_id, events, before, after)
         return self._change(stream_id, before, after)
 
+    def rebuild[T: BaseModel](
+        self, source: AggregateSource[T], stream_id: StreamId, events: Sequence[Event[Any]]
+    ) -> list[Change]:
+        """Build one document again, whatever is stored now. That is not read, because it may be beyond reading."""
+        after = source.aggregator.fold([as_stored(event, self._reader.storage.serializer) for event in events], None)
+        if after is None:
+            return [DeleteDocument(source.aggregate_type, stream_id)]
+        remember_version(self._reader.storage.registry.mapping_for(type(after)), after, events[-1].version)
+        return self._change(stream_id, None, after)
+
     async def _groups[T: BaseModel](
         self, source: AggregateSource[T], grouping: MultiStreamProjection[T], events: list[Event[Any]]
     ) -> list[Change]:

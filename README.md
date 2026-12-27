@@ -169,6 +169,12 @@ await daemon.replay_parked_identity(Order, order_id)  # or discard_parked_identi
 
 Other projections wait and try again.
 
+If one document is wrong, for instance because someone changed it, repair it from its stream. The daemon can go on:
+
+```python
+await store.rebuild_single_stream(Order, order_id)
+```
+
 To change a projection without downtime, raise its `version`. The new one builds documents of its own, in a table such as
 `mt_doc_order_2`, while processes with the old code go on with theirs. Use the `ASYNC` lifecycle, and switch over once it
 has caught up:

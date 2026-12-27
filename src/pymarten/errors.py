@@ -97,6 +97,14 @@ class ParkedLimitReachedError(MartenError):
         self.projection = projection
 
 
+class ProjectionRunningElsewhereError(MartenError):
+    """Another process runs a projection, so this one cannot change its documents."""
+
+    def __init__(self, projection: str) -> None:
+        super().__init__(f"Another process runs {projection}. Do this there, or stop its daemon first.")
+        self.projection = projection
+
+
 class DocumentAlreadyExistsError(MartenError):
     """A document was inserted with an id, or another unique value, that is already in use."""
 

@@ -177,7 +177,7 @@ class Replay:
             for actions, words in steps:
                 self._outbox.log.clear()
                 try:
-                    if side == "n":
+                    if side == "n" and actions != "corrupt":
                         messages = self._ask_dotnet(actions, words)
                     else:
                         await self._act(store, actions, words)
@@ -220,10 +220,19 @@ class Replay:
                     case "daemon":
                         for _ in range(3):  # because it can append events itself
                             await store.projection_daemon(DaemonOptions()).catch_up()
+                    case "rebuild_stream":
+                        await store.rebuild_single_stream(self._model, self._stream, tenant=self._tenant)
+                    case "corrupt":
+                        self._corrupt()
                     case "rebuild":
                         await store.projection_daemon().rebuild(self._model)
                     case _:
                         raise ValueError(action)
+
+    def _corrupt(self) -> None:
+        with psycopg.connect(self._conninfo) as connection:
+            query = sql.SQL("update {} set mt_version = 1, data = jsonb_set(data, '{{Carriers}}', '[\"wrong\"]')")
+            connection.execute(query.format(sql.Identifier(f"mt_doc_{self._model.__name__.lower()}")))
 
     def _stored(self) -> list[Any]:
         events = """
@@ -253,20 +262,12 @@ class Replay:
         return {str(self._stream): "stream", str(self._other): "other"}.get(str(value), value)
 
 
-def compare(ours: list[Any], theirs: list[Any], scenario: str = "") -> None:
+def compare(ours: list[Any], theirs: list[Any]) -> None:
     for (actions, words, messages, stored), (*_, their_messages, their_stored) in zip(ours, theirs, strict=True):
-        step = f"{scenario}: {actions} {words}"
+        step = f"{actions} {words}"
         assert messages == their_messages, step
         for table, their_table in zip(stored, their_stored, strict=True):
             assert table == their_table, step
-
-
-def _without_versions(trace: list[Any]) -> list[Any]:
-    """.NET does not know the versions of events while it runs inline projections, and has 0 instead."""
-    return [
-        (actions, words, [m if m == "refused" else [*m[:3], *m[4:]] for m in messages], stored)
-        for actions, words, messages, stored in trace
-    ]
 
 
 INLINE, ASYNC = ProjectionLifecycle.INLINE, ProjectionLifecycle.ASYNC
@@ -302,7 +303,41 @@ async def test_both_sides_do_the_same(
         for *_, messages, _ in ours:
             for message in messages:
                 message[3] = [0 for _ in message[3]]
-    for (actions, words, messages, stored), (*_, their_messages, their_stored) in zip(ours, theirs, strict=True):
-        assert messages == their_messages, f"{actions} {words}"
-        for table, their_table in zip(stored, their_stored, strict=True):
-            assert table == their_table, f"{actions} {words}"
+    compare(ours, theirs)
+
+
+@pytest.mark.parametrize(
+    ("options", "lifecycle", "model"),
+    [
+        pytest.param(GUIDS, ASYNC, Tracker, id="async-guid"),
+        pytest.param(TENANTS, ASYNC, KeyedTracker, id="async-tenants"),
+        pytest.param(GUIDS, INLINE, Tracker, id="inline-guid"),
+    ],
+)
+async def test_rebuilding_one_document(
+    dotnet_marten: DotnetMarten,
+    marten_databases: MartenDatabases,
+    options: StoreOptions,
+    lifecycle: ProjectionLifecycle,
+    model: type[_Tracker],
+) -> None:
+    """Wrong documents become the same again, also if the projection is behind or never ran."""
+    steps: list[Step] = [
+        ("append save", "a b"),
+        ("daemon", ""),
+        ("corrupt", ""),
+        ("rebuild_stream", ""),
+        ("append save", "c"),
+        ("daemon", ""),
+        ("append save", "X"),
+        ("daemon", ""),
+        ("rebuild_stream", ""),
+        ("append save", "d"),
+        ("daemon", ""),
+    ]
+    traces = [
+        await Replay(dotnet_marten, marten_databases, options, lifecycle, model).run(steps, side) for side in "pn"
+    ]
+    for trace in traces:
+        trace[:] = [(actions, words, [], stored) for actions, words, _, stored in trace]  # those have their own test
+    compare(*traces)

@@ -125,6 +125,12 @@ public static class Effects
                     break;
                 case "save": await session.SaveChangesAsync(); break;
                 case "rebuild": await daemon.RebuildProjectionAsync(request.Setup![0], CancellationToken.None); break;
+                case "rebuild_stream" when request.StringIds:
+                    await store.Advanced.RebuildSingleStreamAsync<KeyedTracker>(request.Stream!, session.TenantId);
+                    break;
+                case "rebuild_stream":
+                    await store.Advanced.RebuildSingleStreamAsync<Tracker>(Guid.Parse(request.Stream!), session.TenantId);
+                    break;
                 case "daemon":
                     await daemon.StartAllAsync();
                     // Events that are raised make it stale again.

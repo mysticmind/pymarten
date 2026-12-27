@@ -440,6 +440,19 @@ class ProjectionSession(DocumentSession):
         self._changes.add(*changes)
         await self._write(connection)
 
+    async def rebuild(
+        self,
+        connection: AsyncConnection[Any],
+        source: AggregateSource[Any],
+        stream_id: StreamId,
+        events: Sequence[Event[Any]],
+    ) -> None:
+        """Build one document again and write it, without side effects."""
+        self._changes.add(
+            *ProjectionRunner(self, self._reader, connection, inline=False).rebuild(source, stream_id, events)
+        )
+        await self._write(connection)
+
     async def _write(self, connection: AsyncConnection[Any]) -> None:
         if self._events.has_appends:
             raise ConfigurationError(
