@@ -20,7 +20,7 @@ from pymarten.events.model import Event, NewEvent, StreamState
 from pymarten.events.tag_storage import TagStore, hstore_text
 from pymarten.events.tags import text_of
 from pymarten.naming import type_alias
-from pymarten.options import StreamIdentity, TagStorage
+from pymarten.options import DEFAULT_TENANT, StreamIdentity, TagStorage
 from pymarten.schema.tenants import hold_tenant
 
 _METADATA = {
@@ -77,9 +77,9 @@ class BulkEvents:
                 self._check_id(stream_id)
                 aggregate = type_alias(stream.aggregate.__name__) if stream.aggregate else None
                 headers.append(_Header(stream_id, len(stream.events), aggregate))
-                for version, event in enumerate(stream.events, 1):
-                    new = event if isinstance(event, NewEvent) else NewEvent(event)
-                    events.append(self._event(new, stream_id, version))
+                added = [event if isinstance(event, NewEvent) else NewEvent(event) for event in stream.events]
+                self._check_tenant(stream_id, aggregate, added)
+                events += [self._event(new, stream_id, version) for version, new in enumerate(added, 1)]
             await self._write_streams(headers)
             for start in range(0, len(events), 1000):
                 await self._add_events(await self._number(events[start : start + 1000]))
@@ -136,6 +136,13 @@ class BulkEvents:
         expected = UUID if self.context.options.stream_identity is StreamIdentity.GUID else str
         if not isinstance(stream_id, expected):
             raise ConfigurationError(f"{stream_id!r} is no stream id of this store, which uses {expected.__name__}")
+
+    def _check_tenant(self, stream_id: StreamId, aggregate: str | None, events: Sequence[NewEvent[Any]]) -> None:
+        is_elsewhere = self.context.conjoined and self.tenant != DEFAULT_TENANT
+        if is_elsewhere and self.context.projections.is_global(aggregate, [type(event.data) for event in events]):
+            raise ConfigurationError(
+                f"stream {str(stream_id)!r} has events of a global projection, so write it with tenant=DEFAULT_TENANT"
+            )
 
     async def append(
         self, events: Sequence[Event[Any]], aggregate_type: str | None, *, is_new: bool

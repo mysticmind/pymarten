@@ -38,7 +38,7 @@ from pymarten.events.projections import (
 )
 from pymarten.events.side_effects import EventSlice
 from pymarten.events.subscriptions import dead_letter
-from pymarten.options import TenancyStyle
+from pymarten.options import DEFAULT_TENANT, TenancyStyle
 
 if TYPE_CHECKING:
     from pymarten.session import ProjectionSession, QuerySession
@@ -134,6 +134,9 @@ class ProjectionRunner:
             own = [self._context.as_stored(event) for event in events]
             schema = self._reader.storage.options.schema
             await projection.apply(self._session, self._connection, own, serializer, schema)
+            return []
+        if projection.is_global and self._context.conjoined and self._session.tenant_id != DEFAULT_TENANT:
+            # A stream of a tenant can have the id of one that belongs to all.
             return []
         if projection.grouping is None:
             own = [self._context.as_stored(event) for event in events if not isinstance(event.data, SyntheticEvent)]

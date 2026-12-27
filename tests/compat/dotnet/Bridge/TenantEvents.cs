@@ -66,7 +66,7 @@ public static class TenantEvents
         opts.DatabaseSchemaName = request.Schema!;
         opts.AutoCreateSchemaObjects = AutoCreate.CreateOrUpdate;
         opts.Events.TenancyStyle = TenancyStyle.Conjoined;
-        opts.Events.UseTenantPartitionedEvents = true;
+        opts.Events.UseTenantPartitionedEvents = !Has("together");
         opts.Events.StreamIdentity = Has("strings") ? StreamIdentity.AsString : StreamIdentity.AsGuid;
         opts.Events.AddEventType<Heaped>();
         opts.Policies.AllDocumentsAreMultiTenanted();
@@ -76,7 +76,9 @@ public static class TenantEvents
         if (Has("tags") || Has("hstore")) opts.Events.RegisterTagType<Sort>("sort");
         if (Has("hstore")) opts.Events.DcbStorageMode = DcbStorageMode.HStore;
         if (Has("keys")) opts.Projections.Add<SortedHeapProjection>(ProjectionLifecycle.Inline);
-        if (Has("strings")) opts.Projections.Add<KeyedHeapProjection>(ProjectionLifecycle.Async);
+        if (Has("global") && Has("strings")) opts.Projections.AddGlobalProjection(new KeyedHeapProjection(), ProjectionLifecycle.Async);
+        else if (Has("global")) opts.Projections.AddGlobalProjection(new HeapProjection(), ProjectionLifecycle.Async);
+        else if (Has("strings")) opts.Projections.Add<KeyedHeapProjection>(ProjectionLifecycle.Async);
         else opts.Projections.Add<HeapProjection>(ProjectionLifecycle.Async);
     }
 
@@ -101,7 +103,7 @@ public static class TenantEvents
                 await store.Advanced.DeleteAllTenantDataAsync(request.Taken!, CancellationToken.None);
                 break;
             case "append":
-                var data = new Heaped(request.Number, "fine");
+                object data = request.Number == 0 ? new Archived("done") : new Heaped(request.Number, "fine");
                 if (request.Setup!.Contains("strings")) session.Events.Append(request.Stream!, data);
                 else session.Events.Append(Guid.Parse(request.Stream!), data);
                 await session.SaveChangesAsync();

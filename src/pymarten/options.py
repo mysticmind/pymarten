@@ -52,6 +52,8 @@ class TenantIdStyle(Enum):
     FORCE_LOWER_CASE = auto()
 
     def correct(self, tenant: str) -> str:
+        if tenant == DEFAULT_TENANT:
+            return tenant
         match self:
             case TenantIdStyle.CASE_SENSITIVE:
                 return tenant

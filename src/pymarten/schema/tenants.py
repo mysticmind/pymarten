@@ -10,13 +10,14 @@ from psycopg import AsyncConnection, sql
 
 from pymarten.errors import NO_PARTITION, ConfigurationError, SchemaMismatchError, UnknownTenantError
 from pymarten.naming import MAX_IDENTIFIER
-from pymarten.options import AutoCreate, StoreOptions
+from pymarten.options import DEFAULT_TENANT, AutoCreate, StoreOptions
 from pymarten.partitioning import ManagedTenantPartitions
 from pymarten.schema.migration import SchemaPart, bring_up_to_date
 from pymarten.schema.partitions import BY_TENANT, EVENT_TABLES, listed_values, tenant_sequence
 from pymarten.schema.snapshot import TEMPORARY
 
 TENANTS_TABLE = "mt_tenant_partitions"
+DEFAULT_SUFFIX = "__default__"
 _SUFFIX = re.compile(r"\w+", re.ASCII)
 
 _TABLE = SchemaPart(
@@ -90,8 +91,27 @@ def with_suffixes(
     correct = options.tenant_id_style.correct
     if isinstance(tenants, Mapping):
         return {correct(str(tenant)): suffix for tenant, suffix in tenants.items()}
-    # Without hyphens, because a name could not have them.
-    return {correct(str(tenant)): tenant.hex if isinstance(tenant, UUID) else correct(tenant) for tenant in tenants}
+
+    def suffix_of(tenant: str | UUID) -> str:
+        if tenant == DEFAULT_TENANT:
+            return DEFAULT_SUFFIX
+        # Without hyphens, because a name could not have them.
+        return tenant.hex if isinstance(tenant, UUID) else correct(tenant)
+
+    return {correct(str(tenant)): suffix_of(tenant) for tenant in tenants}
+
+
+def with_default_tenant(tenants: Mapping[str, str]) -> dict[str, str]:
+    """Add the partition for streams that belong to all tenants."""
+    return {DEFAULT_TENANT: DEFAULT_SUFFIX, **tenants}
+
+
+def check_reserved(tenants: Mapping[str, str]) -> None:
+    for tenant, suffix in tenants.items():
+        if suffix.lower() == DEFAULT_SUFFIX and tenant != DEFAULT_TENANT:
+            raise ConfigurationError(
+                f"the name {suffix!r} is reserved for the partition of global projections, so {tenant!r} needs another"
+            )
 
 
 def check_suffixes(suffixes: Collection[str], tables: Collection[str]) -> None:

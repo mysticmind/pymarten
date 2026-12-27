@@ -447,6 +447,7 @@ class DocumentSession(QuerySession):
         if listeners:
             self._find_changes()
         await self._changes.prepare()
+        self._hand_over_global()
         for change in self._changes.pending:
             if isinstance(change, WriteDocument) and (session := self._of_tenant(change.tenant)):
                 session._tracker.added([change.document])  # Its id may be new.
@@ -475,6 +476,10 @@ class DocumentSession(QuerySession):
         await effects.after_commit()
         for listener in listeners:
             await listener.after_commit(self, changes)
+
+    def _hand_over_global(self) -> None:
+        for session in [*self._all]:  # This can add one for the default tenant.
+            session._events.hand_over_global()
 
     def _of_tenant(self, tenant: str) -> DocumentSession | None:
         return self if tenant == self._tenant_id else self._nested.get(tenant)
@@ -561,12 +566,11 @@ class DocumentSession(QuerySession):
             raise
         self._changes.saved()
         self._clear()
-        if events := self._log.events:
-            if self._context.options.partition_events_by_tenant:
-                # The numbers of different tenants cannot be compared.
-                events = [event for event in events if event.tenant_id == events[-1].tenant_id]
-            last = max(events, key=lambda event: event.sequence)
-            self._last_appended = EventPosition(last.sequence, last.tenant_id, self._context.database)
+        if drawn := {tenant: max(sequences) for tenant, sequences in effects.drawn.items() if sequences}:
+            # With partitions, the numbers of different tenants cannot be compared.
+            is_partitioned = self._context.options.partition_events_by_tenant
+            tenant = [*drawn][-1] if is_partitioned else max(drawn, key=drawn.__getitem__)
+            self._last_appended = EventPosition(drawn[tenant], tenant, self._context.database)
         return effects
 
     async def _project(
@@ -761,7 +765,7 @@ class ProjectionSession(DocumentSession):
         await self._write(connection)
 
     async def _write(self, connection: AsyncConnection[Any]) -> None:
-        if self._events.has_appends:
+        if any(session._events.has_appends for session in self._all):
             raise ConfigurationError(
                 "projections cannot append events to the session they are given; see `raise_side_effects`"
             )
@@ -779,14 +783,17 @@ class ProjectionSession(DocumentSession):
         for stream_id, event in self.raised:
             self._events.append(stream_id, event)
         self.raised.clear()
-        effects = self.side_effects
-        events = await self._events.finish_projections(connection, effects.drawn[self._tenant_id] if effects else [])
-        if events:
-            self._log.events += events
-            if effects is not None:
-                enabled = self._context.options.inline_side_effects
-                effects = replace(effects, may_append=False) if enabled else None
-            await self._project(connection, events, effects)
+        self._hand_over_global()
+        for session in self._all:
+            effects = self.side_effects
+            drawn = effects.drawn[session.tenant_id] if effects else []
+            session._log = self._log
+            if events := await session._events.finish_projections(connection, drawn):
+                self._log.events += events
+                if effects is not None:
+                    enabled = self._context.options.inline_side_effects
+                    effects = replace(effects, may_append=False) if enabled else None
+                await session._project(connection, events, effects)
 
     async def complete(self) -> None:
         """Write everything that is pending, without ending the transaction."""

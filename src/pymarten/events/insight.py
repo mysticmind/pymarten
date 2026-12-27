@@ -77,6 +77,8 @@ class EventStoreUsage:
     """What is stored with each event, of ``correlation_id``, ``causation_id``, ``user_name`` and ``headers``."""
     max_event_sequence: int
     """The last number of the event sequence that was given out."""
+    global_aggregates: Sequence[type[BaseModel]] = ()
+    """The types whose streams all tenants share."""
 
 
 _METADATA = {
@@ -142,6 +144,7 @@ async def describe(context: EventStoreContext) -> EventStoreUsage:
         *((ProjectionLifecycle.ASYNC, each) for each in projections.asynchronous),
     ]
     return EventStoreUsage(
+        global_aggregates=context.projections.global_aggregates,
         event_types={registry.alias_for(each): each for each in registry.types},
         projections=[_describe(lifecycle, each) for lifecycle, each in stored],
         metadata=frozenset(

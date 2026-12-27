@@ -291,8 +291,12 @@ Rules:
 - Every read is tenant-filtered. With conjoined tenancy the same stream id can exist in two tenants, so a missing
   filter would leak data. With per-tenant partitions, `seq_id` is not unique across tenants either.
 - Tenant ids must follow the store's `TenantIdStyle`, which can force upper or lower case.
-- .NET **global projections** store events under `*DEFAULT*` whatever the session's tenant. Python must be told which
-  stream types are global, or it would write them to the wrong tenant.
+- **Global projections** store events under `*DEFAULT*` whatever the session's tenant. Register them in Python with
+  `is_global=True` too, or it would write their events to the wrong tenant. As in .NET, a stream is global if it was
+  started for such an aggregate, or gets one of its events, and an inline projection still sees the tenant that appended
+  an event. Unlike .NET 10.7, `Archived` alone does not make a stream global. There, no tenant can archive its own streams
+  with that event once a global projection is registered. So to archive a global stream, append `Archived` to what
+  `fetch_for_writing` returns, or use the session for `DEFAULT_TENANT`.
 
 What .NET does with a database per tenant, and so does PyMarten:
 

@@ -408,6 +408,8 @@ class DocumentRegistry:
         self._subclasses: dict[type[BaseModel], DocumentMapping[Any]] = {}
         self._projected: dict[type[BaseModel], int] = {}
         """The documents that projections write, with the version of the projection."""
+        self._global: set[type[BaseModel]] = set()
+        """Those of them that all tenants share."""
         self.has_databases = False
         """Whether tenants have databases of their own."""
 
@@ -439,7 +441,7 @@ class DocumentRegistry:
         """Every type that is known to be stored in a table of its own."""
         return [*self._mappings, *(self._projected.keys() - self._mappings.keys())]
 
-    def project(self, model: type[BaseModel], version: int = 1) -> None:
+    def project(self, model: type[BaseModel], version: int = 1, *, is_global: bool = False) -> None:
         """Note that a projection writes these documents. As in .NET, their revision is the version of the stream.
 
         Those of later versions of the projection get a table of their own.
@@ -449,6 +451,8 @@ class DocumentRegistry:
                 f"{model.__name__} is already registered or in use; call store.projections.snapshot() once, and first"
             )
         self._projected[model] = version
+        if is_global:
+            self._global.add(model)
 
     def register[T: BaseModel](
         self,
@@ -494,8 +498,10 @@ class DocumentRegistry:
             raise ConfigurationError(f"{model.__name__} is already registered or in use")
         if model in self._projected:
             concurrency = Concurrency.REVISIONS
-            if (tenancy or self._options.tenancy) is not self._options.tenancy:
-                raise ConfigurationError(f"{model.__name__} is a snapshot, so its tenancy must be that of the events")
+            required = TenancyStyle.SINGLE if model in self._global else self._options.tenancy
+            if (tenancy or required) is not required:
+                raise ConfigurationError(f"{model.__name__} is a snapshot, so its tenancy must be {required.name}")
+            tenancy = required
             if subclasses is not None:
                 raise ConfigurationError(f"{model.__name__} is a snapshot, which cannot have subclasses")
         hierarchy = None if subclasses is None else self._hierarchy(model, subclasses)

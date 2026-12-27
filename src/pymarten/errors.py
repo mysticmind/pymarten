@@ -189,6 +189,10 @@ class CompactingTooEarlyError(MartenError):
         self.behind = behind
 
 
+class EventMigrationError(MartenError):
+    """The events of a tenant could not be copied into another event store."""
+
+
 class OpenSkipError(MartenError):
     """Compacting would delete events that async projections may have missed, before a daemon has looked for them."""
 

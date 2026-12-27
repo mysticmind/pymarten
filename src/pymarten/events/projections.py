@@ -29,6 +29,7 @@ from pymarten.events.side_effects import EventSlice
 from pymarten.events.signatures import event_option, signature_of
 from pymarten.events.starting import FROM_BEGINNING, StartFrom, StartKind
 from pymarten.events.subscriptions import Subscription
+from pymarten.naming import type_alias
 from pymarten.options import StoreOptions, StreamIdentity
 
 if TYPE_CHECKING:
@@ -522,6 +523,8 @@ class AggregateSource[T: BaseModel]:
     natural_keys: NaturalKeys = field(default_factory=NaturalKeys)
     start_from: StartFrom = FROM_BEGINNING
     include_archived_events: bool = False
+    is_global: bool = False
+    """Whether the streams belong to all tenants."""
 
     @property
     def event_types(self) -> list[type]:
@@ -644,6 +647,7 @@ class ProjectionRegistry:
         by_tag: type[RootModel[Any]] | None = None,
         start_from: StartFrom = FROM_BEGINNING,
         include_archived_events: bool = False,
+        is_global: bool = False,
     ) -> None:
         """Keep an aggregate as a document, which can be loaded and queried like any other.
 
@@ -659,6 +663,9 @@ class ProjectionRegistry:
 
         If it is async, `start_from` says which events are the first, and `include_archived_events` whether it also
         handles those of streams that have been archived in the meantime.
+
+        In a multi-tenant store, `is_global` lets all tenants share the streams and documents of this aggregate. See
+        `add`.
         """
         source = self.snapshot_source(
             aggregate,
@@ -667,12 +674,28 @@ class ProjectionRegistry:
             by_tag,
             start_from,
             archived=include_archived_events,
+            is_global=is_global,
         )
         self._schedule(source, lifecycle)
 
-    def add(self, projection: Projection, lifecycle: ProjectionLifecycle) -> None:
-        """Run a projection. The rules for `snapshot` apply to its documents as well."""
-        self._schedule(self.prepare(projection, lifecycle, version=projection.version), lifecycle)
+    def live_stream_aggregation(self, aggregate: type[BaseModel], *, is_global: bool = False) -> None:
+        """Announce an aggregate that is only built when it is asked for, and never stored.
+
+        That is not required, but it finds mistakes at once, and lets the aggregate be `is_global`; see `add`.
+        """
+        self.snapshot_source(aggregate, ProjectionLifecycle.LIVE, 1, is_global=is_global)
+
+    def add(self, projection: Projection, lifecycle: ProjectionLifecycle, *, is_global: bool = False) -> None:
+        """Run a projection. The rules for `snapshot` apply to its documents as well.
+
+        In a multi-tenant store, a `SingleStreamProjection` can be `is_global`. Sessions of all tenants then share its
+        streams and documents. To that end, every stream that gets one of its events, or was started for its aggregate,
+        is stored for `DEFAULT_TENANT`. So do not use these events in other streams. An inline projection still sees
+        which tenant has appended an event, but stored events do not tell. Methods that only take the id of a stream,
+        such as `fetch_stream` and `archive_stream`, need ``session.for_tenant(DEFAULT_TENANT)``.
+        """
+        source = self.prepare(projection, lifecycle, version=projection.version, is_global=is_global)
+        self._schedule(source, lifecycle)
 
     def composite(
         self,
@@ -704,6 +727,7 @@ class ProjectionRegistry:
         start_from: StartFrom = FROM_BEGINNING,
         *,
         archived: bool = False,
+        is_global: bool = False,
     ) -> AggregateSource[Any]:
         """Register an aggregate, without deciding what runs it."""
         grouping: MultiStreamProjection[Any] | None = None
@@ -719,14 +743,23 @@ class ProjectionRegistry:
             version=version,
             start_from=start_from,
             include_archived_events=archived,
+            is_global=is_global,
         )
         return self._add_aggregate(source, None, synthetic=False)
 
     def prepare(
-        self, projection: Projection, lifecycle: ProjectionLifecycle, *, version: int, synthetic: bool = False
+        self,
+        projection: Projection,
+        lifecycle: ProjectionLifecycle,
+        *,
+        version: int,
+        synthetic: bool = False,
+        is_global: bool = False,
     ) -> SingleProjection:
         """Register a projection, without deciding what runs it. Only some can receive synthetic events."""
         _check_version(projection.name, version)
+        if is_global and not isinstance(projection, SingleStreamProjection):
+            raise ConfigurationError(f"{projection.name} cannot be global; only a SingleStreamProjection can")
         match projection:
             case TableProjection():
                 if lifecycle is ProjectionLifecycle.LIVE:
@@ -768,6 +801,7 @@ class ProjectionRegistry:
                     projection.gate_side_effects_behind_prior_version,
                     start_from=projection.start_from,
                     include_archived_events=projection.include_archived_events,
+                    is_global=is_global,
                 )
                 return self._add_aggregate(source, projection, synthetic=synthetic and grouping is not None)
             case _:
@@ -791,6 +825,8 @@ class ProjectionRegistry:
             expected = UUID if self._options.stream_identity is StreamIdentity.GUID else str
             if field_type(model, "id")[0] is not expected:
                 raise ConfigurationError(f"{model.__name__}.id must be a {expected.__name__}, as stream ids are")
+        elif source.is_global:
+            raise ConfigurationError(f"{model.__name__} is built from many streams, so it cannot be global")
         if model in self._aggregates:
             raise ConfigurationError(f"{model.__name__} already has a projection")
         keys = read_natural_keys(source.aggregator, model, projection, self._owned_key)
@@ -798,7 +834,7 @@ class ProjectionRegistry:
         source = replace(source, natural_keys=keys)
         self._claim(source.name)
         if source.lifecycle is not ProjectionLifecycle.LIVE:
-            self._documents.project(model, source.version)
+            self._documents.project(model, source.version, is_global=source.is_global)
         if source.grouping is not None:
             id_field = self._documents.id_field_of(model)
             for tag_type in source.grouping.tag_types:
@@ -826,11 +862,31 @@ class ProjectionRegistry:
             raise ConfigurationError(
                 f"the natural key of {name} cannot be told from a stream id: both are a str; make it a RootModel"
             )
+        for lookup in keys.lookups.values():
+            if lookup is not keys.own and self._aggregates[lookup.aggregate_type].is_global is not source.is_global:
+                raise ConfigurationError(
+                    f"{name} uses the key of {lookup.aggregate_type.__name__}, so both must be global, or neither"
+                )
         for other in self.natural_keys:
             if keys.own and keys.own.table == other.table:
                 raise ConfigurationError(
                     f"{name} and {other.aggregate_type.__qualname__} would keep their natural keys in the same table"
                 )
+
+    @property
+    def global_aggregates(self) -> list[type[BaseModel]]:
+        """Those whose streams belong to all tenants."""
+        return [aggregate for aggregate, source in self._aggregates.items() if source.is_global]
+
+    def is_global(self, aggregate_type: str | None, event_types: Iterable[type]) -> bool:
+        """Whether a stream belongs to all tenants, because of the alias of its aggregate or one of its events."""
+        sources = [source for source in self._aggregates.values() if source.is_global]
+        if not sources:
+            return False
+        if aggregate_type in {type_alias(source.aggregate_type.__name__) for source in sources}:
+            return True
+        kinds = tuple(kind for source in sources for kind in source.aggregator.event_types)
+        return any(issubclass(event_type, kinds) for event_type in event_types)
 
     @property
     def natural_keys(self) -> list[LookupKey]:

@@ -11,6 +11,7 @@ from psycopg import sql
 from pydantic import BaseModel, RootModel
 
 from pymarten import (
+    Archived,
     AutoCreate,
     DocumentStore,
     ManagedTenantPartitions,
@@ -84,7 +85,7 @@ class Shared:
             schema=schema,
             auto_create=AutoCreate.CREATE_OR_UPDATE,
             tenancy=TenancyStyle.CONJOINED,
-            partition_events_by_tenant=True,
+            partition_events_by_tenant="together" not in setup,
             partition_tenants=ManagedTenantPartitions() if "documents" in setup else None,
             stream_identity=StreamIdentity.STRING if "strings" in setup else StreamIdentity.GUID,
             event_metadata="metadata" in setup,
@@ -97,7 +98,7 @@ class Shared:
             store.events.register_tag(Sort, "sort")
         if "keys" in setup:
             store.projections.snapshot(SortedHeap, SnapshotLifecycle.INLINE)
-        store.projections.snapshot(self.model, SnapshotLifecycle.ASYNC)
+        store.projections.snapshot(self.model, SnapshotLifecycle.ASYNC, is_global="global" in setup)
         return store
 
     def new_id(self) -> UUID | str:
@@ -105,7 +106,7 @@ class Shared:
 
     async def append(self, store: DocumentStore, tenant: str, stream: Any, amount: int) -> None:  # noqa: ANN401
         async with store.lightweight_session(tenant=tenant) as session:
-            session.events.append(stream, Heaped(by=amount))
+            session.events.append(stream, Heaped(by=amount) if amount else Archived(reason="done"))
             await session.save_changes()
 
     async def total(self, store: DocumentStore, tenant: str, stream: Any) -> int:  # noqa: ANN401
@@ -126,7 +127,18 @@ def share(schemas: Schemas) -> Callable[[str], Shared]:
     return lambda setup: Shared(schemas, setup)
 
 
-SETUPS = ["", "strings", "documents", "metadata", "strict", "tags", "hstore", "keys", "documents keys tags metadata"]
+SETUPS = [
+    "",
+    "strings",
+    "documents",
+    "metadata",
+    "strict",
+    "tags",
+    "hstore",
+    "keys",
+    "documents keys tags metadata",
+    "global",
+]
 TENANTS = {"acme": "acme", "globex": "Warm", "initech": "Warm"}
 
 
@@ -148,9 +160,9 @@ async def test_both_sides_make_the_same_schema(share: Callable[[str], Shared], s
     for schema in (schemas.ours, schemas.theirs):
         with pytest.raises(DotnetError) as raised:
             shared.dotnet("assert", schema=schema)
-        reports.append(str(raised.value).replace(schema, "schema").splitlines())
+        reports.append(sorted(str(raised.value).replace(schema, "schema").splitlines()))
     assert reports[0] == reports[1]
-    assert all("CREATE SEQUENCE" in line for line in reports[0][1:] if line.strip())
+    assert all("CREATE SEQUENCE" in line for line in reports[0] if line.strip() and "Exception" not in line)
     for schema in (schemas.ours, schemas.theirs):
         await shared.store(schema).storage.assert_database_matches_configuration()
 
@@ -198,6 +210,37 @@ async def test_both_sides_share_the_events_of_tenants(
 
         with pytest.raises(DotnetError):
             shared.dotnet("append", tenant="nobody", stream=str(shared.new_id()), number=1)
+
+
+@pytest.mark.parametrize("setup", ["global", "global strings", "global together", "global strings together"])
+async def test_both_sides_share_global_streams(share: Callable[[str], Shared], setup: str) -> None:
+    shared = share(setup)
+    async with shared.store() as store:
+        shared.dotnet("create")
+        if "together" not in shared.setup:
+            shared.dotnet("add", taken="acme=acme,globex=globex")
+            await store.storage.add_tenants(["acme", "globex"])
+        streams = shared.new_id(), shared.new_id()
+        for amount in (1, 2):
+            await shared.append(store, "acme", streams[0], amount)
+            shared.dotnet("append", tenant="globex", stream=str(streams[0]), number=10 * amount)
+        # .NET 10.7 takes this for an event of the global projection, so it cannot archive a stream of a tenant.
+        await shared.append(store, "acme", streams[1], 0)
+        shared.dotnet("append", tenant="globex", stream=str(streams[1]), number=0)
+        await store.projection_daemon().catch_up()
+        assert await shared.total(store, "acme", streams[0]) == 33
+        assert shared.dotnet("load", tenant="acme", stream=str(streams[0]))["total"] == 33
+        shared.dotnet("append", tenant="globex", stream=str(streams[0]), number=5)
+        shared.dotnet("daemon")
+        await store.projection_daemon().catch_up()
+        assert await shared.total(store, "globex", streams[0]) == 38
+        with psycopg.connect(shared.schemas.conninfo) as connection:
+            query = sql.SQL("select tenant_id, version, type from {} where stream_id = %s order by 1, 2").format(
+                sql.Identifier(shared.schemas.ours, "mt_events")
+            )
+            found = [connection.execute(query, (stream,)).fetchall() for stream in streams]
+        assert found[0] == [("*DEFAULT*", version, "heaped") for version in range(1, 6)]
+        assert found[1] == [("*DEFAULT*", 1, "archived"), ("acme", 1, "archived")]
 
 
 @pytest.mark.parametrize("step", ["erase", "remove"])

@@ -234,8 +234,13 @@ with `await store.storage.add_tenants(["acme", "globex"])` before they store any
 `StoreOptions(tenancy=TenancyStyle.CONJOINED, partition_events_by_tenant=True)` does the same for the events, which is
 `UseTenantPartitionedEvents` in .NET. Every tenant then has a sequence of its own, so no tenant waits for the events of
 another, and the daemon keeps the progress of each projection for every tenant. Whatever takes a sequence number needs the
-tenant too, and `daemon.rebuild(Order, tenant="acme")` rebuilds the documents of one. Decide this before the first event:
-an event store that exists cannot be split, only copied into a new one.
+tenant too, and `daemon.rebuild(Order, tenant="acme")` rebuilds the documents of one. An event store that exists cannot be
+split, but `ConjoinedToPartitionedMigration(old_store, new_store)` copies it into another schema or database, with all
+sequence numbers.
+
+If all tenants should share some streams, say so when you register their aggregate:
+`store.projections.snapshot(Catalogue, SnapshotLifecycle.INLINE, is_global=True)`. This is `AddGlobalProjection` in .NET.
+Every stream that gets an event of such an aggregate then belongs to all tenants, so use these events for nothing else.
 
 ## Events
 
@@ -638,7 +643,7 @@ latter, for when an application starts.
 
 ## Not there yet
 
-Pools of databases that .NET assigns tenants to by itself (sharded tenancy), and projections that are global in .NET.
+Pools of databases that .NET assigns tenants to by itself (sharded tenancy).
 
 ## Development
 

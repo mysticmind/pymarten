@@ -626,6 +626,8 @@ class ProjectionDaemon:
                 " use rebuild_identity_by_scan() or rebuild()"
             )
         document_id = self._plain_id(runnable, identity)
+        if runnable.is_global:
+            tenant = DEFAULT_TENANT
         await self._prepare(runnable)
         if runnable.grouping is not None:
             await self._rebuild_group(runnable, runnable.grouping, document_id, tenant, in_same_transaction)

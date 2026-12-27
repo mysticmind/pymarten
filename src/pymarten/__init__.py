@@ -31,6 +31,7 @@ from pymarten.errors import (
     DocumentVersionError,
     DuplicateNaturalKeyError,
     EmptyEventStreamError,
+    EventMigrationError,
     EventNotFoundError,
     MartenError,
     MultipleDocumentsError,
@@ -101,6 +102,11 @@ from pymarten.events.starting import StartFrom
 from pymarten.events.stepping import AggregateStep
 from pymarten.events.subscriptions import DeadLetterEvent, EventRange, Subscription, SubscriptionController
 from pymarten.events.tags import EventTag, TagQuery
+from pymarten.events.tenant_migration import (
+    ConjoinedToPartitionedMigration,
+    TenantMigrationResult,
+    TenantToMigrate,
+)
 from pymarten.events.vectors import Embedder, VectorProjection, VectorTextMatch
 from pymarten.events.write_cache import AggregateKey, AggregateWriteCache, CachedAggregate, RecentlyUsedAggregates
 from pymarten.expressions import each, fields
@@ -159,6 +165,7 @@ __all__ = [
     "Concurrency",
     "ConcurrencyError",
     "ConfigurationError",
+    "ConjoinedToPartitionedMigration",
     "DaemonMode",
     "DaemonOptions",
     "DatabaseTable",
@@ -181,6 +188,7 @@ __all__ = [
     "EventBinarySerializer",
     "EventBoundary",
     "EventGrouping",
+    "EventMigrationError",
     "EventNotFoundError",
     "EventPosition",
     "EventProjection",
@@ -284,6 +292,8 @@ __all__ = [
     "TenancyStyle",
     "TenantDatabase",
     "TenantIdStyle",
+    "TenantMigrationResult",
+    "TenantToMigrate",
     "TextSearch",
     "TextWeight",
     "TrackLevel",

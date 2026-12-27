@@ -29,6 +29,7 @@ from pymarten.schema.partitions import EVENT_TABLES, tenant_sequence
 from pymarten.schema.slice_index import slice_index_table
 from pymarten.schema.tenants import (
     check_can_partition,
+    check_reserved,
     check_suffixes,
     drop_partitions,
     open_registry,
@@ -36,6 +37,7 @@ from pymarten.schema.tenants import (
     registered_tenants,
     tables_of_tenants,
     tenant_registry,
+    with_default_tenant,
     with_suffixes,
 )
 from pymarten.schema.validation import check_can_update
@@ -165,9 +167,12 @@ class MartenStorage:
         a partition, give a mapping instead: ``{"tenant-1": "tenant_1"}``. The names for UUIDs lack the hyphens.
 
         This also brings the tables that have such partitions up to date, whatever `auto_create` says. With events,
-        that is the whole event store.
+        that is the whole event store. If there are global projections, their events get a partition as well.
         """
         wanted = with_suffixes(self._options, tenants)
+        check_reserved(wanted)
+        if self._options.partition_events_by_tenant and self._projections.global_aggregates:
+            wanted = with_default_tenant(wanted)
         managed = self._managed()
         tables = [mapping.table for mapping in managed]
         if by_events := self._options.partition_events_by_tenant:

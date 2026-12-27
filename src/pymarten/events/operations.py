@@ -5,6 +5,7 @@ from contextlib import asynccontextmanager
 from copy import deepcopy
 from dataclasses import replace
 from datetime import datetime
+from functools import partial
 from typing import TYPE_CHECKING, Any, LiteralString, overload
 from uuid import UUID, uuid7
 
@@ -48,7 +49,7 @@ from pymarten.events.tags import Tag, TagQuery, text_of
 from pymarten.events.write_cache import AggregateKey, CachedAggregate
 from pymarten.listeners import ChangeLog
 from pymarten.naming import type_alias
-from pymarten.options import StreamIdentity, TagStorage
+from pymarten.options import DEFAULT_TENANT, StreamIdentity, TagStorage
 from pymarten.schema.tags import HSTORE_PARAMETER
 from pymarten.schema.validation import APPEND_FUNCTION
 from pymarten.telemetry import measure_fetch
@@ -211,6 +212,8 @@ class QueryEventStore:
         timestamp: datetime | None = None,
     ) -> T | None:
         """Build an aggregate from the stream's events, optionally as it was at a version or time."""
+        if (home := self._home_of(aggregate_type)) is not self:
+            return await home.aggregate_stream(aggregate_type, stream_id, version=version, timestamp=timestamp)
         aggregator = self._aggregator(aggregate_type)
         return await aggregator.fold(
             self._session, await self.fetch_stream(stream_id, version=version, timestamp=timestamp)
@@ -220,6 +223,8 @@ class QueryEventStore:
         self, aggregate_type: type[T], stream_id: StreamId
     ) -> T | None:
         """Build an aggregate as it was before its events deleted it."""
+        if (home := self._home_of(aggregate_type)) is not self:
+            return await home.aggregate_stream_to_last_known(aggregate_type, stream_id)
         aggregator = self._aggregator(aggregate_type)
         return await aggregator.fold_to_last_known(self._session, await self.fetch_stream(stream_id))
 
@@ -241,6 +246,10 @@ class QueryEventStore:
         documents from many streams must be able to find the events of one, for which it may need a slice index; see
         `IdentityAccess`. Otherwise, give a `scan_window`: how many events to look at.
         """
+        if (home := self._home_of(model)) is not self:
+            return await home.fetch_document_events(
+                model, document_id, after=after, limit=limit, scan_window=scan_window
+            )
         source = self._context.projections.registered_source_of(model)
         identity = plain(document_id)
         if not self._reader.storage.registry.mapping_for(model).is_own_id(identity):
@@ -337,6 +346,8 @@ class QueryEventStore:
         This is the stored document if the aggregate has an inline snapshot. An async one is completed with the events
         that it does not reflect yet.
         """
+        if (home := self._home_of(aggregate_type)) is not self:
+            return await home.fetch_latest(aggregate_type, stream_id)
         found = await self._find_stream(aggregate_type, stream_id)
         return await self._current(aggregate_type, found, None) if found is not None else None
 
@@ -370,6 +381,13 @@ class QueryEventStore:
             snapshot = None
         events = await self.fetch_stream(stream_id, from_version=known + 1)
         return await fold_onto(self._session, self._reader, aggregator, snapshot, events)
+
+    def _home_of(self, aggregate_type: type[BaseModel]) -> QueryEventStore:
+        """Where the streams of an aggregate are, which is elsewhere if it is global."""
+        is_elsewhere = self._context.conjoined and self._reader.tenant_id != DEFAULT_TENANT
+        if is_elsewhere and aggregate_type in self._context.projections.global_aggregates:
+            return self._session.for_tenant(DEFAULT_TENANT).events
+        return self
 
     def _aggregator[T: BaseModel](self, aggregate_type: type[T]) -> Aggregator[T]:
         return self._source(aggregate_type).aggregator
@@ -502,6 +520,11 @@ class EventStore(QueryEventStore):
         self._fetched: dict[AggregateKey, CachedAggregate] = {}
         """What goes into the cache once this is saved."""
         self._has_rewritten = False
+        self._shared: set[StreamId] = set()
+        """The streams that were fetched here, but belong to all tenants."""
+        self._origins: dict[UUID, str] = {}
+        """The tenants that have appended events to streams that belong to all, by the ids of the events."""
+        self._has_handed_over = False
 
     def start_stream(
         self,
@@ -537,7 +560,8 @@ class EventStore(QueryEventStore):
         """Append events, starting the stream if it does not exist."""
         self._check_writable(stream_id)
         if events:
-            self._pending_stream(stream_id).events.extend([self._new_event(event) for event in events])
+            home = self._home if stream_id in self._shared else self
+            home._pending_stream(stream_id).events.extend([self._new_event_for(home, event) for event in events])
 
     def archive_stream(self, stream_id: StreamId) -> None:
         """Set a stream aside: its events are kept, but are no longer read or projected, and none can be appended.
@@ -605,6 +629,10 @@ class EventStore(QueryEventStore):
         ``opts.Events.AddEventType<Compacted<Order>>()``.
         """
         self._check_writable(stream_id)
+        if self._is_global(aggregate_type):
+            return await self._home.compact_stream(
+                aggregate_type, stream_id, version=version, timestamp=timestamp, archive=archive
+            )
         aggregator = self._aggregator(aggregate_type)
         events = await self.fetch_stream(stream_id, version=version, timestamp=timestamp)
         if not events or (len(events) == 1 and isinstance(events[0].data, aggregator.compacted)):
@@ -645,6 +673,9 @@ class EventStore(QueryEventStore):
     async def project_latest[T: BaseModel](self, aggregate_type: type[T], stream_id: StreamId) -> T | None:
         """The aggregate as it will be once this session is saved."""
         self._check_identity(stream_id)
+        if self._is_global(aggregate_type):
+            self._share(stream_id)
+            return await self._home.project_latest(aggregate_type, stream_id)
         pending = [event for stream in self._pending if stream.id == stream_id for event in stream.events]
         if not pending:
             return await self.fetch_latest(aggregate_type, stream_id)
@@ -655,7 +686,7 @@ class EventStore(QueryEventStore):
             self._context.as_stored(self._as_event(stream_id, event, version + i, 0))
             for i, event in enumerate(pending, 1)
         ]
-        return await self._aggregator(aggregate_type).fold(self._session, events, current)
+        return await self._aggregator(aggregate_type).fold(self._session, self._with_origins(events), current)
 
     async def fetch_for_exclusive_writing[T: BaseModel](
         self, aggregate_type: type[T], stream_id: StreamReference
@@ -692,6 +723,14 @@ class EventStore(QueryEventStore):
     async def _fetch_for_writing[T: BaseModel](
         self, aggregate_type: type[T], reference: StreamReference, expected_version: int | None, *, lock: bool
     ) -> EventStream[T]:
+        if self._is_global(aggregate_type):
+            if isinstance(reference, UUID | str):
+                self._share(reference)
+            home = self._home
+            fetched = await home._fetch_for_writing(aggregate_type, reference, expected_version, lock=lock)
+            self._share(fetched.id)
+            fetched._complete = partial(self._new_event_for, home)
+            return fetched
         found = await self._find_stream(aggregate_type, reference)
         stream_id = self._check_writable(found) if found is not None else self._new_stream_id()
         try:
@@ -851,6 +890,53 @@ class EventStore(QueryEventStore):
     def _new_event(self, event: BaseModel | NewEvent[Any]) -> NewEvent[Any]:
         return self._context.complete(event if isinstance(event, NewEvent) else NewEvent(event))
 
+    @property
+    def _home(self) -> EventStore:
+        """Where the streams are that belong to all tenants."""
+        return self._writer.for_tenant(DEFAULT_TENANT).events if self._context.conjoined else self
+
+    def _is_global(self, aggregate_type: type[BaseModel]) -> bool:
+        return self._home_of(aggregate_type) is not self
+
+    def _new_event_for(self, home: EventStore, event: BaseModel | NewEvent[Any]) -> NewEvent[Any]:
+        new = self._new_event(event)
+        if home is not self:
+            home._origins[new.id] = self._tenant_id
+        return new
+
+    def _share(self, stream_id: StreamId) -> None:
+        """Go on with a stream as one that belongs to all tenants."""
+        self._shared.add(stream_id)
+        self._hand_over([stream for stream in self._pending if stream.id == stream_id])
+
+    def hand_over_global(self) -> None:
+        """Let the streams that belong to all tenants be saved as such."""
+        if self._context.conjoined and self._reader.tenant_id != DEFAULT_TENANT:
+            is_global = self._context.projections.is_global
+            self._hand_over(
+                [
+                    stream
+                    for stream in self._pending
+                    if stream.events and is_global(stream.aggregate_type, [type(event.data) for event in stream.events])
+                ]
+            )
+
+    def _hand_over(self, streams: Sequence[PendingStream]) -> None:
+        if not streams:
+            return
+        home, moved = self._home, {id(stream) for stream in streams}
+        self._pending = [stream for stream in self._pending if id(stream) not in moved]
+        self._has_handed_over = True
+        for stream in streams:
+            home._pending.append(stream)
+            home._origins |= {event.id: self._tenant_id for event in stream.events}
+
+    def _with_origins(self, events: list[Event[Any]]) -> list[Event[Any]]:
+        """Events that were just appended, with the tenants that did so. These are not stored."""
+        if not self._origins:
+            return events
+        return [replace(event, tenant_id=self._origins.get(event.id, event.tenant_id)) for event in events]
+
     def _pending_stream(self, stream_id: StreamId) -> PendingStream:
         for stream in self._pending:
             if stream.id == stream_id:
@@ -879,7 +965,7 @@ class EventStore(QueryEventStore):
             await self._write_archiving(cursor)
             appended = await self._append_all(cursor, drawn)
             await self._write_tags(cursor, appended)
-            return appended
+            return self._with_origins(appended)
 
     async def _write_changes(self, cursor: AsyncCursor[Any]) -> None:
         self._has_rewritten |= bool(self._changes)
@@ -924,13 +1010,14 @@ class EventStore(QueryEventStore):
         await self._tags.add_surplus(cursor, appended)
         moves = self._tags.moves_for(appended)
         own = [event.sequence for event in appended]
-        captured = self._captured if appended else {}
+        saves_events = bool(appended) or self._has_handed_over
+        captured = self._captured if saves_events else {}
         if lost := await self._tags.check_and_move(cursor, captured, moves):
             known = captured[lost[0]]
             # Whoever changed this has committed it, so it can be seen here.
             found = await self._tags.find_conflict(cursor, known, lost, own)
             raise TagConcurrencyError(known.query, known.last_sequence, *found)
-        for read in self._reads if appended else ():
+        for read in self._reads if saves_events else ():
             if await self._tags.has_lost_events(cursor, read, own):
                 raise TagConcurrencyError(read.query, read.last_sequence)
         # The save itself does not invalidate what it is based on, so this comes last.
@@ -964,6 +1051,7 @@ class EventStore(QueryEventStore):
                 await cursor.execute(query.format(table), (own, self._tenant_id))
             await self._write_tags(cursor, appended)
         await self.finish(connection)
+        appended = self._with_origins(appended)
         self.clear()
         return appended
 
@@ -1022,7 +1110,8 @@ class EventStore(QueryEventStore):
 
     @property
     def is_pending(self) -> bool:
-        return bool(self._pending or self._archiving or self._doomed or self._changes or self._assignments)
+        own = self._pending or self._archiving or self._doomed or self._changes or self._assignments
+        return bool(own or self._has_handed_over)
 
     @property
     def has_appends(self) -> bool:
@@ -1039,6 +1128,9 @@ class EventStore(QueryEventStore):
         self._captured.clear()
         self._reads.clear()
         self._assignments.clear()
+        self._shared.clear()
+        self._origins.clear()
+        self._has_handed_over = False
 
     async def _check_version(self, cursor: AsyncCursor[Any], stream: PendingStream) -> None:
         query = sql.SQL("select version from {table} where id = %(id)s{tenant} order by is_archived limit 1").format(
