@@ -146,6 +146,8 @@ class Schemas:
             " where connamespace = %(schema)s::regnamespace and contype <> 'n'",
             "functions": "select proname, regexp_replace(pg_get_functiondef(oid), '\\s+', '', 'g') from pg_proc"
             " where pronamespace = %(schema)s::regnamespace",
+            "partitions": "select oid::regclass::text, pg_get_partkeydef(oid), pg_get_expr(relpartbound, oid)"
+            " from pg_class where relnamespace = %(schema)s::regnamespace and relkind in ('r', 'p')",
             "sequences": "select sequencename, last_value from pg_sequences where schemaname = %(schema)s",
         }
         with psycopg.connect(self.conninfo) as connection:

@@ -119,6 +119,7 @@ from pymarten.options import (
     TenancyStyle,
     TenantIdStyle,
 )
+from pymarten.partitioning import HashPartitions, ListPartitions, Period, RangePartitions, RollingPartitions
 from pymarten.schema.migration import Migration
 from pymarten.schema.storage import MartenStorage
 from pymarten.session import DocumentSession, QuerySession, SubscriptionSession, TransactionParticipant
@@ -188,6 +189,7 @@ __all__ = [
     "ForeignKey",
     "FullTextIndex",
     "GinIndex",
+    "HashPartitions",
     "HighWaterAdvance",
     "HighWaterPreview",
     "HybridMatch",
@@ -199,6 +201,7 @@ __all__ = [
     "Int64",
     "JsonOptions",
     "LateEventDetection",
+    "ListPartitions",
     "MappedNaturalKey",
     "MartenError",
     "MartenStorage",
@@ -224,6 +227,7 @@ __all__ = [
     "ParkedResult",
     "Patch",
     "PendingAppend",
+    "Period",
     "ProjectionDaemon",
     "ProjectionDeleted",
     "ProjectionFailure",
@@ -236,9 +240,11 @@ __all__ = [
     "ProjectionsBehindError",
     "Query",
     "QuerySession",
+    "RangePartitions",
     "RecentlyUsedAggregates",
     "RewriteCursor",
     "RewriteProgress",
+    "RollingPartitions",
     "RowChanges",
     "ScanProgress",
     "SchemaMigrationError",

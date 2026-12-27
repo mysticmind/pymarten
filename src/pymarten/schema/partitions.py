@@ -23,13 +23,19 @@ _TABLE = re.compile(
 _COLUMN = re.compile(r"^ {4}(\w+) ", re.MULTILINE)
 
 
+def create_partitioned(schema: str, table: str, body: str, key: str, partitions: Mapping[str, str]) -> tuple[str, ...]:
+    """The statements that create a table with partitions, which are given by the ends of their names."""
+    parent = f'{schema}."{table}"'
+    own = [
+        f'CREATE TABLE {schema}."{table}_{name}" PARTITION OF {parent} {bound}' for name, bound in partitions.items()
+    ]
+    return (f"CREATE TABLE {parent} ({body}) PARTITION BY {key}", *own)
+
+
 def by_archived(schema: str, table: str, body: str) -> tuple[str, ...]:
     """The statements that create a table whose archived rows have a partition of their own."""
-    parent = f'{schema}."{table}"'
-    return (
-        f"CREATE TABLE {parent} ({body}) PARTITION BY {BY_ARCHIVED}",
-        f'CREATE TABLE {schema}."{table}_archived" PARTITION OF {parent} FOR VALUES IN (true)',
-        f'CREATE TABLE {schema}."{table}_default" PARTITION OF {parent} DEFAULT',
+    return create_partitioned(
+        schema, table, body, BY_ARCHIVED, {"archived": "FOR VALUES IN (true)", "default": "DEFAULT"}
     )
 
 

@@ -13,6 +13,7 @@ from psycopg import AsyncConnection, sql
 
 from pymarten.errors import SchemaMigrationError, SchemaMismatchError
 from pymarten.options import AutoCreate
+from pymarten.partitioning import PartitionOwner
 from pymarten.schema.partitions import BY_ARCHIVED
 from pymarten.schema.snapshot import (
     Column,
@@ -62,6 +63,7 @@ class SchemaPart:
     """What to do after creating one of the tables."""
     archived: Mapping[str, str] = field(default_factory=dict)
     """For tables with a copy of `is_archived`: the SQL expression for it, when all rows move from the table `old`."""
+    partition_owner: PartitionOwner = PartitionOwner.STORE
     ignored_indexes: frozenset[str] = frozenset()
     references: tuple[Reference, ...] = ()
     extensions: frozenset[str] = frozenset()
@@ -252,9 +254,10 @@ def _check_supported(schema: str, wanted: Snapshot, actual: Snapshot) -> None:
     """Refuse to change what .NET made for features that PyMarten does not have. It would destroy them."""
     problems = []
     for name, table in actual.tables.items():
-        if table.partition_key and table.partition_key != wanted.tables[name].partition_key:
-            hint = "; use `partition_archived_streams`" if table.partition_key == BY_ARCHIVED else ""
-            problems.append(f"{name} is partitioned by {table.partition_key}{hint}")
+        # It can get other partitions, but only a store that knows of them may remove them.
+        if table.partition_key and not wanted.tables[name].partition_key:
+            hint = "partition_archived_streams" if table.partition_key == BY_ARCHIVED else "partition_by"
+            problems.append(f"{name} is partitioned by {table.partition_key}; use `{hint}`")
         extra = table.columns.keys() - wanted.tables[name].columns.keys()
         problems += [f"{name} {problem}" for column, problem in _NEVER_DROPPED.items() if column in extra]
     if problems:
@@ -307,6 +310,7 @@ def _with_sources(
             constraints={**table.constraints, **references.get(part.table, {})},
             source=tuple(rename_schema(statement, schema) for statement in part.statements),
             references=frozenset(references.get(part.table, ())),
+            partition_owner=part.partition_owner,
         )
     return replace(wanted, tables=tables)
 
@@ -348,9 +352,14 @@ def _tolerate_in(wanted: Table, actual: Table, ignored: frozenset[str]) -> Table
         wider = name == _VERSION and (found.type, column.type) == ("bigint", "integer")
         return found if wider or found.type == column.type else column
 
+    partitions = wanted.partitions
+    if actual.partition_key is not None and wanted.partition_owner is not PartitionOwner.STORE:
+        added = wanted.partitions if wanted.partition_owner is PartitionOwner.CLOCK else {}
+        partitions = {**actual.partitions, **added}
     return replace(
         wanted,
         name=actual.name,
+        partitions=partitions,
         columns={name: tolerate(name, column) for name, column in wanted.columns.items()},
         constraints={
             **{name: constraint for name, constraint in actual.constraints.items() if constraint.kind in "cx"},
@@ -505,6 +514,9 @@ class _Changes:
             if key == "is_archived" and new.archived:
                 columns.append(column.name)
                 values.append(new.archived)
+            elif key not in old.columns and column.refill:
+                columns.append(column.name)
+                values.append(column.refill)
             elif key in old.columns and not column.generated:
                 columns.append(column.name)
                 fallback = column.required and column.default
@@ -519,9 +531,32 @@ class _Changes:
                 if constraint.kind != "f"
             ),
             *(f"alter table {self._schema}.{part} rename to {_BEFORE}_{i}" for i, part in enumerate(old.partitions)),
-            *self._create(new),
+            *self._create(replace(new, source=None)),
             f"insert into {self._table(new)} ({', '.join(columns)}) select {', '.join(values)} from {before} old",
             f"drop table {before}",
+        ]
+
+    def _repartition(self, name: str) -> list[str]:
+        """Give a table other partitions. Only the rows of those that change, and of the default one, move."""
+        old, new = self._old.tables[name], self._new.tables[name]
+        gone = {part: bound for part, bound in old.partitions.items() if new.partitions.get(part) != bound}
+        made = {part: bound for part, bound in new.partitions.items() if old.partitions.get(part) != bound}
+        if made:
+            # It can have rows that belong into the new ones.
+            default = {part: bound for part, bound in new.partitions.items() if bound == "DEFAULT"}
+            gone |= {part: bound for part, bound in default.items() if part in old.partitions}
+            made |= default
+        table, columns = self._table(new), ", ".join(c.name for c in new.columns.values() if not c.generated)
+        before = {part: f"{_BEFORE}_{i}" for i, part in enumerate(gone)}
+        return [
+            *(f"alter table {table} detach partition {self._schema}.{part}" for part in gone),
+            *(f"alter table {self._schema}.{part} rename to {moved}" for part, moved in before.items()),
+            *(f"create table {self._schema}.{part} partition of {table} {bound}" for part, bound in made.items()),
+            *(
+                f"insert into {table} ({columns}) select {columns} from {self._schema}.{moved}"
+                for moved in before.values()
+            ),
+            *(f"drop table {self._schema}.{moved}" for moved in before.values()),
         ]
 
     def _alter(self, name: str) -> list[str]:
@@ -570,7 +605,7 @@ class _Changes:
         statements += [
             f"{alter} drop column {column.name}" for key, column in old.columns.items() if key not in new.columns
         ]
-        return statements
+        return statements + self._repartition(name)
 
     @staticmethod
     def _change_type(alter: str, old: Column, new: Column) -> list[str]:

@@ -1,7 +1,11 @@
 """The table of a document type: its definition, and the SQL that writes to it."""
 
+import re
+from collections.abc import Mapping
 from dataclasses import dataclass
-from functools import cached_property
+from datetime import datetime
+from enum import Enum
+from functools import cached_property, partial
 from typing import Any
 
 from psycopg import AsyncConnection, sql
@@ -17,13 +21,16 @@ from pymarten.documents.mapping import (
     DocumentMapping,
     DocumentRegistry,
     ForeignKey,
+    plain,
 )
 from pymarten.errors import ConfigurationError, SchemaMismatchError
 from pymarten.metadata import Metadata
-from pymarten.naming import shorten
+from pymarten.naming import MAX_IDENTIFIER, shorten
 from pymarten.options import AutoCreate, StoreOptions
+from pymarten.partitioning import PartitionOwner
 from pymarten.schema.creation import document_functions, numeric_ids, table_exists
 from pymarten.schema.migration import Reference, SchemaPart, bring_up_to_date
+from pymarten.schema.partitions import create_partitioned
 from pymarten.schema.snapshot import TEMPORARY
 from pymarten.serialization import JsonSerializer
 
@@ -67,6 +74,7 @@ def _reference(
 ) -> Reference:
     column = "id" if key.field == mapping.id_field else key.field.replace(".", "_").lower()
     if isinstance(key.references, str):
+        moving = None
         *target, linked = key.references.split(".")
         columns, links = [column], [linked]
     else:
@@ -79,19 +87,28 @@ def _reference(
             raise ConfigurationError(f"{both}, which is multi-tenant, so its ids are not unique")
         tenant = ["tenant_id"] if other.conjoined else []
         target, columns, links = [other.table], [*tenant, column], [*tenant, "id"]
+        moving = other.moving_column
+        if (
+            moving
+            and moving not in mapping.duplicated_columns
+            and not (moving == "mt_deleted" and mapping.soft_deleted)
+        ):
+            raise ConfigurationError(f"{both}, whose partitions are by {moving}, because it has no such column")
     actions = [
         f" on {event} {action.value}".upper()
         for event, action in (("update", key.on_update), ("delete", key.on_delete))
         if action is not CascadeAction.NO_ACTION
     ]
     name = key.name or shorten(f"{mapping.table}_{'_'.join(columns)}_fkey")
+    if moving:
+        columns.append(moving)  # As in .NET, the name does not tell.
+        links.append(moving)
     return Reference(name, tuple(columns), tuple(target), tuple(links), "".join(actions))
 
 
 def document_table(registry: DocumentRegistry, mapping: DocumentMapping[Any], serializer: JsonSerializer) -> SchemaPart:
     """The table and its indexes, equivalent to those of .NET Marten."""
     table = f"{TEMPORARY}.{mapping.table}"
-    key = ("tenant_id", "id") if mapping.conjoined else ("id",)
     dotnet_type = {"mt_dotnet_type": "varchar null"}
     if mapping.concurrency is Concurrency.REVISIONS:
         version = {**dotnet_type, "mt_version": f"{mapping.version_type} not null default 0"}
@@ -113,16 +130,31 @@ def document_table(registry: DocumentRegistry, mapping: DocumentMapping[Any], se
         **(_SOFT_DELETE if mapping.soft_deleted else {}),
         **({BINARY_COLUMN: "bytea null"} if mapping.binary_field else {}),
     }
-    body = ", ".join(f"{name} {definition}" for name, definition in columns.items())
+    key = key_of(mapping)
+    if moving := mapping.moving_column:
+        columns[moving] = columns[moving].replace(" null", " not null")
     key_name = shorten(f"pkey_{mapping.table}_{'_'.join(key)}")
-    primary_key = f"constraint {key_name} primary key ({', '.join(key)})"
+    body = ", ".join(
+        [
+            *(f"{name} {definition}" for name, definition in columns.items()),
+            f"constraint {key_name} primary key ({', '.join(key)})",
+        ]
+    )
+    create: tuple[str, ...] = (f"create table {table} ({body})",)
+    if partitions := mapping.partitions:
+        bounds = partitions.bounds(partial(_literal, serializer))
+        if too_long := [name for name in bounds if len(f"{mapping.table}_{name}") > MAX_IDENTIFIER]:
+            raise ConfigurationError(f"{mapping.table}_{too_long[0]} is too long for the name of a partition")
+        by = f"{partitions.strategy} ({mapping.partition_column})"
+        create = create_partitioned(TEMPORARY, mapping.table, body, by, bounds)
 
     references = tuple(_reference(registry, mapping, key, serializer) for key in mapping.foreign_keys)
     if len({reference.name for reference in references}) < len(references):
         raise ConfigurationError(f"two foreign keys of {mapping.model.__name__} have the same name; give one another")
     return SchemaPart(
-        (f"create table {table} ({body}, {primary_key})", *index_statements(mapping, serializer)),
+        (*create, *index_statements(mapping, serializer)),
         table=mapping.table,
+        partition_owner=partitions.owner if partitions else PartitionOwner.STORE,
         refills={
             column: value_sql(mapping, path, serializer, TEMPORARY)
             for column, path in mapping.duplicated_columns.items()
@@ -131,6 +163,25 @@ def document_table(registry: DocumentRegistry, mapping: DocumentMapping[Any], se
         references=references,
         extensions=frozenset({"vector"} if any(isinstance(i, VectorIndex) for i in mapping.indexes) else ()),
     )
+
+
+def key_of(mapping: DocumentMapping[Any]) -> tuple[str, ...]:
+    """The columns of the primary key. PostgreSQL wants the one that decides about partitions in there."""
+    key = ("tenant_id", "id") if mapping.conjoined else ("id",)
+    return (*key, mapping.moving_column) if mapping.moving_column else key
+
+
+def _literal(serializer: JsonSerializer, value: object) -> str:
+    """A value as it is in the column of a field. PostgreSQL finds out the type."""
+    value = plain(value)
+    if isinstance(value, Enum):
+        value = serializer.enum_value(value)
+    if isinstance(value, datetime):
+        if value.tzinfo is None:
+            raise ConfigurationError(f"{value} needs a time zone to be the limit of a partition")
+        value = value.isoformat(" ")
+    text = str(value).lower() if isinstance(value, bool) else str(value)
+    return f"'{text.replace("'", "''")}'"
 
 
 async def open_table[T: Any](
@@ -148,20 +199,25 @@ async def open_table[T: Any](
         await bring_up_to_date(connection, options.schema, parts, options.auto_create)
 
     query = """
-        select attname, format_type(atttypid, null) from pg_attribute
+        select attname, format_type(atttypid, null), pg_get_partkeydef(c.oid) from pg_attribute
         join pg_class c on c.oid = attrelid join pg_namespace n on n.oid = c.relnamespace
         where n.nspname = %s and c.relname = %s and c.relkind in ('r', 'p') and attnum > 0 and not attisdropped
     """
     cursor = await connection.execute(query, (options.schema, mapping.table))
-    columns = dict(await cursor.fetchall())
+    rows = await cursor.fetchall()
+    columns = {name: column_type for name, column_type, _ in rows}
     if not columns:
         raise SchemaMismatchError(
             f"schema {options.schema!r} has no table {mapping.table}; create it, or let PyMarten do so with"
             " StoreOptions(auto_create=AutoCreate.CREATE_OR_UPDATE)"
         )
-    if problems := list(_problems(mapping, columns)):
+    problems = list(_problems(mapping, columns))
+    split = re.sub(r'^\w+ \(|\)$|"', "", rows[0][2] or "")
+    if (split if split not in ("id", "tenant_id") else "") != (mapping.moving_column or ""):
+        problems.append(f"it has {f'partitions by {split}' if split else 'no partitions'}; see `partition_by`")
+    if problems:
         raise SchemaMismatchError(f"{mapping.table} does not fit {mapping.model.__name__}: {'; '.join(problems)}")
-    return DocumentTable(mapping, options.schema, frozenset(columns))
+    return DocumentTable(mapping, options.schema, columns)
 
 
 def _problems(mapping: DocumentMapping[Any], columns: dict[str, str]) -> list[str]:
@@ -201,7 +257,8 @@ class DocumentTable[T: Any]:
 
     mapping: DocumentMapping[T]
     schema: str
-    columns: frozenset[str]
+    columns: Mapping[str, str]
+    """Those that the table has, with their types."""
 
     @property
     def name(self) -> str:
@@ -265,16 +322,99 @@ class DocumentTable[T: Any]:
         defaults = {"mt_last_modified", *_SOFT_DELETE}
         return {column: values.get(column, column) for column in self._values if column not in defaults}
 
-    def _merge(self, change: str) -> sql.SQL:
+    @property
+    def _conflict(self) -> str:
+        return f"on conflict ({', '.join(key_of(self.mapping))})"
+
+    def _merge(self, change: str, *, only_new: bool = False) -> sql.SQL:
         """Copies documents from a temporary table that has them."""
         columns = ", ".join(self.copied)
-        key = "tenant_id, id" if self.mapping.conjoined else "id"
-        query = f"insert into {self.name} ({columns}) select {columns} from {{staging}} on conflict ({key}) do {change}"
-        return _sql(query)
+        where = ""
+        if column := self.mapping.moving_column:
+            elsewhere = "" if only_new else f" and o.{column} <> s.{column}"
+            where = f" s where not exists (select from {self.name} o where {self._same('o', 's')}{elsewhere})"
+        query = f"insert into {self.name} ({columns}) select {columns} from {{staging}}{where}"
+        return _sql(f"{query} {self._conflict} do {change}")
+
+    # A document can only be in one partition here, although PostgreSQL does not make sure of that. .NET leaves the old
+    # row where it was if a document gets another value. Then only the latest one counts.
+
+    def _same(self, one: str, other: str) -> str:
+        """Whether two rows are for the same document."""
+        tenant = f" and {one}.tenant_id = {other}.tenant_id" if self.mapping.conjoined else ""
+        return f"{one}.id = {other}.id{tenant}"
+
+    def latest(self, row: str | None = None) -> str:
+        """Whether there is no newer row for the same document."""
+        row, column = row or self.name, self.mapping.moving_column
+        if column == "mt_deleted":
+            later = f"{row}.mt_deleted and not o.mt_deleted"
+        else:
+            later = f"(o.mt_last_modified, o.{column}) > ({row}.mt_last_modified, {row}.{column})"
+        return f"not exists (select from {self.name} o where {self._same('o', row)} and {later})"
+
+    @cached_property
+    def forget_old(self) -> sql.SQL | None:
+        """Removes what .NET has left of a document in other partitions."""
+        if self.mapping.moving_column is None:
+            return None
+        return _sql(f"delete from {self.name} where {self._key} and not {self.latest()}")
+
+    @cached_property
+    def forget_all_old(self) -> sql.SQL | None:
+        """The same for all documents in a temporary table."""
+        if self.mapping.moving_column is None:
+            return None
+        same = self._same(self.name, "s")
+        return _sql(f"delete from {self.name} using {{staging}} s where {same} and not {self.latest()}")
+
+    def _move(self, target: str, source: str, where: str) -> sql.SQL | None:
+        """Brings a document into the partition that it belongs to now."""
+        if (column := self.mapping.moving_column) is None:
+            return None
+        return _sql(
+            f"update {self.name} set {column} = {target}{source} where {where} and {self.name}.{column} <> {target}"
+        )
+
+    @cached_property
+    def _moved(self) -> str:
+        return self._values.get(self.mapping.moving_column or "", "false")
+
+    @cached_property
+    def move(self) -> sql.SQL | None:
+        """What `upsert` needs first."""
+        return self._move(self._moved, "", f"{self._key} and {self._guard}" if self._guard else self._key)
+
+    @cached_property
+    def move_always(self) -> sql.SQL | None:
+        """What `overwrite` needs first."""
+        return self._move(self._moved, "", self._key)
+
+    @cached_property
+    def move_all(self) -> sql.SQL | None:
+        """What `merge_all` needs first."""
+        return self._move(f"s.{self.mapping.moving_column}", " from {staging} s", self._same(self.name, "s"))
+
+    @cached_property
+    def move_matching(self) -> sql.SQL | None:
+        """What `merge_matching` needs first."""
+        if self.mapping.concurrency is Concurrency.NONE:
+            return self.move_all
+        matching = f"{self._same(self.name, 's')} and {self.name}.mt_version = s.mt_expected_version"
+        return self._move(f"s.{self.mapping.moving_column}", " from {staging} s", matching)
+
+    @cached_property
+    def find_present(self) -> sql.SQL:
+        """Finds an id that a temporary table has twice, or that is taken already."""
+        tenant = "tenant_id, " if self.mapping.conjoined else ""
+        return _sql(
+            f"select s.id from {{staging}} s join {self.name} o on {self._same('o', 's')}"
+            f" union all select id from {{staging}} group by {tenant}id having count(*) > 1 limit 1"
+        )
 
     @cached_property
     def merge_new(self) -> sql.SQL:
-        return self._merge("nothing")
+        return self._merge("nothing", only_new=True)
 
     @cached_property
     def merge_all(self) -> sql.SQL:
@@ -304,6 +444,14 @@ class DocumentTable[T: Any]:
     def _returning(self) -> str:
         return f"returning {'id' if self._guard is None else 'mt_version'}"
 
+    def _insert_unless(self, taken: str) -> str:
+        """Without partitions, the primary key takes care of that."""
+        if not self.mapping.moving_column:
+            return self._insert_into
+        values = ", ".join(f"({value})::{self.columns[column]}" for column, value in self._values.items())
+        taken = f"select from {self.name} where {self._key}{taken}"
+        return f"insert into {self.name} ({', '.join(self._values)}) select {values} where not exists ({taken})"
+
     @cached_property
     def _insert_into(self) -> str:
         return f"insert into {self.name} ({', '.join(self._values)}) values ({', '.join(self._values.values())})"
@@ -313,9 +461,9 @@ class DocumentTable[T: Any]:
         return "tenant_id = %(tenant)s and id = %(id)s" if self.mapping.conjoined else "id = %(id)s"
 
     def _upsert(self, where: str) -> sql.SQL:
-        key = "tenant_id, id" if self.mapping.conjoined else "id"
         changes = self._changes(excluded=True)
-        return _sql(f"{self._insert_into} on conflict ({key}) do update set {changes}{where} {self._returning}")
+        insert = self._insert_unless(f" and {self.mapping.moving_column} <> {self._moved}")
+        return _sql(f"{insert} {self._conflict} do update set {changes}{where} {self._returning}")
 
     @cached_property
     def upsert(self) -> sql.SQL:
@@ -327,8 +475,7 @@ class DocumentTable[T: Any]:
 
     @cached_property
     def insert(self) -> sql.SQL:
-        key = "tenant_id, id" if self.mapping.conjoined else "id"
-        return _sql(f"{self._insert_into} on conflict ({key}) do nothing {self._returning}")
+        return _sql(f"{self._insert_unless('')} {self._conflict} do nothing {self._returning}")
 
     @cached_property
     def update(self) -> sql.SQL:
@@ -364,6 +511,7 @@ class DocumentTable[T: Any]:
         return _sql(
             f"select {columns} from {self.name} as {DOCUMENT} where {tenant}{DOCUMENT}.id = any(%(ids)s)"
             f"{f' and {self.narrowing}' if self.narrowing else ''}"
+            f"{f' and {self.latest(DOCUMENT)}' if self.mapping.moving_column else ''}"
         )
 
     @property

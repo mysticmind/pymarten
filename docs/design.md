@@ -1,7 +1,7 @@
 # PyMarten design
 
 **Status:** in development. The document store and the event store are usable; the README shows how. Phase 2 lacks some
-suites, append notifications and partitions for tenants. Phase 3 lacks identity
+suites, append notifications and partitions for tenants that Marten manages. Phase 3 lacks identity
 sessions. `tests/parity/plan.toml` lists the suites that are ported in full.
 **Reference:** the released Marten 10.7.0 package, which the tests run. The source in `../marten` is commit `f066b68f7`,
 49 commits later, so it can describe fixes that 10.7.0 lacks. File paths below are relative to that repo.
@@ -254,8 +254,17 @@ gives the script to undo a migration. The rules are those of Weasel 10.5, Marten
 - `AutoCreate.NONE` counts as `CREATE_OR_UPDATE` when changes are asked for explicitly.
 
 A migration is one transaction per call, under the advisory lock of .NET (4004). It refuses to touch what .NET made for
-features that PyMarten does not have: partitions for tenants, and other parameters of the append
-function. `AutoCreate.ALL` never replaces the tables of the event store.
+features that PyMarten does not have, such as other parameters of the append function. Nor does it remove partitions
+when the store has no `partition_by`: a store that lacks the setting would undo the work of another. `AutoCreate.ALL` never replaces the tables of the event store.
+
+Partitioned document tables are those of .NET, down to the names, but documents move differently. PostgreSQL wants the
+column that decides about the partition in the primary key, so an id is only unique within a partition. When that field
+of a document changes, or a deleted document is stored again, **.NET leaves the old row behind**, and finds the document
+twice. PyMarten moves the row, removes what .NET has left when it saves the document, and until then loads the latest
+one. Queries of either side do find both. Two sessions that store the same new document at once, with different
+values, can still both succeed. Partitions of `RollingPartitions` are only dropped by an explicit call, while .NET also
+does so when it applies its schema at startup. .NET 10.7 does not recognize the limits of partitions by a `DateOnly`,
+even its own, so it rebuilds such a table each time; let PyMarten own that schema, or use a time.
 
 A database has one schema owner. Marten's migration can drop columns it does not expect, as its version 10 migration
 guide describes, so two owners that disagree would damage each other's tables.

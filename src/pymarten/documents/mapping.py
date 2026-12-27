@@ -6,7 +6,7 @@ from dataclasses import dataclass, field, replace
 from datetime import date, datetime
 from enum import Enum, auto
 from types import NoneType, UnionType
-from typing import Annotated, Any, NewType, TypeAliasType, Union, get_args, get_origin
+from typing import Annotated, Any, Literal, NewType, TypeAliasType, Union, get_args, get_origin
 from uuid import UUID
 
 from pydantic import BaseModel, RootModel
@@ -16,6 +16,7 @@ from pymarten.errors import ConfigurationError, SchemaMismatchError
 from pymarten.metadata import OPTIONAL_METADATA, Metadata
 from pymarten.naming import MAX_IDENTIFIER, type_alias
 from pymarten.options import DEFAULT_TENANT, StoreOptions, TenancyStyle
+from pymarten.partitioning import BY_DELETION, Partitions, RollingPartitions
 
 
 class _BigInt:
@@ -241,6 +242,7 @@ class DocumentMapping[T: BaseModel]:
     """The fields that are filled in from the columns with metadata."""
     binary_field: str | None = None
     """The field that has a column of its own, and is not in the JSON."""
+    partitions: Partitions | None = None
 
     @property
     def root(self) -> type[BaseModel]:
@@ -312,6 +314,20 @@ class DocumentMapping[T: BaseModel]:
         """The columns that hold a copy of a field, with the path of that field."""
         return {path.replace(".", "_"): path for path in self.duplicated}
 
+    @property
+    def partition_column(self) -> str | None:
+        """The column that decides about the partition of a document."""
+        if self.partitions is None:
+            return None
+        by = self.partitions.field
+        return by.value if isinstance(by, Metadata) else self.own_column(by)
+
+    @property
+    def moving_column(self) -> str | None:
+        """The same, if it can change. An id is then only unique together with it, as far as PostgreSQL knows."""
+        column = self.partition_column
+        return None if column in ("id", "tenant_id") else column
+
     def own_column(self, path: str) -> str | None:
         """The column that holds a field, unless that is only in the JSON."""
         if path == self.id_field:
@@ -344,6 +360,43 @@ class DocumentMapping[T: BaseModel]:
         return self.is_own_id(plain(value)) and isinstance(value, value_type or object) == (
             value_type is not None or not isinstance(value, RootModel)
         )
+
+
+class FromStore(Enum):
+    """Stands for a setting that the store decides about."""
+
+    VALUE = auto()
+
+
+def _check_partitions(model: type[BaseModel], partitions: Partitions, requirements: Mapping[Metadata, bool]) -> None:
+    by = partitions.field
+    if isinstance(by, Metadata):
+        if by not in (Metadata.TENANT_ID, Metadata.DELETED):
+            raise ConfigurationError(f"{by.name} cannot decide about partitions")
+        if not requirements[by]:
+            raise ConfigurationError(f"{model.__name__} has no {by.name}, so it cannot decide about partitions")
+        return
+    _check_path(model, by)
+    owner: type[BaseModel] = model
+    *outer, name = by.split(".")
+    for step in outer:
+        if _allows_none(owner.model_fields[step].annotation):
+            raise ConfigurationError(f"{model.__name__}.{by} decides about partitions, so {step} cannot be None")
+        owner = field_type(owner, step)[0]
+    if _allows_none(owner.model_fields[name].annotation):
+        raise ConfigurationError(f"{model.__name__}.{by} decides about partitions, so it cannot be None")
+    if isinstance(partitions, RollingPartitions) and field_type(owner, name)[0] not in (datetime, date):
+        raise ConfigurationError(f"{model.__name__}.{by} needs to be a time for partitions of periods")
+
+
+def _allows_none(annotation: Any) -> bool:  # noqa: ANN401
+    if isinstance(annotation, TypeAliasType):
+        return _allows_none(annotation.__value__)
+    if get_origin(annotation) is Annotated:
+        return _allows_none(get_args(annotation)[0])
+    return (get_origin(annotation) in (Union, UnionType) and any(map(_allows_none, get_args(annotation)))) or (
+        annotation in (None, NoneType)
+    )
 
 
 class DocumentRegistry:
@@ -415,6 +468,7 @@ class DocumentRegistry:
         ignored_indexes: Iterable[str] = (),
         subclasses: Iterable[type[T]] | Mapping[type[T], str | None] | None = None,
         foreign_keys: Iterable[ForeignKey] = (),
+        partition_by: Partitions | Literal[Metadata.DELETED] | FromStore | None = FromStore.VALUE,
     ) -> None:
         """Choose how a document type is stored. The settings must match those of any .NET store on the same database.
 
@@ -432,6 +486,9 @@ class DocumentRegistry:
           document as what it was stored as. A mapping can give them other names than those .NET would.
         - `foreign_keys` are fields that refer to other documents. They are duplicated as well. `save_changes` writes
           documents after those that they refer to.
+        - `partition_by` splits the table, so that queries for some values only look at a part of it. The field gets a
+          column of its own. `Metadata.DELETED` keeps deleted documents apart. For multi-tenant types, the default is
+          what `StoreOptions.partition_tenants` says, and `None` makes an exception.
         """
         if model in self._mappings or model in self._subclasses:
             raise ConfigurationError(f"{model.__name__} is already registered or in use")
@@ -447,6 +504,10 @@ class DocumentRegistry:
         referring = [key.field for key in foreign_keys if key.field != id_field]
         external = {key.field for key in foreign_keys if isinstance(key.references, str)}
         internal = {key.field for key in foreign_keys if not isinstance(key.references, str)}
+        partitions = self._partitions(partition_by, tenancy or self._options.tenancy)
+        if partitions and isinstance(partitions.field, str) and partitions.field != id_field:
+            referring.append(partitions.field)
+            external.add(partitions.field)
         not_indexed = external - internal - set(duplicated)
         duplicated = tuple(dict.fromkeys((*duplicated, *referring)))
         metadata_fields = _metadata_fields(models)
@@ -456,6 +517,8 @@ class DocumentRegistry:
             Metadata.DELETED_AT: soft_deleted,
             Metadata.STORED_TYPE: hierarchy is not None,
         }
+        if partitions:
+            _check_partitions(model, partitions, requirements)
         for marker in (path for index in indexes for path in _fields_of(index) if isinstance(path, Metadata)):
             if not requirements.get(marker, True):
                 raise ConfigurationError(f"{model.__name__} has no {marker.name} to put in an index; see `Metadata`")
@@ -509,6 +572,7 @@ class DocumentRegistry:
             hierarchy=hierarchy,
             foreign_keys=foreign_keys,
             not_indexed=frozenset(not_indexed),
+            partitions=partitions,
         )
         if len(mapping.table) > MAX_IDENTIFIER:
             raise ConfigurationError(f"{mapping.table} is too long for a table name; give {model.__name__} an alias")
@@ -521,6 +585,13 @@ class DocumentRegistry:
         self._subclasses |= {
             member: replace(shared, model=member, dotnet_type=None) for member in models if member is not model
         }
+
+    def _partitions(
+        self, given: Partitions | Literal[Metadata.DELETED] | FromStore | None, tenancy: TenancyStyle
+    ) -> Partitions | None:
+        if isinstance(given, FromStore):
+            return self._options.partition_tenants if tenancy is TenancyStyle.CONJOINED else None
+        return BY_DELETION if given is Metadata.DELETED else given
 
     def _hierarchy[T: BaseModel](
         self, model: type[T], subclasses: Iterable[type[T]] | Mapping[type[T], str | None]

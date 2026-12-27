@@ -57,7 +57,7 @@ class BulkInsert:
 
     async def _store(self, table: DocumentTable[Any], changes: list[WriteDocument]) -> int:
         async with self._connection.cursor() as cursor:
-            if self._mode is BulkInsertMode.INSERTS_ONLY:
+            if self._mode is BulkInsertMode.INSERTS_ONLY and table.mapping.moving_column is None:
                 try:
                     await self._copy(cursor, sql.SQL(table.name), table, changes)
                 except UniqueViolation as error:
@@ -65,18 +65,31 @@ class BulkInsert:
                     raise DocumentAlreadyExistsError(table.mapping.model, None, constraint) from error
                 return len(changes)
             staging = await self._staging_for(cursor, table)
-            if self._mode is not BulkInsertMode.IGNORE_DUPLICATES:
+            if self._mode not in (BulkInsertMode.IGNORE_DUPLICATES, BulkInsertMode.INSERTS_ONLY):
                 # One statement cannot overwrite a row twice, so only the last document with an id counts.
                 changes = list(
                     {(change.tenant, self._changes.id_of(change.document)): change for change in changes}.values()
                 )
             await self._copy(cursor, staging, table, changes)
+            if self._mode is BulkInsertMode.INSERTS_ONLY:
+                # PostgreSQL does not notice if the other one is in another partition.
+                await cursor.execute(table.find_present.format(staging=staging))
+                if present := await cursor.fetchone():
+                    raise DocumentAlreadyExistsError(table.mapping.model, present[0])
             merge = {
+                BulkInsertMode.INSERTS_ONLY: table.merge_new,
                 BulkInsertMode.IGNORE_DUPLICATES: table.merge_new,
                 BulkInsertMode.OVERWRITE_EXISTING: table.merge_all,
                 BulkInsertMode.OVERWRITE_IF_VERSION_MATCHES: table.merge_matching,
             }[self._mode]
+            move = {
+                BulkInsertMode.OVERWRITE_EXISTING: table.move_all,
+                BulkInsertMode.OVERWRITE_IF_VERSION_MATCHES: table.move_matching,
+            }.get(self._mode)
             try:
+                for preparation in (table.forget_all_old, move) if move else ():
+                    if preparation:
+                        await cursor.execute(preparation.format(staging=staging))
                 await cursor.execute(merge.format(staging=staging))
             except UniqueViolation as error:  # Of an index other than that of the ids
                 constraint = error.diag.constraint_name

@@ -199,6 +199,21 @@ in the JSON.
 
 Ids are UUIDs, strings, integers or dates. `class CustomerId(RootModel[UUID], frozen=True)` gives them a type of their own.
 
+Large tables can be split into partitions, so that a query for some values only looks at a part of the table:
+
+```python
+from pymarten import ListPartitions, Metadata, Period, RollingPartitions
+
+store.documents.register(Issue, partition_by=ListPartitions("status", {"open": "Open", "done": ["Fixed", "Rejected"]}))
+store.documents.register(Reading, partition_by=RollingPartitions("taken_at", Period.MONTH, ahead=2, behind=12))
+store.documents.register(Customer, soft_deleted=True, partition_by=Metadata.DELETED)
+```
+
+There are also `RangePartitions` and `HashPartitions`. `StoreOptions(partition_tenants=...)` splits the tables of all
+multi-tenant documents. With `RollingPartitions`, call `store.storage.apply_rolling_partitions()` regularly: it adds
+those for the next months, and **drops the old ones with all their documents**. Splitting a table that has documents
+copies them, so do that while nothing else runs.
+
 ## Events
 
 | To | Write |
@@ -584,7 +599,7 @@ latter, for when an application starts.
 
 ## Not there yet
 
-Identity map and dirty-tracking sessions, and partitions for documents or tenants.
+Identity map and dirty-tracking sessions, and partitions for tenants that are added while the store runs.
 
 ## Development
 

@@ -131,6 +131,8 @@ def _columns(mapping: DocumentMapping[Any], index: Index, serializer: JsonSerial
         if not mapping.conjoined:
             raise ConfigurationError(f"{mapping.model.__name__} is not multi-tenant, so no index can be `per_tenant`")
         columns.append(f"tenant_id{order}")
+    if (split := mapping.partition_column) and index.unique and not {split, f"{split}{order}"} & set(columns):
+        columns.append(split)  # PostgreSQL can only keep apart what is in the same partition.
 
     included = []
     for field in index.include:

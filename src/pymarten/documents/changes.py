@@ -188,6 +188,8 @@ class DocumentChanges:
                     deletes = [change for change in changes if isinstance(change, DeleteDocument)]
                     query = table.hard_delete if deletes[0].hard else table.delete
                     values = [{"id": change.id, "tenant": change.tenant} for change in deletes]
+                    if table.forget_old and not deletes[0].hard:
+                        await cursor.executemany(table.forget_old, values)
                     await cursor.executemany(query, values)
 
     def in_order(self) -> Iterable[Change]:
@@ -249,8 +251,15 @@ class DocumentChanges:
             Write.UPDATE: table.update,
             Write.OVERWRITE: table.overwrite,
         }[write]
+        move = {Write.STORE: table.move, Write.OVERWRITE: table.move_always}.get(write)
+        ids = {(change.tenant, mapping.id_of(change.document)) for change in changes}
+        if move and len(ids) < len(changes):
+            # Each of them has to move the document from where the one before has put it.
+            for change in changes:
+                await self._write(cursor, table, [change])
+            return
         try:
-            versions = await self._execute(cursor, query, table, changes)
+            versions = await self._execute(cursor, query, table, changes, move)
         except UniqueViolation as error:
             raise DocumentAlreadyExistsError(mapping.model, None, error.diag.constraint_name) from error
         for change, version in versions:
@@ -266,7 +275,12 @@ class DocumentChanges:
                 raise DocumentNotFoundError(mapping.model, document_id)
 
     async def _execute(
-        self, cursor: AsyncCursor[Any], query: sql.SQL, table: DocumentTable[Any], changes: list[WriteDocument]
+        self,
+        cursor: AsyncCursor[Any],
+        query: sql.SQL,
+        table: DocumentTable[Any],
+        changes: list[WriteDocument],
+        move: sql.SQL | None,
     ) -> list[tuple[WriteDocument, Any]]:
         """Run one statement for each change. The result has what it returned, or `None` if it did nothing."""
         values = []
@@ -276,6 +290,9 @@ class DocumentChanges:
                 row["expected"] = self._given[change.tenant, id(change.document)]
             self._given[change.tenant, id(change.document)] = row["version"]
             values.append(row)
+        for preparation in (table.forget_old, move):
+            if preparation:
+                await cursor.executemany(preparation, values)
         await cursor.executemany(query, values, returning=True)
         results = []
         for change in changes:
@@ -324,6 +341,18 @@ class DocumentChanges:
         target = table_clause(table.mapping, table.schema)
         conditions = change.query.where_clauses(target, table.mapping)
         statement: sa.Delete | sa.Update
+        if table.mapping.moving_column == "mt_deleted" and change.deletion is not Deletion.HARD_DELETE:
+            # .NET may have left a deleted copy of a document that was stored again.
+            copy: Any = target.alias("o")
+            same = [
+                copy.c.id == target.c.id,
+                *([copy.c.tenant_id == target.c.tenant_id] if table.mapping.conjoined else []),
+            ]
+            if change.deletion is Deletion.UNDO_DELETE:
+                conditions = [*conditions, ~sa.exists().where(*same, copy.c.mt_deleted == sa.false())]
+            else:
+                forget = sa.delete(copy).where(copy.c.mt_deleted == sa.true(), sa.exists().where(*same, *conditions))
+                await cursor.execute(*self._reader.compile(forget, table.mapping))
         if change.deletion is Deletion.UNDO_DELETE:
             statement = sa.update(target).values(mt_deleted=sa.false(), mt_deleted_at=sa.null()).where(*conditions)
         elif change.deletion is Deletion.DELETE and table.mapping.soft_deleted:

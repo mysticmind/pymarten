@@ -5,9 +5,9 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
-from psycopg import AsyncConnection
+from psycopg import AsyncConnection, sql
 
-from pymarten.documents.mapping import DocumentRegistry
+from pymarten.documents.mapping import DocumentMapping, DocumentRegistry
 from pymarten.documents.table import document_parts
 from pymarten.errors import SchemaMigrationError, SchemaMismatchError
 from pymarten.events.context import find_tag_types
@@ -19,6 +19,7 @@ from pymarten.events.slice_index import slice_index_name
 from pymarten.events.subscriptions import DeadLetterEvent, Subscription
 from pymarten.events.tags import TagTypes
 from pymarten.options import AutoCreate, StoreOptions
+from pymarten.partitioning import RollingPartitions
 from pymarten.schema.creation import event_store
 from pymarten.schema.flat_tables import flat_table
 from pymarten.schema.migration import Migration, SchemaPart, apply, bring_up_to_date, lock_schema, plan
@@ -26,6 +27,11 @@ from pymarten.schema.natural_keys import key_table
 from pymarten.schema.slice_index import slice_index_table
 from pymarten.schema.validation import check_can_update
 from pymarten.serialization import JsonSerializer
+
+_PARTITIONS = """
+select c.relname from pg_inherits join pg_class c on c.oid = inhrelid join pg_class p on p.oid = inhparent
+where p.relnamespace = (select oid from pg_namespace where nspname = %s) and p.relname = %s order by 1
+"""
 
 
 async def update_event_store(
@@ -94,6 +100,52 @@ class MartenStorage:
         if migration:
             await self._changed()
         return migration
+
+    async def apply_rolling_partitions(self) -> list[str]:
+        """Add the partitions that `RollingPartitions` need by now, and drop those that are too old.
+
+        Call this regularly, for example once a day. The documents in the dropped partitions are gone. Returns the
+        names of these.
+        """
+        await self.roll_partitions_forward()
+        return await self.drop_aged_partitions()
+
+    async def roll_partitions_forward(self) -> None:
+        """Only add the partitions that `RollingPartitions` need by now.
+
+        Like any migration, this updates the tables of these document types if their configuration has changed.
+        """
+        parts: list[SchemaPart] = []
+        serializer = JsonSerializer(self._options.json)
+        for mapping, _ in self._rolling():
+            for part in document_parts(self._documents, mapping, self._options, serializer):
+                if part not in parts:
+                    parts.append(part)
+        if parts:
+            async with self._connect() as connection:
+                await bring_up_to_date(connection, self._options.schema, parts, AutoCreate.CREATE_OR_UPDATE)
+
+    async def drop_aged_partitions(self) -> list[str]:
+        """Only drop the partitions that are too old for `RollingPartitions`, with their documents.
+
+        This leaves alone what does not have the name of one, such as those of another kind of period.
+        """
+        dropped = []
+        async with self._connect() as connection:
+            await lock_schema(connection)
+            for mapping, partitions in self._rolling():
+                cursor = await connection.execute(_PARTITIONS, (self._options.schema, mapping.table))
+                for (name,) in await cursor.fetchall():
+                    start = partitions.period.start_in(name.removeprefix(f"{mapping.table}_"))
+                    if start is not None and start < partitions.oldest:
+                        table = sql.Identifier(self._options.schema, name)
+                        await connection.execute(sql.SQL("drop table {}").format(table))
+                        dropped.append(name)
+        return dropped
+
+    def _rolling(self) -> list[tuple[DocumentMapping[Any], RollingPartitions]]:
+        mappings = [self._documents.mapping_for(model) for model in self._documents.models]
+        return [(found, found.partitions) for found in mappings if isinstance(found.partitions, RollingPartitions)]
 
     async def assert_database_matches_configuration(self) -> None:
         """Fail with `SchemaMismatchError`, which lists the changes that are missing, if the database differs."""

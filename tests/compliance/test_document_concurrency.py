@@ -18,6 +18,7 @@ from pymarten import (
     DocumentAlreadyExistsError,
     DocumentStore,
     Index,
+    Metadata,
     StoreOptions,
     TenancyStyle,
     fields,
@@ -197,10 +198,10 @@ class Archivable(BaseModel):
 a = fields(Archivable)
 
 
-@pytest.fixture
-async def archive(documents: DocumentStore) -> DocumentStore:
+@pytest.fixture(params=[None, Metadata.DELETED], ids=["one_table", "partitions"])
+async def archive(documents: DocumentStore, request: pytest.FixtureRequest) -> DocumentStore:
     """Holds a live and a deleted document."""
-    documents.documents.register(Archivable, soft_deleted=True)
+    documents.documents.register(Archivable, soft_deleted=True, partition_by=request.param)
     doomed = Archivable(title="deleted")
     await persist(documents, Archivable(title="live"), doomed)
     async with documents.lightweight_session() as session:

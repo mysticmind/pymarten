@@ -8,6 +8,8 @@ from typing import Any
 from psycopg import AsyncConnection
 from psycopg.rows import tuple_row
 
+from pymarten.partitioning import PartitionOwner
+
 TEMPORARY = "pg_temp"
 """The schema of a connection's temporary objects. In names that PostgreSQL returns, a number follows."""
 
@@ -79,6 +81,7 @@ class Table:
     """The statements to create it with, if not derived from the rest."""
     references: frozenset[str] = field(default=frozenset(), compare=False)
     """The foreign keys that these statements leave out."""
+    partition_owner: PartitionOwner = field(default=PartitionOwner.STORE, compare=False)
     archived: str | None = field(default=None, compare=False)
     """What `is_archived` has to be when rows move here from the table `old`, which had no partitions."""
 
