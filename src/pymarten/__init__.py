@@ -1,5 +1,6 @@
 """Marten for Python: a document database and event store on PostgreSQL."""
 
+from pymarten.databases import MultiDatabaseDaemon, MultiDatabaseStore
 from pymarten.documents.index_usage import DocumentIndexUsage, IndexUsage
 from pymarten.documents.indexes import (
     FullTextIndex,
@@ -23,6 +24,7 @@ from pymarten.errors import (
     CompactingTooEarlyError,
     ConcurrencyError,
     ConfigurationError,
+    DisabledTenantError,
     DocumentAlreadyExistsError,
     DocumentNotFoundError,
     DocumentVersionError,
@@ -43,6 +45,7 @@ from pymarten.errors import (
     StreamVersionError,
     TagConcurrencyError,
     UnknownEventTypeError,
+    UnknownTenantError,
 )
 from pymarten.events.aggregation import applies
 from pymarten.events.binary import EventBinarySerializer, binary_event
@@ -110,12 +113,14 @@ from pymarten.options import (
     StreamIdentity,
     TagStorage,
     TenancyStyle,
+    TenantIdStyle,
 )
 from pymarten.schema.migration import Migration
 from pymarten.schema.storage import MartenStorage
 from pymarten.session import DocumentSession, QuerySession, SubscriptionSession, TransactionParticipant
 from pymarten.store import DocumentStore, EventStoreStatistics
 from pymarten.telemetry import TelemetryOptions, TrackLevel
+from pymarten.tenancy import DatabaseTable, SingleServer, StaticDatabases, Tenancy, TenantDatabase
 
 __all__ = [
     "DEFAULT_TENANT",
@@ -143,8 +148,10 @@ __all__ = [
     "ConfigurationError",
     "DaemonMode",
     "DaemonOptions",
+    "DatabaseTable",
     "DeadLetterEvent",
     "DeletedDocument",
+    "DisabledTenantError",
     "DocumentAlreadyExistsError",
     "DocumentEvents",
     "DocumentIndexUsage",
@@ -194,6 +201,8 @@ __all__ = [
     "MessageOutbox",
     "Metadata",
     "Migration",
+    "MultiDatabaseDaemon",
+    "MultiDatabaseStore",
     "MultiStreamProjection",
     "MultipleDocumentsError",
     "NaturalKey",
@@ -229,9 +238,11 @@ __all__ = [
     "SerializationError",
     "SessionListener",
     "ShardState",
+    "SingleServer",
     "SingleStreamProjection",
     "SnapshotLifecycle",
     "StartFrom",
+    "StaticDatabases",
     "StoreOptions",
     "StreamAlreadyExistsError",
     "StreamIdentity",
@@ -247,12 +258,16 @@ __all__ = [
     "TagQuery",
     "TagStorage",
     "TelemetryOptions",
+    "Tenancy",
     "TenancyStyle",
+    "TenantDatabase",
+    "TenantIdStyle",
     "TextSearch",
     "TextWeight",
     "TrackLevel",
     "TransactionParticipant",
     "UnknownEventTypeError",
+    "UnknownTenantError",
     "Updated",
     "VectorDistance",
     "VectorIndex",

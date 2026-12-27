@@ -265,7 +265,7 @@ Sessions carry a tenant: `store.lightweight_session(tenant="acme")`. "Multi-tena
 | Style | What PyMarten needs | First release |
 |---|---|---|
 | Conjoined: shared tables with `tenant_id` | Pass the tenant on writes, filter by it on every read | Yes |
-| Database per tenant | A function or mapping from tenant to connection | Yes |
+| Database per tenant | `MultiDatabaseStore` with a `Tenancy`: `StaticDatabases`, `SingleServer` or `DatabaseTable` | Yes |
 | Per-tenant event partitions | Same append function; it raises `MT002` for an unregistered tenant | If needed |
 | Sharded database pool | Read Marten's tenant assignment tables | If needed |
 
@@ -278,6 +278,21 @@ Rules:
 - Tenant ids must follow the store's `TenantIdStyle`, which can force upper or lower case.
 - .NET **global projections** store events under `*DEFAULT*` whatever the session's tenant. Python must be told which
   stream types are global, or it would write them to the wrong tenant.
+
+What .NET does with a database per tenant, and so does PyMarten:
+
+- Events have the id of their tenant in `tenant_id`, also in a database for one tenant with single tenancy. Tenants that
+  share such a database cannot use the same stream ids. With conjoined tenancy they can.
+- Positions of events name the database. Its identifier is the name given to `StaticDatabases`, the name of the database
+  for `SingleServer`, and the id of the tenant for `DatabaseTable`, where tenants that share a database each have their
+  own entry.
+- `mt_tenant_databases` contains connection strings for Npgsql. PyMarten translates them, leaves out settings that only
+  Npgsql has, and refuses to write settings that only libpq has.
+- There is no default tenant. A disabled tenant is refused with an error of its own.
+
+One `DocumentStore` for each database does the work, with one shared set of registrations. This is different from .NET:
+one object runs the daemons of all databases, and a session for `query_across_databases` refuses to load by id or to
+read streams if the tenants of a database share tables, because an id is not unique there.
 
 ## 4. JSON
 

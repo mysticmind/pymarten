@@ -59,6 +59,14 @@ class Page[T]:
 
 
 @dataclass(frozen=True, slots=True)
+class TenantScope:
+    """Whose data a session reads that is not for one tenant."""
+
+    tenants: tuple[str, ...] | None = None
+    """All of them without this."""
+
+
+@dataclass(frozen=True, slots=True)
 class Reader:
     """What a query needs from its session."""
 
@@ -67,6 +75,14 @@ class Reader:
     tenant_id: str
     loaded: Callable[[BaseModel], None] = lambda _: None
     """Told about every document."""
+    scope: TenantScope | None = None
+    """For a session that is not for one tenant."""
+
+    def require_one_tenant(self) -> None:
+        if self.scope is not None:
+            raise ConfigurationError(
+                "this session is for several tenants, and can only do queries; use session.for_tenant() for this"
+            )
 
     def read[T: BaseModel](self, table: DocumentTable[T], row: tuple[Any, ...]) -> T:
         document = self.storage.read(table, row)
@@ -75,12 +91,19 @@ class Reader:
 
     async def table[T: BaseModel](self, model: type[T]) -> DocumentTable[T]:
         table = await self.storage.table(model)
-        check_tenant(self.storage.options, table.mapping, self.tenant_id)
+        if self.scope is None:
+            check_tenant(self.storage.options, table.mapping, self.tenant_id)
+        return table
+
+    async def table_of_tenant[T: BaseModel](self, model: type[T]) -> DocumentTable[T]:
+        table = await self.table(model)
+        if table.mapping.conjoined:
+            self.require_one_tenant()
         return table
 
     async def load[T: BaseModel](self, model: type[T], ids: Sequence[DocumentId]) -> list[T]:
         """The documents with these ids, in no particular order."""
-        table = await self.table(model)
+        table = await self.table_of_tenant(model)
         if not ids:
             return []
         async with self.connection() as connection, connection.cursor(row_factory=tuple_row) as cursor:
@@ -89,7 +112,7 @@ class Reader:
 
     async def find_deleted(self, model: type[BaseModel], ids: Sequence[DocumentId]) -> set[DocumentId]:
         """Which of these documents are soft-deleted."""
-        table = await self.table(model)
+        table = await self.table_of_tenant(model)
         query = sql.SQL("select id from {} where id = any(%(ids)s) and mt_deleted{}").format(
             sql.Identifier(table.schema, table.mapping.table),
             sql.SQL(" and tenant_id = %(tenant)s" if table.mapping.conjoined else ""),
@@ -99,7 +122,7 @@ class Reader:
             return set(await cursor.fetchall())
 
     async def exists(self, model: type[BaseModel], document_id: DocumentId) -> bool:
-        table = await self.table(model)
+        table = await self.table_of_tenant(model)
         query = sql.SQL("select exists({})").format(table.load)
         async with self.connection() as connection, connection.cursor(row_factory=scalar_row) as cursor:
             await cursor.execute(query, {"ids": [document_id], "tenant": self.tenant_id})
@@ -243,7 +266,7 @@ class BaseQuery[T]:
         self._groups: tuple[sa.ColumnElement[Any], ...] = ()
         self._having: tuple[Predicate, ...] = ()
         self._backwards = False
-        self._tenants: tuple[str, ...] | None = (reader.tenant_id,)
+        self._tenants = (reader.tenant_id,) if reader.scope is None else reader.scope.tenants
         self._settings: sa.ClauseElement | None = None
         """What to do in the same transaction before the query."""
 
@@ -262,7 +285,8 @@ class BaseQuery[T]:
     def for_tenants(self, *tenants: str) -> Self:
         """Look at these tenants instead of the session's."""
         self._require_tenants()
-        return self._with(_tenants=tenants)
+        correct = self._reader.storage.options.tenant_id_style.correct
+        return self._with(_tenants=tuple(map(correct, tenants)))
 
     def for_all_tenants(self) -> Self:
         """Look at every tenant."""

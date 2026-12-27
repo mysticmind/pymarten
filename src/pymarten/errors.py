@@ -20,6 +20,22 @@ class ConfigurationError(MartenError):
     """The store options are invalid, or used in a way they do not allow."""
 
 
+class UnknownTenantError(MartenError):
+    """No database is known for a tenant."""
+
+    def __init__(self, tenant: str) -> None:
+        super().__init__(f"There is no database for tenant {tenant!r}.")
+        self.tenant = tenant
+
+
+class DisabledTenantError(MartenError):
+    """A tenant has been disabled, so that it cannot be used for now."""
+
+    def __init__(self, tenant: str) -> None:
+        super().__init__(f"Tenant {tenant!r} is disabled.")
+        self.tenant = tenant
+
+
 class SchemaMismatchError(MartenError):
     """The database does not have the schema these store options need."""
 

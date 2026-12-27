@@ -84,6 +84,7 @@ public static class Bridge
             else if (request.Command == "vector-projection") Vectors.ConfigureProjection(opts, request);
             else if (request.Command == "fleets") Fleets.Configure(opts, request);
             else if (request.Command == "telemetry") Telemetry.Configure(opts, request);
+            else if (request.Command == "databases") Databases.Configure(opts, request);
             else if (request.Setup is not null) Migrations.Configure(opts, request);
             else if (request.Schema is not null)
             {
@@ -163,6 +164,8 @@ public static class Bridge
 
             if (Prepared.Contains(KeyOf(request))) opts.AutoCreateSchemaObjects = AutoCreate.None;
         });
+        if (request.Command == "databases") return await Databases.HandleAsync(store, request);
+
         await using var session = request.Tenant is null
             ? store.LightweightSession()
             : store.LightweightSession(request.Tenant);

@@ -22,6 +22,12 @@ DEFAULT_TENANT = "*DEFAULT*"
 _IDENTIFIER = re.compile(r"[a-z_][a-z0-9_]{0,62}")
 
 
+def check_schema(name: str) -> None:
+    # Marten creates its schemas unquoted, so only plain lower-case names can exist.
+    if not _IDENTIFIER.fullmatch(name):
+        raise ConfigurationError(f"{name!r} is not a valid schema name")
+
+
 class StreamIdentity(Enum):
     """The type of stream ids."""
 
@@ -33,6 +39,23 @@ class TenancyStyle(Enum):
     SINGLE = auto()
     CONJOINED = auto()
     """Tenants share tables, separated by a tenant id column."""
+
+
+class TenantIdStyle(Enum):
+    """Whether the case of tenant ids matters. This must be the same as in .NET."""
+
+    CASE_SENSITIVE = auto()
+    FORCE_UPPER_CASE = auto()
+    FORCE_LOWER_CASE = auto()
+
+    def correct(self, tenant: str) -> str:
+        match self:
+            case TenantIdStyle.CASE_SENSITIVE:
+                return tenant
+            case TenantIdStyle.FORCE_UPPER_CASE:
+                return tenant.upper()
+            case TenantIdStyle.FORCE_LOWER_CASE:
+                return tenant.lower()
 
 
 class AutoCreate(Enum):
@@ -90,6 +113,8 @@ class StoreOptions:
     schema: str = "public"
     stream_identity: StreamIdentity = StreamIdentity.GUID
     tenancy: TenancyStyle = TenancyStyle.SINGLE
+    """Of a `MultiDatabaseStore`, this tells whether tenants that share a database can use the same ids."""
+    tenant_id_style: TenantIdStyle = TenantIdStyle.CASE_SENSITIVE
     json: JsonOptions = field(default_factory=JsonOptions)
     auto_create: AutoCreate = AutoCreate.NONE
     event_metadata: bool = False
@@ -126,6 +151,4 @@ class StoreOptions:
     """What `DocumentStore.populate_initial_data` calls. These functions must not mind data that is already there."""
 
     def __post_init__(self) -> None:
-        # Marten creates its schemas unquoted, so only plain lower-case names can exist.
-        if not _IDENTIFIER.fullmatch(self.schema):
-            raise ConfigurationError(f"{self.schema!r} is not a valid schema name")
+        check_schema(self.schema)

@@ -80,6 +80,8 @@ ported = [
     "LiveFetchForWritingCompliance",
     "LiveFetchLatestCompliance",
     "MappedNaturalKeyCompliance",
+    "MultiDatabaseDaemonCompliance",
+    "MultiDatabaseTenancyCompliance",
     "MultiStreamParkedIdentityCompliance",
     "MultiStreamProjectionCompliance",
     "NaturalKeyCompliance",

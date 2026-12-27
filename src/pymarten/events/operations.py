@@ -77,11 +77,19 @@ class QueryEventStore:
         self._context = context
         self._connection = connection
         self._reader = reader
-        self._tenant_id = reader.tenant_id
         self._session = session
-        self._tags = TagStore(context, reader.tenant_id)
         self._replayed = 0
         """How many events of streams were read, for telemetry."""
+
+    @property
+    def _tenant_id(self) -> str:
+        if self._context.conjoined:
+            self._reader.require_one_tenant()
+        return self._reader.tenant_id
+
+    @property
+    def _tags(self) -> TagStore:
+        return TagStore(self._context, self._tenant_id)
 
     async def fetch_stream(
         self,
@@ -258,7 +266,7 @@ class QueryEventStore:
                 source.grouping,
                 index,
                 identity,
-                self._reader.tenant_id,
+                self._tenant_id,
                 after=after,
                 up_to=_NO_END,
             )

@@ -19,6 +19,7 @@ from pymarten.connection import SessionConnection
 from pymarten.documents.expressions import Predicate
 from pymarten.documents.index_usage import DocumentIndexUsage, fetch_index_usage
 from pymarten.documents.mapping import DocumentRegistry
+from pymarten.documents.query import TenantScope
 from pymarten.documents.storage import DocumentStorage
 from pymarten.errors import ConfigurationError, SchemaMismatchError, StreamId
 from pymarten.events.base import shard_name
@@ -71,6 +72,19 @@ class EventStoreStatistics:
     """The last one that was drawn. Failed saves and deleted events make this higher than the number of events."""
 
 
+class StoreModel:
+    """What a store knows about documents and events, whichever database they are in."""
+
+    def __init__(self, options: StoreOptions) -> None:
+        self.options = options
+        self.events = EventRegistry()
+        self.documents = DocumentRegistry(options)
+        self.documents.register(
+            DeadLetterEvent, tenancy=TenancyStyle.SINGLE, dotnet_type="JasperFx.Events.Daemon.DeadLetterEvent"
+        )
+        self.projections = ProjectionRegistry(options, self.documents, self.events)
+
+
 class DocumentStore:
     """A Marten store. Use it as a context manager, for the lifetime of the application::
 
@@ -85,13 +99,15 @@ class DocumentStore:
     """
 
     def __init__(self, conninfo: str, options: StoreOptions | None = None) -> None:
-        self.options = options or StoreOptions()
-        self.events = EventRegistry()
-        self.documents = DocumentRegistry(self.options)
-        self.documents.register(
-            DeadLetterEvent, tenancy=TenancyStyle.SINGLE, dotnet_type="JasperFx.Events.Daemon.DeadLetterEvent"
-        )
-        self.projections = ProjectionRegistry(self.options, self.documents, self.events)
+        self._set_up(conninfo, StoreModel(options or StoreOptions()), None)
+
+    def _set_up(self, conninfo: str, model: StoreModel, database: str | None) -> None:
+        self.options = model.options
+        self.events = model.events
+        self.documents = model.documents
+        self.projections = model.projections
+        self.database = database
+        """Which one of a `MultiDatabaseStore` this is."""
         self.storage = MartenStorage(
             conninfo, self.options, self.documents, self.events, self.projections, self._forget_schema
         )
@@ -99,13 +115,24 @@ class DocumentStore:
         self.clean = DatabaseCleaner(conninfo, self.options, self.documents, self._settle, self._forget_schema)
         """Deletes documents and events for good. The store need not be open."""
         self._conninfo = conninfo
-        self._pool = AsyncConnectionPool(conninfo, open=False)
+        # With many databases, most of them are not in use at any time.
+        self._pool = AsyncConnectionPool(conninfo, min_size=4 if database is None else 0, max_size=4, open=False)
         self._context: EventStoreContext | None = None
         self._storage: DocumentStorage | None = None
         self._tombstones: TombstoneWriter | None = None
         self._daemons = WeakSet[ProjectionDaemon]()
 
+    @classmethod
+    def part_of(cls, model: StoreModel, database: str, conninfo: str) -> Self:
+        """The store for one database of a `MultiDatabaseStore`."""
+        store = cls.__new__(cls)
+        store._set_up(conninfo, model, database)
+        return store
+
     async def __aenter__(self) -> Self:
+        if self.database is not None:
+            # The pool would go on trying for a while, and not tell what is wrong.
+            await (await AsyncConnection.connect(self._conninfo)).close()
         await self._pool.open(wait=True)
         try:
             async with self._pool.connection() as connection:
@@ -123,6 +150,7 @@ class DocumentStore:
             open_schema=self._open_event_store,
             found=found,
             name=_name(self._conninfo, self.options.schema),
+            database=self.database,
             uri=database_uri(self._conninfo, self.options.schema),
         )
         self._storage = DocumentStorage(self._conninfo, self.options, self.documents, serializer)
@@ -181,12 +209,24 @@ class DocumentStore:
         self, *, tenant: str | None = None, listeners: Iterable[SessionListener] = ()
     ) -> AsyncGenerator[QuerySession]:
         """A session that only reads."""
+        async with self._reading(self._tenant(tenant), listeners) as session:
+            yield session
+
+    @asynccontextmanager
+    async def scoped_session(self, tenants: Collection[str] | None) -> AsyncGenerator[QuerySession]:
+        """For the queries of a `MultiDatabaseStore`, which are for these tenants, or for all."""
+        scope = TenantScope(None if tenants is None else tuple(tenants))
+        async with self._reading(DEFAULT_TENANT, (), scope) as session:
+            yield session
+
+    @asynccontextmanager
+    async def _reading(
+        self, tenant: str, listeners: Iterable[SessionListener], scope: TenantScope | None = None
+    ) -> AsyncGenerator[QuerySession]:
         context, storage, _ = self._require_open()
-        own_tenant = self._tenant(tenant)
-        with self._connection(own_tenant) as connection:
-            yield QuerySession(
-                context, storage, connection, own_tenant, listeners=[*self.options.listeners, *listeners]
-            )
+        with self._connection(tenant) as connection:
+            own = [*self.options.listeners, *listeners]
+            yield QuerySession(context, storage, connection, tenant, listeners=own, scope=scope)
 
     def projection_daemon(self, options: DaemonOptions | None = None) -> ProjectionDaemon:
         """Runs the async projections and subscriptions that are registered by now."""
@@ -336,7 +376,7 @@ class DocumentStore:
         context, _, _ = self._require_open()
         await context.prepare()
         kind = context.tag_types.find(tag_type)
-        tags = TagStore(context, tenant or DEFAULT_TENANT)
+        tags = TagStore(context, DEFAULT_TENANT if tenant is None else self._tenant(tenant))
         async with self._pool.connection() as connection, connection.cursor() as cursor:
             found = await tags.list_values(
                 cursor, kind, prefix=prefix, after=after, limit=limit + 1, all_tenants=tenant is None
@@ -370,7 +410,11 @@ class DocumentStore:
         """
         context, _, _ = self._require_open()
         return await fetch_stream_stats(
-            context, tenant=tenant, include_archived=include_archived, at_least=at_least, longest=longest
+            context,
+            tenant=tenant and self._tenant(tenant),
+            include_archived=include_archived,
+            at_least=at_least,
+            longest=longest,
         )
 
     async def describe_event_store(self) -> EventStoreUsage:

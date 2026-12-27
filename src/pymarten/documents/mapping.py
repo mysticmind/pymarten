@@ -355,6 +355,8 @@ class DocumentRegistry:
         self._subclasses: dict[type[BaseModel], DocumentMapping[Any]] = {}
         self._projected: dict[type[BaseModel], int] = {}
         """The documents that projections write, with the version of the projection."""
+        self.has_databases = False
+        """Whether tenants have databases of their own."""
 
     def referenced_by(self, mapping: DocumentMapping[Any]) -> list[DocumentMapping[Any]]:
         """The document types that a type has foreign keys to, each with the settings of its table."""
@@ -367,13 +369,13 @@ class DocumentRegistry:
 
     def session_tenant(self, tenant: str | None) -> str:
         """The tenant of a session that was asked for with this one."""
-        if self._options.tenancy is TenancyStyle.SINGLE:
+        if self._options.tenancy is TenancyStyle.SINGLE and not self.has_databases:
             if tenant is not None and not self.has_tenants:
                 raise ConfigurationError("this store has no tenants")
-            return tenant or DEFAULT_TENANT
+            return self._options.tenant_id_style.correct(tenant) if tenant else DEFAULT_TENANT
         if not tenant:
             raise ConfigurationError("this store is multi-tenant, so a session needs a tenant")
-        return tenant
+        return self._options.tenant_id_style.correct(tenant)
 
     @property
     def has_tenants(self) -> bool:

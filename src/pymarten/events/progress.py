@@ -46,7 +46,7 @@ class EventPosition:
     sequence: int
     tenant_id: str | None = None
     database: str | None = None
-    """Only .NET sets this, where a store can have several."""
+    """Which one, if the store has several."""
 
     def __str__(self) -> str:
         return f"{quote(self.database or '', safe='')}/{quote(self.tenant_id or '', safe='')}/{self.sequence}"

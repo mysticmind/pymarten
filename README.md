@@ -173,6 +173,22 @@ session.metadata.last_modified_by = "alice"
 ```
 
 One session can change the data of several tenants, all in one transaction: `session.for_tenant("acme").store(order)`.
+
+Tenants can also have databases of their own. All of them have the same documents, events and projections:
+
+```python
+tenancy = StaticDatabases({"acme": (acme_dsn, ["acme"]), "others": (others_dsn, ["globex", "initech"])})
+async with MultiDatabaseStore(tenancy) as store:
+    async with store.lightweight_session(tenant="acme") as session:
+        ...
+    async with store.projection_daemon():  # for all databases, also those that are added later
+        ...
+    overdue = await store.query_across_databases(lambda session: session.query(Invoice).to_list())
+    acme = await store.for_tenant("acme")  # a DocumentStore, for everything else
+```
+
+`SingleServer(admin_dsn)` creates a database for each tenant when it is first used, and `DatabaseTable(dsn)` reads the
+databases from the table that .NET also uses, so that you can add and disable tenants while the application runs.
 Your own SQL can be part of it too: `session.queue_sql(t"update stock set count = count - 1 where item = {item}")`.
 
 A field of type `BinaryData` holds a file or other large content. It is stored as bytes in a column of its own instead of

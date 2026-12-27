@@ -29,7 +29,7 @@ from pymarten.documents.expressions import Predicate
 from pymarten.documents.indexes import VectorDistance
 from pymarten.documents.mapping import Concurrency
 from pymarten.documents.patching import Patch
-from pymarten.documents.query import DocumentMetadata, Query, Reader
+from pymarten.documents.query import DocumentMetadata, Query, Reader, TenantScope
 from pymarten.documents.storage import DocumentId, DocumentStorage, check_id
 from pymarten.errors import ConfigurationError, StreamId
 from pymarten.events.context import EventStoreContext
@@ -85,17 +85,23 @@ class QuerySession:
         tenant_id: str,
         *,
         listeners: Sequence[SessionListener] = (),
+        scope: TenantScope | None = None,
     ) -> None:
         self._connection = connection
         self._tenant_id = tenant_id
         self._listeners = tuple(listeners)
-        self._reader = Reader(storage, connection, tenant_id, self._loaded)
+        self._reader = Reader(storage, connection, tenant_id, self._loaded, scope)
         self._events = QueryEventStore(context, connection, self._reader, self)
         self._context = context
 
     @property
     def tenant_id(self) -> str:
         return self._tenant_id
+
+    @property
+    def database(self) -> str | None:
+        """Which database this session uses, if the store has several."""
+        return self._context.database
 
     def _loaded(self, document: BaseModel) -> None:
         for listener in self._listeners:
@@ -107,7 +113,7 @@ class QuerySession:
 
     def for_tenant(self, tenant: str) -> QuerySession:
         """Read the data of another tenant, over the same connection."""
-        self._reader.storage.registry.session_tenant(tenant)
+        tenant = self._reader.storage.registry.session_tenant(tenant)
         return QuerySession(self._context, self._reader.storage, self._connection, tenant, listeners=self._listeners)
 
     async def load[T: BaseModel](self, model: type[T], document_id: DocumentId) -> T | None:
@@ -173,7 +179,10 @@ class QuerySession:
         source = sql.SQL("{}").format(sql.Identifier(table.schema, table.mapping.table))
         conditions: list[sql.Composable] = [sql.SQL(table.narrowing)] if table.narrowing else []
         if table.mapping.conjoined:
-            conditions.append(sql.SQL("d.tenant_id = {}").format(sql.Literal(self._tenant_id)))
+            scope = self._reader.scope
+            tenants = [self._tenant_id] if scope is None else scope.tenants
+            if tenants is not None:
+                conditions.append(sql.SQL("d.tenant_id = any({})").format(sql.Literal(list(tenants))))
         if conditions:
             source = sql.SQL("(select * from {} as d where {})").format(source, sql.SQL(" and ").join(conditions))
         clauses = t"" if clauses is None else clauses
@@ -193,6 +202,8 @@ class QuerySession:
         found = self._context.projections.find_member(projection)
         if not isinstance(found, VectorProjection):
             raise ConfigurationError(f"{found.name} is no VectorProjection")
+        if self._context.conjoined:
+            self._reader.require_one_tenant()
         await self._reader.storage.flat_table(found.table)
         schema = self._reader.storage.options.schema
         async with self._connection() as connection:
@@ -200,7 +211,7 @@ class QuerySession:
 
     async def metadata_for(self, document: BaseModel) -> DocumentMetadata | None:
         """What Marten recorded about a document, or `None` if it is not stored."""
-        table = await self._reader.table(type(document))
+        table = await self._reader.table_of_tenant(type(document))
         query = sql.SQL("select * from {} where id = %(id)s{}").format(
             sql.Identifier(table.schema, table.mapping.table),
             sql.SQL(" and tenant_id = %(tenant)s" if table.mapping.conjoined else ""),
@@ -269,10 +280,10 @@ class DocumentSession(QuerySession):
         session.for_tenant("acme").store(order)
         await session.save_changes()
         """
+        tenant = self._reader.storage.registry.session_tenant(tenant)
         if tenant == self._tenant_id:
             return self
         if tenant not in self._nested:
-            self._reader.storage.registry.session_tenant(tenant)
             self._nested[tenant] = _TenantSession(self, tenant)
         return self._nested[tenant]
 
@@ -497,7 +508,7 @@ class DocumentSession(QuerySession):
         self._clear()
         if self._log.events:
             last = max(self._log.events, key=lambda event: event.sequence)
-            self._last_appended = EventPosition(last.sequence, last.tenant_id)
+            self._last_appended = EventPosition(last.sequence, last.tenant_id, self._context.database)
         return effects
 
     async def _project(
