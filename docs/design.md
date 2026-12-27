@@ -1,8 +1,8 @@
 # PyMarten design
 
 **Status:** in development. The document store and the event store are usable; the README shows how. Phase 2 lacks some
-suites, append notifications and partitioned tables. Phase 3 lacks identity sessions, joins and
-grouping. `tests/parity/plan.toml` lists the suites that are ported in full.
+suites, append notifications and partitioned tables. Phase 3 lacks identity
+sessions. `tests/parity/plan.toml` lists the suites that are ported in full.
 **Reference:** the released Marten 10.7.0 package, which the tests run. The source in `../marten` is commit `f066b68f7`,
 49 commits later, so it can describe fixes that 10.7.0 lacks. File paths below are relative to that repo.
 
@@ -506,6 +506,10 @@ the store and not to the model.
 
 Document writes also need care. Marten 10 no longer creates `mt_upsert_*` functions for documents
 (`docs/documents/storage.md`), so PyMarten generates equivalent SQL, including version checks.
+
+Grouping and joins follow SQLAlchemy too. The conditions that hide documents, such as those for tenants and soft deletes,
+apply to each joined type. For an outer join they are part of the join, so the other side is kept. .NET Marten joins two
+sources at most, and refuses some conditions after an outer join; PyMarten has neither limit.
 
 `session.patch(Order, id)` and `patch_where(Order, *conditions)` change parts of documents with Marten's own SQL
 functions, and then refresh the duplicated columns. The methods are those of .NET, except that `where=`, `key=` and

@@ -102,6 +102,8 @@ asyncio.run(main())
 | Change parts, without loading | `session.patch(Customer, id).set(c.city, "Pune").increment(c.visits).append(c.tags, "new")`, or `patch_where(Customer, c.city == "Pune")` |
 | Search | `session.query(Customer).where(...).order_by(...).limit(...)`, then `to_list()`, `first()`, `one()`, `count()`, `exists()`, `to_page(1, size=20)`, `sum(...)` |
 | Pick values | `.select(c.name, c.city).distinct()` |
+| Group | `session.query(Customer).group_by(c.city).having(func.count() > 1).select(c.city, func.count())`, with SQLAlchemy's `func` |
+| Join | `session.query(Customer).join(Order, o.customer_id == c.id).select(c, o.total)`, or `outer_join` |
 | Use SQL | ``await session.query_sql(Customer, t"where d.data ->> 'City' = {city}")`` |
 | Read several things at once | `customer, count = await session.batch(session.load(Customer, id), session.query(Order).count())`, in one trip to the database |
 
@@ -322,7 +324,7 @@ None of these need the store to be open. They do need the right to create tempor
 ## Not there yet
 
 Parking documents of multi-stream projections (these wait and try again instead), async projections of archived events,
-identity map and dirty-tracking sessions, joins and grouping in queries (use SQL), full-text search, and partitioned
+identity map and dirty-tracking sessions, full-text search, and partitioned
 tables.
 
 ## Development

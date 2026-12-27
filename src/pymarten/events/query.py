@@ -149,7 +149,7 @@ class EventQuery[T](_RecordQuery[T]):
 
     @override
     def _ordered(self) -> Self:
-        return self if self._order or self._distinct else self._with(_order=(RECORDS[Event].sequence,))
+        return self if self._order or self._distinct or self._groups else self._with(_order=(RECORDS[Event].sequence,))
 
 
 class StreamQuery(_RecordQuery[StreamState]):

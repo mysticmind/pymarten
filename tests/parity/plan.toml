@@ -27,6 +27,8 @@ ported = [
     "FetchLatestCompliance",
     "FlatTableProjectionCompliance",
     "GuidOptimisticConcurrencyCompliance",
+    "LinqGroupByCompliance",
+    "LinqJoinCompliance",
     "LiveAggregationCompliance",
     "MultiStreamProjectionCompliance",
     "NumericRevisionCompliance",
@@ -204,6 +206,12 @@ append_exclusive_to_a_stream_that_does_not_exist_fails_as_a_non_existent_stream 
 append_exclusive_to_a_stream_another_session_holds_fails_as_stream_locked = "AppendExclusive is left out; fetch_for_exclusive_writing replaces it"
 append_exclusive_against_an_existing_stream = "AppendExclusive is left out; fetch_for_exclusive_writing replaces it"
 append_exclusive_against_an_existing_string_keyed_stream = "AppendExclusive is left out; fetch_for_exclusive_writing replaces it"
+
+a_group_join_without_a_select_many_is_refused = "There is no group join; join() always combines documents one by one"
+the_comparer_overload_of_join_is_refused = "Conditions of joins are expressions, so there is no comparer"
+a_join_of_a_join_is_refused = "Python can join any number of types"
+a_where_on_the_nullable_side_after_a_left_join_is_refused = "Python supports this condition"
+full_join_is_refused = "There is no full join"
 
 events_appended_without_registration_read_back_in_a_store_that_never_saw_them = "Python has no type names to look up; every event type is registered"
 string_keyed_events_appended_without_registration_read_back_in_a_store_that_never_saw_them = "Python has no type names to look up; every event type is registered"

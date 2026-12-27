@@ -219,6 +219,46 @@ class RecordSource:
     """Fields of the record that this query cannot use, and why."""
 
 
+@dataclass(frozen=True, slots=True)
+class Joined:
+    """What a query that joins document types may use."""
+
+    sources: Mapping[str, DocumentMapping[Any]]
+    """The document types, by the aliases of their tables. The first is the one that the query is for."""
+    named: frozenset[str]
+    """The aliases that the user chose. Only fields with the same alias are meant for these."""
+
+    @property
+    def model(self) -> type[BaseModel]:
+        return self.sources[DOCUMENT].model
+
+    def alias_for(self, owner: type[BaseModel] | None) -> str:
+        """The table that a field without an alias of its own belongs to."""
+        if owner is None:
+            return DOCUMENT
+        candidates = {alias: mapping for alias, mapping in self.sources.items() if alias not in self.named}
+        found = [alias for alias, mapping in candidates.items() if mapping.model is owner]
+        found = found or [alias for alias, mapping in candidates.items() if mapping.has_fields_of(owner)]
+        if len(found) != 1:
+            problem = "cannot use" if not found else "joins several types that have"
+            raise ConfigurationError(f"this query {problem} fields of {owner.__name__}; join it, or use its subclasses")
+        return found[0]
+
+
+type Contents = DocumentMapping[Any] | RecordSource | Joined
+
+
+def _locate(
+    alias: str, owner: type[BaseModel] | None, contents: Contents | None
+) -> tuple[str, DocumentMapping[Any] | RecordSource | None]:
+    """The alias of the table that a field is in, and what that holds."""
+    if isinstance(contents, Joined):
+        if alias == DOCUMENT:
+            alias = contents.alias_for(owner)
+        return alias, contents.sources.get(alias)
+    return alias, contents if alias == DOCUMENT else None
+
+
 class _Expression(sa.ColumnElement[Any]):
     """An expression that is written out when the settings of the store are known."""
 
@@ -289,9 +329,13 @@ class Field(_Expression):
     @override
     def write(self, compiler: SQLCompiler, **kw: Any) -> str:
         dialect = _dialect(compiler)
-        if column := self._column(kw.get("contents")):
-            return f"{DOCUMENT}.{column}"
-        text = _json_text(self._alias, self._path, dialect.serializer).replace("%", "%%")
+        owner = self._path[0].model if self._path else self._root
+        alias, contents = _locate(self._alias, owner, kw.get("contents"))
+        if self._root is not None and contents is None and kw.get("contents") is not None:
+            raise ConfigurationError(f"nothing in this query has the alias {alias!r}; join it")
+        if column := self._column(contents):
+            return f"{alias}.{column}"
+        text = _json_text(alias, self._path, dialect.serializer).replace("%", "%%")
         scalar = _scalar(self.annotation, big=self._big, enums=dialect.serializer.enums)
         converted = scalar.convert(text, dialect.marten_schema)
         return f"({converted})" if converted is text else converted
@@ -376,8 +420,9 @@ class _Holds(_Expression):
             if isinstance(key, int):
                 raise ConfigurationError("contains() cannot be used inside a position of a list")
             value = {key: value}
+        alias, _ = _locate(self._alias, self._path[0].model, kw.get("contents"))
         text = compiler.process(sa.bindparam(None, serializer.dumps(value), sa.Text(), unique=True), **kw)
-        return f"({self._alias}.data @> CAST({text} as jsonb))"
+        return f"({alias}.data @> CAST({text} as jsonb))"
 
 
 class Items:
@@ -480,13 +525,20 @@ def _check_none(value: object) -> None:
 def whole(value: Fields | Items | Entries) -> Field:
     """The JSON of an object, list or dictionary."""
     if isinstance(value, Fields):
-        return Field(value._alias, None, value._path, str, big=False)
+        return Field(value._alias, None if value._path else value._root, value._path, str, big=False)
     return value.whole()
 
 
 def item_of(value: Items) -> Any:  # noqa: ANN401
     """Stands for any item of a list, in a condition that is not about SQL."""
     return _member("item", None, (), get_args(value.annotation)[0])
+
+
+def root_of(value: object) -> tuple[str, type[BaseModel]] | None:
+    """The alias and the class, if this stands for a whole document."""
+    if isinstance(value, Fields) and value._root is not None and not value._path:
+        return value._alias, value._root
+    return None
 
 
 def annotation_of(value: Fields | Items | Entries) -> Any:  # noqa: ANN401
