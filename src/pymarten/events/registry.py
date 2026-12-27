@@ -1,5 +1,7 @@
 """The event types a store knows, and their stored names."""
 
+from collections.abc import Iterable
+
 from pydantic import BaseModel
 
 from pymarten.errors import ConfigurationError, UnknownEventTypeError
@@ -24,6 +26,12 @@ class EventRegistry:
             raise ConfigurationError(f"{event_type.__name__} is already registered as {self._by_type[event_type]!r}")
         self._by_alias[alias] = event_type
         self._by_type[event_type] = alias
+
+    def register_missing(self, types: Iterable[type[BaseModel]]) -> None:
+        """Register the event types an aggregate uses, unless their names are taken."""
+        for event_type in types:
+            if event_type not in self._by_type and type_alias(event_type.__name__) not in self._by_alias:
+                self.register(event_type)
 
     def alias_for(self, event_type: type[BaseModel]) -> str:
         """The stored name of an event type, registering it on first use as Marten does."""

@@ -1,18 +1,14 @@
 """What every session of a store shares."""
 
-from collections.abc import Callable
-from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
-from typing import Any
 
-from psycopg import AsyncConnection, sql
+from psycopg import sql
 
+from pymarten.connection import Connect
 from pymarten.events.registry import EventRegistry
 from pymarten.options import StoreOptions, TenancyStyle
 from pymarten.schema.validation import EventSchema
 from pymarten.serialization import JsonSerializer
-
-type Connect = Callable[[], AbstractAsyncContextManager[AsyncConnection[Any]]]
 
 
 @dataclass(frozen=True, slots=True)

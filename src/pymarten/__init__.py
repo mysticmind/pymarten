@@ -9,10 +9,13 @@ from pymarten.errors import (
     SchemaMismatchError,
     SerializationError,
     StreamAlreadyExistsError,
+    StreamLockedError,
     StreamVersionError,
     UnknownEventTypeError,
 )
-from pymarten.events.model import Event, StreamState
+from pymarten.events.aggregation import applies
+from pymarten.events.model import Event, NewEvent, StreamState
+from pymarten.events.operations import EventStream
 from pymarten.options import (
     DEFAULT_TENANT,
     Casing,
@@ -36,16 +39,20 @@ __all__ = [
     "EmptyEventStreamError",
     "EnumStorage",
     "Event",
+    "EventStream",
     "JsonOptions",
     "MartenError",
+    "NewEvent",
     "QuerySession",
     "SchemaMismatchError",
     "SerializationError",
     "StoreOptions",
     "StreamAlreadyExistsError",
     "StreamIdentity",
+    "StreamLockedError",
     "StreamState",
     "StreamVersionError",
     "TenancyStyle",
     "UnknownEventTypeError",
+    "applies",
 ]

@@ -45,11 +45,20 @@ class StreamState:
     is_archived: bool
 
 
-@dataclass(frozen=True, slots=True)
-class PendingEvent:
-    data: BaseModel
+@dataclass(frozen=True, slots=True, kw_only=True)
+class NewEvent[T: BaseModel]:
+    """An event to append, with metadata of its own. Metadata given here wins over the session's::
+
+    session.events.append(order_id, NewEvent(OrderShipped(carrier="DHL"), headers={"source": "import"}))
+    """
+
+    data: T = field(kw_only=False)
     id: UUID = field(default_factory=uuid7)
     timestamp: datetime = field(default_factory=lambda: datetime.now(UTC))
+    correlation_id: str | None = None
+    causation_id: str | None = None
+    user_name: str | None = None
+    headers: Mapping[str, object] = field(default_factory=dict)
 
 
 @dataclass(slots=True)
@@ -57,6 +66,12 @@ class PendingStream:
     """Events to append to one stream when the session is saved."""
 
     id: StreamId
-    events: list[PendingEvent]
+    events: list[NewEvent[Any]] = field(default_factory=list)
     is_new: bool = False
     aggregate_type: str | None = None
+    expected_version: int | None = None
+    """The version the stream must have before these events, if that matters."""
+    always_enforce_consistency: bool = False
+    """Check the version even if there are no events to append."""
+    is_open: bool = True
+    """False once the session no longer holds this."""

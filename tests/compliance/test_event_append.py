@@ -1,6 +1,5 @@
 """Ports ``EventAppendCompliance``: starting streams, and saving several at once."""
 
-from collections.abc import AsyncIterator
 from decimal import Decimal
 from uuid import UUID, uuid4
 
@@ -10,12 +9,8 @@ from pydantic import BaseModel
 from pymarten import (
     DocumentStore,
     EmptyEventStreamError,
-    StoreOptions,
     StreamAlreadyExistsError,
-    StreamIdentity,
-    TenancyStyle,
 )
-from tests.database import MartenDatabases
 
 
 class AppendLedgerOpened(BaseModel):
@@ -32,26 +27,6 @@ class AppendLedgerNoted(BaseModel):
 
 class AppendLedger(BaseModel):
     id: UUID
-
-
-@pytest.fixture
-async def store(marten_databases: MartenDatabases) -> AsyncIterator[DocumentStore]:
-    async with DocumentStore(marten_databases.for_options(StoreOptions())) as store:
-        yield store
-
-
-@pytest.fixture
-async def string_store(marten_databases: MartenDatabases) -> AsyncIterator[DocumentStore]:
-    options = StoreOptions(stream_identity=StreamIdentity.STRING)
-    async with DocumentStore(marten_databases.for_options(options), options) as store:
-        yield store
-
-
-@pytest.fixture
-async def conjoined_store(marten_databases: MartenDatabases) -> AsyncIterator[DocumentStore]:
-    options = StoreOptions(tenancy=TenancyStyle.CONJOINED)
-    async with DocumentStore(marten_databases.for_options(options), options) as store:
-        yield store
 
 
 @pytest.fixture

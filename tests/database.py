@@ -21,9 +21,9 @@ class MartenDatabases:
         self._server = server
         self._created: set[str] = set()
 
-    def for_options(self, options: StoreOptions) -> str:
-        """The database that tests with these options share."""
-        name = _configuration(options)
+    def for_options(self, options: StoreOptions, *, metadata: bool = False) -> str:
+        """The database that tests with these options share. Optionally one that records event metadata."""
+        name = _configuration(options) + ("_metadata" if metadata else "")
         if name not in self._created:
             self._create(name, configuration=name)
             self._created.add(name)

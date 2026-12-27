@@ -57,6 +57,14 @@ class StreamVersionError(ConcurrencyError):
         self.stream_id = stream_id
 
 
+class StreamLockedError(ConcurrencyError):
+    """Another session holds the stream for exclusive writing."""
+
+    def __init__(self, stream_id: StreamId) -> None:
+        super().__init__(f"Stream {str(stream_id)!r} is locked by another session.")
+        self.stream_id = stream_id
+
+
 class ArchivedStreamError(MartenError):
     """Events cannot be appended to an archived stream."""
 

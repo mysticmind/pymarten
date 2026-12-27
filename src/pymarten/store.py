@@ -67,7 +67,11 @@ class DocumentStore:
     async def lightweight_session(self, *, tenant: str | None = None) -> AsyncGenerator[DocumentSession]:
         """A session that reads and writes. Changes that are not saved are discarded."""
         context, tombstones = self._require_open()
-        yield DocumentSession(context, tombstones, self._tenant(tenant))
+        session = DocumentSession(context, tombstones, self._tenant(tenant))
+        try:
+            yield session
+        finally:
+            await session.close()
 
     @asynccontextmanager
     async def query_session(self, *, tenant: str | None = None) -> AsyncGenerator[QuerySession]:

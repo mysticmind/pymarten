@@ -1,0 +1,34 @@
+"""Stores for the ported suites, one for each kind of configuration they need."""
+
+from collections.abc import AsyncIterator
+
+import pytest
+
+from pymarten import DocumentStore, StoreOptions, StreamIdentity, TenancyStyle
+from tests.database import MartenDatabases
+
+
+@pytest.fixture
+async def store(marten_databases: MartenDatabases) -> AsyncIterator[DocumentStore]:
+    async with DocumentStore(marten_databases.for_options(StoreOptions())) as store:
+        yield store
+
+
+@pytest.fixture
+async def metadata_store(marten_databases: MartenDatabases) -> AsyncIterator[DocumentStore]:
+    async with DocumentStore(marten_databases.for_options(StoreOptions(), metadata=True)) as store:
+        yield store
+
+
+@pytest.fixture
+async def string_store(marten_databases: MartenDatabases) -> AsyncIterator[DocumentStore]:
+    options = StoreOptions(stream_identity=StreamIdentity.STRING)
+    async with DocumentStore(marten_databases.for_options(options), options) as store:
+        yield store
+
+
+@pytest.fixture
+async def conjoined_store(marten_databases: MartenDatabases) -> AsyncIterator[DocumentStore]:
+    options = StoreOptions(tenancy=TenancyStyle.CONJOINED)
+    async with DocumentStore(marten_databases.for_options(options), options) as store:
+        yield store

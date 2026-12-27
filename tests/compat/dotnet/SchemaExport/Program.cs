@@ -12,6 +12,7 @@ var output = Directory.CreateDirectory(args.Single()).FullName;
 
 foreach (var identity in new[] { StreamIdentity.AsGuid, StreamIdentity.AsString })
 foreach (var tenancy in new[] { TenancyStyle.Single, TenancyStyle.Conjoined })
+foreach (var metadata in new[] { false, true })
 {
     using var store = DocumentStore.For(opts =>
     {
@@ -20,9 +21,10 @@ foreach (var tenancy in new[] { TenancyStyle.Single, TenancyStyle.Conjoined })
         opts.Events.StreamIdentity = identity;
         opts.Events.TenancyStyle = tenancy;
         opts.Events.AddEventType<Placeholder>();
+        if (metadata) opts.Events.MetadataConfig.EnableAll();
     });
 
-    var name = $"{(identity == StreamIdentity.AsGuid ? "guid" : "string")}_{tenancy.ToString().ToLowerInvariant()}.sql";
+    var name = $"{(identity == StreamIdentity.AsGuid ? "guid" : "string")}_{tenancy.ToString().ToLowerInvariant()}{(metadata ? "_metadata" : "")}.sql";
     await File.WriteAllTextAsync(Path.Combine(output, name), store.Storage.ToDatabaseScript());
     Console.WriteLine(name);
 }
