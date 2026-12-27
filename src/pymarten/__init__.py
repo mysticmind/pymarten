@@ -35,6 +35,14 @@ from pymarten.events.projections import (
     SnapshotLifecycle,
     projects,
 )
+from pymarten.events.subscriptions import (
+    ChangeListener,
+    DeadLetterEvent,
+    EventRange,
+    StartFrom,
+    Subscription,
+    SubscriptionController,
+)
 from pymarten.options import (
     DEFAULT_TENANT,
     AutoCreate,
@@ -45,7 +53,7 @@ from pymarten.options import (
     StreamIdentity,
     TenancyStyle,
 )
-from pymarten.session import DocumentSession, QuerySession
+from pymarten.session import DocumentSession, QuerySession, SubscriptionSession
 from pymarten.store import DocumentStore
 
 __all__ = [
@@ -53,11 +61,13 @@ __all__ = [
     "ArchivedStreamError",
     "AutoCreate",
     "Casing",
+    "ChangeListener",
     "Concurrency",
     "ConcurrencyError",
     "ConfigurationError",
     "DaemonMode",
     "DaemonOptions",
+    "DeadLetterEvent",
     "DocumentAlreadyExistsError",
     "DocumentMetadata",
     "DocumentNotFoundError",
@@ -69,6 +79,7 @@ __all__ = [
     "Event",
     "EventGrouping",
     "EventProjection",
+    "EventRange",
     "EventStream",
     "Index",
     "Int64",
@@ -89,12 +100,16 @@ __all__ = [
     "SerializationError",
     "SingleStreamProjection",
     "SnapshotLifecycle",
+    "StartFrom",
     "StoreOptions",
     "StreamAlreadyExistsError",
     "StreamIdentity",
     "StreamLockedError",
     "StreamState",
     "StreamVersionError",
+    "Subscription",
+    "SubscriptionController",
+    "SubscriptionSession",
     "TenancyStyle",
     "UnknownEventTypeError",
     "applies",

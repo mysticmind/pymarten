@@ -23,6 +23,7 @@ from pymarten.events.daemon import (
 )
 from pymarten.events.projections import ProjectionRegistry
 from pymarten.events.registry import EventRegistry
+from pymarten.events.subscriptions import DeadLetterEvent
 from pymarten.events.tombstones import TombstoneWriter
 from pymarten.options import DEFAULT_TENANT, AutoCreate, StoreOptions, TenancyStyle
 from pymarten.schema.creation import create_event_store
@@ -47,6 +48,9 @@ class DocumentStore:
         self.options = options or StoreOptions()
         self.events = EventRegistry()
         self.documents = DocumentRegistry(self.options)
+        self.documents.register(
+            DeadLetterEvent, tenancy=TenancyStyle.SINGLE, dotnet_type="JasperFx.Events.Daemon.DeadLetterEvent"
+        )
         self.projections = ProjectionRegistry(self.options, self.documents, self.events)
         self._conninfo = conninfo
         self._pool = AsyncConnectionPool(conninfo, open=False)
@@ -102,7 +106,7 @@ class DocumentStore:
         yield QuerySession(context, storage, SessionConnection(context.connect), self._tenant(tenant))
 
     def projection_daemon(self, options: DaemonOptions | None = None) -> ProjectionDaemon:
-        """Runs the async projections that are registered by now."""
+        """Runs the async projections and subscriptions that are registered by now."""
         context, storage, tombstones = self._require_open()
         return ProjectionDaemon(self._conninfo, context, storage, tombstones, options or DaemonOptions())
 

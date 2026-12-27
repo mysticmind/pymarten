@@ -4,12 +4,14 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using JasperFx;
 using JasperFx.Events;
+using JasperFx.Events.Daemon;
 using JasperFx.Events.Projections;
 using JasperFx.MultiTenancy;
 using Marten;
 using Marten.Events.Projections;
 using Marten.Exceptions;
 using Marten.Storage;
+using Marten.Subscriptions;
 using Npgsql;
 
 // Marten logs to the console, so keep the answers apart.
@@ -36,6 +38,7 @@ public static class Bridge
 {
     public static async Task<JsonNode> HandleAsync(Request request)
     {
+        var recorder = new Recorder();
         await using var store = DocumentStore.For(opts =>
         {
             opts.Connection(request.Connection);
@@ -71,6 +74,15 @@ public static class Bridge
                 else opts.Projections.Snapshot<Order>(SnapshotLifecycle.Async);
                 // Never skip a gap, so that one the tests did not expect stops the daemon.
                 opts.Projections.StaleSequenceThreshold = TimeSpan.FromHours(1);
+            }
+
+            if (request.Command == "subscribe")
+            {
+                recorder.Version = (uint)Math.Max(request.Number, 1);
+                if (request.Start == "present") recorder.Options.SubscribeFromPresent();
+                if (request.Start == "first_run") recorder.Options.SubscribeFromFirstRun();
+                if (long.TryParse(request.Start, out var sequence)) recorder.Options.SubscribeFromSequence(sequence);
+                opts.Projections.Subscribe(recorder);
             }
         });
         await using var session = request.Tenant is null
@@ -111,6 +123,17 @@ public static class Bridge
 
             case "project":
                 return await ProjectAsync(store, session, request);
+
+            case "subscribe":
+                using (var daemon = await store.BuildProjectionDaemonAsync())
+                {
+                    await daemon.StartAllAsync();
+                    await Task.Delay(TimeSpan.FromSeconds(request.RunSeconds));
+                    await daemon.WaitForNonStaleData(TimeSpan.FromSeconds(request.TimeoutSeconds));
+                    await daemon.StopAllAsync();
+                }
+
+                return new JsonObject { ["received"] = JsonSerializer.SerializeToNode(recorder.Received) };
 
             case "fetch_total":
                 object? total = request.StringIds
@@ -238,7 +261,7 @@ public static class Bridge
 public record Request(
     string Command, string Connection, bool StringIds, string? Tenant, string? Stream, string? Taken,
     EventData[]? Events, int Workers, int SavesPerWorker, int StartLock, int TimeoutSeconds, int RunSeconds, string? Schema, int Number,
-    bool Inline);
+    bool Inline, string? Start);
 
 public record EventData(string Type, JsonElement Data);
 
@@ -276,6 +299,25 @@ public partial class CarrierProjection : MultiStreamProjection<Carrier, string>
 {
     public CarrierProjection() => Identity<OrderShipped>(e => e.Carrier);
     public void Apply(OrderShipped e, Carrier carrier) => carrier.Shipments++;
+}
+
+// Notes what it receives. Cannot handle shipments with the carrier "bad".
+public class Recorder : SubscriptionBase
+{
+    public List<long> Received { get; } = [];
+
+    public override async Task<IChangeListener> ProcessEventsAsync(
+        EventRange page, ISubscriptionController controller, IDocumentOperations operations, CancellationToken token)
+    {
+        foreach (var e in page.Events)
+        {
+            if (e.Data is OrderShipped { Carrier: "bad" })
+                await controller.RecordDeadLetterEventAsync(e, new InvalidOperationException("no such carrier"));
+            else Received.Add(e.Sequence);
+        }
+
+        return NullChangeListener.Instance;
+    }
 }
 
 public class Shipment

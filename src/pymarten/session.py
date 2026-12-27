@@ -318,17 +318,51 @@ class ProjectionSession(DocumentSession):
 
     @override
     async def save_changes(self) -> None:
-        raise ConfigurationError("a projection cannot save its session itself; that happens once it is done")
+        raise ConfigurationError(
+            "projections and subscriptions cannot save the session; that happens when they are done"
+        )
 
     async def project(
         self, connection: AsyncConnection[Any], projection: Runnable, events: Sequence[Event[Any]], *, inline: bool
     ) -> None:
         """Run one projection and write what it asks for, so that the next one can read it."""
         runner = ProjectionRunner(self, self._reader, connection, inline=inline)
-        changes = await runner.run(projection, events)
+        self._changes.add(*await runner.run(projection, events))
+        await self.flush(connection)
+
+    async def flush(self, connection: AsyncConnection[Any]) -> None:
+        """Write the pending changes, without ending the transaction."""
         if self._events.has_changes:
-            raise ConfigurationError("a projection cannot append events")
-        self._changes.add(*changes)
+            raise ConfigurationError("projections and subscriptions cannot append events to the session they are given")
         await self._changes.prepare()
         await self._changes.flush(connection)
         self._changes.saved()
+
+
+class SubscriptionSession(ProjectionSession):
+    """What a subscription works with. Its changes are saved together with the progress of the subscription."""
+
+    def __init__(self, *args: Any, **settings: Any) -> None:  # noqa: ANN401
+        super().__init__(*args, **settings)
+        self._tenants: dict[str, ProjectionSession] = {}
+
+    def for_tenant(self, tenant: str) -> DocumentSession:
+        """A session for another tenant, whose changes are saved with those of this one."""
+        if tenant == self._tenant_id:
+            return self
+        if tenant not in self._tenants:
+            self._tenants[tenant] = ProjectionSession(
+                self._context,
+                self._reader.storage,
+                self._tombstones,
+                tenant,
+                connection=self._connection,
+                metadata=self.metadata,
+            )
+        return self._tenants[tenant]
+
+    @override
+    async def flush(self, connection: AsyncConnection[Any]) -> None:
+        await super().flush(connection)
+        for session in self._tenants.values():
+            await session.flush(connection)

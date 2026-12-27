@@ -151,6 +151,26 @@ It can also `catch_up()` once and return, or `rebuild(Order)` all documents of a
 PyMarten record progress and take locks in the same way, so either can run a projection that both have registered under
 the same name. Until a daemon has caught up, `fetch_latest` and `fetch_for_writing` add the events that are missing.
 
+To do something else with events, such as sending them elsewhere, write a subscription. The daemon hands it all events in
+order:
+
+```python
+class Shipping(Subscription):
+    event_types = (OrderPlaced,)
+    start_from = StartFrom.first_run()
+
+    async def process_events(self, page, controller, session):
+        for event in page.events:
+            await carrier.book(event.id, event.data)
+
+
+store.projections.subscribe(Shipping())
+```
+
+What it stores in the session is saved together with its progress. If that fails, the same events come again, so work done
+elsewhere must bear repetition. `controller.record_dead_letter_event` skips an event, and `daemon.rewind_subscription`
+repeats them.
+
 An application that only reads must name its event types first: `store.events.register(OrderPlaced, OrderShipped)`.
 
 ## Sharing a database with .NET Marten
@@ -165,7 +185,7 @@ An application that only reads must name its event types first: `store.events.re
 
 ## Not there yet
 
-Subscriptions, setting aside single documents whose projection fails (the projection waits and tries again instead),
+Setting aside single documents whose projection fails (the projection waits and tries again instead),
 flat-table and composite projections, identity map and dirty-tracking sessions, document hierarchies, joins and grouping in
 queries (use SQL), full-text search, patching, partitioned tables, and changing tables that already exist.
 

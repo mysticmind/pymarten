@@ -21,6 +21,7 @@ from pymarten.errors import ConfigurationError
 from pymarten.events.aggregation import Aggregator, aggregator_for, event_option, signature_of
 from pymarten.events.model import Event
 from pymarten.events.registry import EventRegistry
+from pymarten.events.subscriptions import Subscription
 from pymarten.naming import type_alias
 from pymarten.options import StoreOptions, StreamIdentity
 
@@ -348,6 +349,7 @@ class AggregateSource[T: BaseModel]:
 
 
 type Runnable = AggregateSource[Any] | EventProjection
+"""A projection that stores something."""
 
 
 class ProjectionRegistry:
@@ -361,7 +363,7 @@ class ProjectionRegistry:
         self._names: set[str] = set()
         self.inline: list[Runnable] = []
         """What runs with every save, in the order of registration."""
-        self.asynchronous: list[Runnable] = []
+        self.asynchronous: list[Runnable | Subscription] = []
         """What the daemon runs."""
 
     def snapshot(self, aggregate: type[BaseModel], lifecycle: SnapshotLifecycle) -> None:
@@ -396,6 +398,12 @@ class ProjectionRegistry:
             case _:
                 raise ConfigurationError(f"{projection.name} must derive from one of the projection classes")
 
+    def subscribe(self, subscription: Subscription) -> None:
+        """Let the daemon hand events to a subscription."""
+        self._claim(subscription.versioned_name)
+        self._events.register_missing(kind for kind in subscription.event_types if _is_event(kind))
+        self.asynchronous.append(subscription)
+
     def _add_aggregate(self, source: AggregateSource[Any]) -> None:
         model = source.aggregate_type
         if source.grouping is None:
@@ -420,6 +428,8 @@ class ProjectionRegistry:
     def find(self, projection: str | type) -> Runnable:
         """A projection that stores something, by its name, its class or the type of its documents."""
         for runnable in (*self.inline, *self.asynchronous):
+            if isinstance(runnable, Subscription):
+                continue
             if isinstance(projection, str):
                 found = runnable.name == projection
             elif isinstance(runnable, EventProjection):
@@ -429,6 +439,13 @@ class ProjectionRegistry:
             if found:
                 return runnable
         raise ConfigurationError(f"there is no inline or async projection for {projection!r}")
+
+    def find_subscription(self, subscription: str | type) -> Subscription:
+        """A subscription by its name or class."""
+        for each in self.asynchronous:
+            if isinstance(each, Subscription) and subscription in (each.versioned_name, type(each)):
+                return each
+        raise ConfigurationError(f"there is no subscription {subscription!r}")
 
     def _claim(self, name: str) -> None:
         if name in self._names:

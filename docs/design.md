@@ -526,6 +526,10 @@ row has not changed, and both use the same advisory locks to divide the work. Th
   waits for every prepared transaction in the database, because one can have drawn a number without leaving a trace.
 - A failing projection is tried again, with growing delays. .NET sets the failing document aside ("parking") and goes
   on. PyMarten does not run a projection that has parked documents, because it would skip their events.
+- A subscription that starts from the present skips what was appended while no daemon ran, as in .NET. The present is noted
+  before `start()` returns, so later events are never missed. A lost connection does not move it.
+- A floor in `mt_event_projection_floors` applies to all versions of a projection or subscription, and wins over the start
+  it asks for, except the present. Rebuilds and rewinds respect it too.
 - A rebuild is one transaction. In .NET, readers see missing documents while it runs. For an inline projection, it
   blocks appends, so that no event is missed or applied twice.
 
