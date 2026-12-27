@@ -253,6 +253,44 @@ class DocumentTable[T: Any]:
         return ", ".join(f"{column} = {value}" for column, value in changes.items())
 
     @cached_property
+    def copied(self) -> dict[str, str]:
+        """What a new row gets that is copied. The other columns have a default."""
+        values = {
+            "tenant_id": "tenant",
+            "mt_version": "first_revision" if self.mapping.concurrency is Concurrency.REVISIONS else "version",
+            "mt_dotnet_type": "dotnet_type",
+            "mt_doc_type": "doc_type",
+            BINARY_COLUMN: "binary",
+        }
+        defaults = {"mt_last_modified", *_SOFT_DELETE}
+        return {column: values.get(column, column) for column in self._values if column not in defaults}
+
+    def _merge(self, change: str) -> sql.SQL:
+        """Copies documents from a temporary table that has them."""
+        columns = ", ".join(self.copied)
+        key = "tenant_id, id" if self.mapping.conjoined else "id"
+        query = f"insert into {self.name} ({columns}) select {columns} from {{staging}} on conflict ({key}) do {change}"
+        return _sql(query)
+
+    @cached_property
+    def merge_new(self) -> sql.SQL:
+        return self._merge("nothing")
+
+    @cached_property
+    def merge_all(self) -> sql.SQL:
+        changes = self._changes(excluded=True)
+        return self._merge(f"update set {changes.replace('%(revision)s', '0')}")
+
+    @cached_property
+    def merge_matching(self) -> sql.SQL:
+        if self.mapping.concurrency is Concurrency.NONE:
+            return self.merge_all
+        changes = self._changes(excluded=True).replace("%(revision)s", "0")
+        tenant = "s.tenant_id = excluded.tenant_id and " if self.mapping.conjoined else ""
+        expected = f"select s.mt_expected_version from {{staging}} s where {tenant}s.id = excluded.id"
+        return self._merge(f"update set {changes} where {self.name}.mt_version = ({expected})")
+
+    @cached_property
     def _guard(self) -> str | None:
         match self.mapping.concurrency:
             case Concurrency.OPTIMISTIC:

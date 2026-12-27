@@ -231,6 +231,11 @@ async def test_a_failing_query(databases: MultiDatabaseStore) -> None:
         await databases.query_across_databases(fail)
 
 
+@ports(
+    "ProjectionCoordinator",
+    "the_main_database_daemon_is_reachable_and_projecting",
+    "all_daemons_includes_the_main_database_daemon",
+)
 @ports(DAEMON, "each_tenants_events_are_projected_into_its_own_database")
 async def test_daemons_of_all_databases(databases: MultiDatabaseStore) -> None:
     stream = uuid4()

@@ -1,6 +1,7 @@
 """Marten for Python: a document database and event store on PostgreSQL."""
 
 from pymarten.databases import MultiDatabaseDaemon, MultiDatabaseStore
+from pymarten.documents.bulk import BulkInsertMode
 from pymarten.documents.index_usage import DocumentIndexUsage, IndexUsage
 from pymarten.documents.indexes import (
     FullTextIndex,
@@ -135,6 +136,7 @@ __all__ = [
     "ArchivedStreamError",
     "AutoCreate",
     "BinaryData",
+    "BulkInsertMode",
     "CachedAggregate",
     "CascadeAction",
     "Casing",

@@ -225,6 +225,8 @@ class MultiDatabaseDaemon:
         self._running: dict[str, tuple[DocumentStore, ProjectionDaemon]] = {}
         self._starting: dict[str, asyncio.Task[None]] = {}
         self._task: asyncio.Task[None] | None = None
+        self._changing = asyncio.Lock()
+        """Held while the daemon starts or stops."""
 
     @property
     def daemons(self) -> dict[str, ProjectionDaemon]:
@@ -245,19 +247,24 @@ class MultiDatabaseDaemon:
 
         This waits until the daemons of the databases that answer in time have started.
         """
-        if self._task is not None:
-            raise ConfigurationError("the daemon has already been started")
-        try:
-            await self._look()
-            if self._starting:
-                await asyncio.wait(self._starting.values(), timeout=_PATIENCE)
-        except BaseException:
-            await self.stop()
-            raise
-        self._task = asyncio.create_task(self._run())
+        async with self._changing:
+            if self._task is not None:
+                raise ConfigurationError("the daemon has already been started")
+            try:
+                await self._look()
+                if self._starting:
+                    await asyncio.wait(self._starting.values(), timeout=_PATIENCE)
+            except BaseException:
+                await self._stop_all()
+                raise
+            self._task = asyncio.create_task(self._run())
 
     async def stop(self) -> None:
-        """Finish the work that is under way, and let other processes take over."""
+        """Finish the work that is under way, and let other processes take over. It can be started again."""
+        async with self._changing:
+            await self._stop_all()
+
+    async def _stop_all(self) -> None:
         task, self._task = self._task, None
         if task is not None:
             task.cancel()

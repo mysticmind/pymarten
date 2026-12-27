@@ -275,6 +275,8 @@ class ProjectionDaemon:
         """Set once the daemon has looked for events, after it was started."""
         self._stopping = asyncio.Event()
         self._task: asyncio.Task[None] | None = None
+        self._changing = asyncio.Lock()
+        """Held while the daemon starts or stops."""
 
     @property
     def failures(self) -> dict[str, Exception]:
@@ -314,25 +316,30 @@ class ProjectionDaemon:
 
         Subscriptions that start from the present receive the events that are appended after this returns.
         """
-        if self._task is not None:
-            raise ConfigurationError("the daemon has already been started")
-        await self._context.prepare()
-        self._stopping.clear()
-        for shard in self._shards:
-            shard.first_mark, shard.begun = None, False
-        self._task, looked = asyncio.create_task(self._run()), asyncio.Event()
-        self._looked = looked
-        waiter = asyncio.create_task(looked.wait())
-        try:
-            await asyncio.wait({self._task, waiter}, return_when=asyncio.FIRST_COMPLETED)
-        except asyncio.CancelledError:
-            await self.stop()
-            raise
-        finally:
-            waiter.cancel()
+        async with self._changing:
+            if self._task is not None:
+                raise ConfigurationError("the daemon has already been started")
+            await self._context.prepare()
+            self._stopping.clear()
+            for shard in self._shards:
+                shard.first_mark, shard.begun = None, False
+            self._task, looked = asyncio.create_task(self._run()), asyncio.Event()
+            self._looked = looked
+            waiter = asyncio.create_task(looked.wait())
+            try:
+                await asyncio.wait({self._task, waiter}, return_when=asyncio.FIRST_COMPLETED)
+            except asyncio.CancelledError:
+                await self._stop()
+                raise
+            finally:
+                waiter.cancel()
 
     async def stop(self) -> None:
-        """Finish the work that is under way, and let other processes take over."""
+        """Finish the work that is under way, and let other processes take over. It can be started again."""
+        async with self._changing:
+            await self._stop()
+
+    async def _stop(self) -> None:
         if self._task is None:
             return
         task, self._task = self._task, None

@@ -191,6 +191,9 @@ async with MultiDatabaseStore(tenancy) as store:
 databases from the table that .NET also uses, so that you can add and disable tenants while the application runs.
 Your own SQL can be part of it too: `session.queue_sql(t"update stock set count = count - 1 where item = {item}")`.
 
+`store.bulk_insert(customers)` stores many documents much faster than a session, from a list or a generator. All of them
+are stored or none. `BulkInsertMode` says what happens to those that are already there.
+
 A field of type `BinaryData` holds a file or other large content. It is stored as bytes in a column of its own instead of
 in the JSON.
 
@@ -512,6 +515,21 @@ same event store must register the same tag types with the same names.
 | Save something together with a rebuilt document | `rebuild_identity(Order, order_id, in_same_transaction=note_repair)`, a function that is given a session |
 | List the tags that events have | `await store.fetch_tag_values(CourseId, prefix="ma", limit=100)` |
 | Say which stream gets the events of a boundary | `register_tag(StudentId, "student", stream_identity=True)`, or `aggregate=Student` to start streams of that type |
+
+## Testing projections
+
+A `ProjectionScenario` saves events and lets inline and async projections apply them at once. It first deletes **all
+events** of the store and what projections have built from them, so use a database for tests:
+
+```python
+from pymarten.testing import ProjectionScenario
+
+async with ProjectionScenario(store) as scenario:
+    order_id = await scenario.start_stream(None, OrderPlaced(item="book"))
+    await scenario.append(order_id, OrderShipped(carrier="DHL"))
+    order = await scenario.load(Order, order_id)
+    assert order.carrier == "DHL"
+```
 
 ## Emptying the database
 

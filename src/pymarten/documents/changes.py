@@ -120,6 +120,9 @@ class DocumentChanges:
     def mapping_for[T: BaseModel](self, model: type[T]) -> DocumentMapping[T]:
         return self._reader.storage.registry.mapping_for(model)
 
+    async def table_for[T: BaseModel](self, model: type[T]) -> DocumentTable[T]:
+        return await self._reader.storage.table(model)
+
     def add(self, *changes: Change) -> None:
         for change in changes:
             if isinstance(change, WriteDocument):
@@ -166,7 +169,7 @@ class DocumentChanges:
         self._given.clear()
         async with connection.cursor(row_factory=tuple_row) as cursor:
             # Neighbours that use the same SQL are sent together.
-            for (_, model), group in groupby(self._in_order(), key=_kind):
+            for (_, model), group in groupby(self.in_order(), key=_kind):
                 if model is None:
                     for change in group:
                         if isinstance(change, DeleteWhere):
@@ -187,7 +190,7 @@ class DocumentChanges:
                     values = [{"id": change.id, "tenant": change.tenant} for change in deletes]
                     await cursor.executemany(query, values)
 
-    def _in_order(self) -> Iterable[Change]:
+    def in_order(self) -> Iterable[Change]:
         """The changes in an order that foreign keys allow, and otherwise that in which they were made."""
         # It is not known what the user's SQL needs, so everything stays on its side of that.
         for is_sql, group in groupby(self._pending, key=lambda change: isinstance(change, RunSql)):
@@ -268,7 +271,7 @@ class DocumentChanges:
         """Run one statement for each change. The result has what it returned, or `None` if it did nothing."""
         values = []
         for change in changes:
-            row = self._values(table.mapping, change)
+            row = self.values(table.mapping, change)
             if change.expected is None and (change.tenant, id(change.document)) in self._given:
                 row["expected"] = self._given[change.tenant, id(change.document)]
             self._given[change.tenant, id(change.document)] = row["version"]
@@ -281,7 +284,7 @@ class DocumentChanges:
             cursor.nextset()
         return results
 
-    def _values(self, mapping: DocumentMapping[Any], change: WriteDocument) -> dict[str, Any]:
+    def values(self, mapping: DocumentMapping[Any], change: WriteDocument) -> dict[str, Any]:
         document, metadata, serializer = change.document, self._metadata, self._reader.storage.serializer
         recorded = {
             "correlation_id": metadata.correlation_id,

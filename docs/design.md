@@ -76,6 +76,8 @@ Phases are described in section 9.
 | LINQ | SQLAlchemy-style queries (section 8) |
 | Compiled queries | Reusable query objects; a separate feature only if measurements justify it |
 | `AddMarten()` and dependency injection | A plain `DocumentStore` that any framework can use |
+| `ProjectionScenario`, which records steps and then runs them | `pymarten.testing.ProjectionScenario`, whose calls act at once, so that a test uses plain `assert` |
+| A hosted service that runs the daemon | The application holds the daemon, as a context manager or with `start` and `stop` |
 | ASP.NET Core helpers | An optional web integration, later |
 
 ### 2.3 Left out

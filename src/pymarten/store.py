@@ -1,6 +1,6 @@
 """The entry point: one `DocumentStore` per database and configuration."""
 
-from collections.abc import AsyncGenerator, Awaitable, Callable, Collection, Generator, Iterable, Mapping
+from collections.abc import AsyncGenerator, AsyncIterable, Awaitable, Callable, Collection, Generator, Iterable, Mapping
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
@@ -10,16 +10,19 @@ from weakref import WeakSet
 
 from psycopg import AsyncConnection, sql
 from psycopg.conninfo import conninfo_to_dict
+from psycopg.pq import TransactionStatus
 from psycopg.rows import dict_row
 from psycopg_pool import AsyncConnectionPool
 from pydantic import BaseModel, RootModel
 
 from pymarten.cleaning import DatabaseCleaner
 from pymarten.connection import SessionConnection
+from pymarten.documents.bulk import BulkInsert, BulkInsertMode, batches
+from pymarten.documents.changes import DocumentChanges
 from pymarten.documents.expressions import Predicate
 from pymarten.documents.index_usage import DocumentIndexUsage, fetch_index_usage
 from pymarten.documents.mapping import DocumentRegistry
-from pymarten.documents.query import TenantScope
+from pymarten.documents.query import Reader, TenantScope
 from pymarten.documents.storage import DocumentStorage
 from pymarten.errors import ConfigurationError, SchemaMismatchError, StreamId
 from pymarten.events.base import shard_name
@@ -328,6 +331,35 @@ class DocumentStore:
         await context.prepare()
         async with await AsyncConnection.connect(self._conninfo, autocommit=True) as connection:
             return await rewrite.run(context, connection, resume_from or RewriteCursor(0))
+
+    async def bulk_insert(
+        self,
+        documents: Iterable[BaseModel] | AsyncIterable[BaseModel],
+        mode: BulkInsertMode = BulkInsertMode.INSERTS_ONLY,
+        *,
+        tenant: str | None = None,
+        connection: AsyncConnection[Any] | None = None,
+    ) -> int:
+        """Store many documents, of any types, much faster than with a session. Returns how many were stored::
+
+            await store.bulk_insert(read_customers(file), BulkInsertMode.IGNORE_DUPLICATES)
+
+        Either all are stored or, if this fails, none. The documents can come from a generator, and need not fit into
+        memory. This is part of your own transaction if you pass its `connection`. Listeners are not told about it.
+        """
+        _, storage, _ = self._require_open()
+        own_tenant = self._tenant(tenant)
+        if connection is None:
+            async with await AsyncConnection.connect(self._conninfo) as own:
+                return await self.bulk_insert(documents, mode, tenant=tenant, connection=own)
+        if connection.info.transaction_status is TransactionStatus.IDLE and not connection.autocommit:
+            # Otherwise the block below would be the whole transaction, and be committed.
+            await connection.execute("select")
+        with self._connection(own_tenant) as reads:
+            changes = DocumentChanges(Reader(storage, reads, own_tenant), SessionMetadata())
+            async with connection.transaction():
+                insert = BulkInsert(changes, connection, mode)
+                return sum([await insert.add(batch) async for batch in batches(documents)])
 
     async def populate_initial_data(self) -> None:
         """Call the functions in `StoreOptions.initial_data`, for example when the application starts."""
