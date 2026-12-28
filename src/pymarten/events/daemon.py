@@ -14,7 +14,8 @@ from types import TracebackType
 from typing import Any, NamedTuple, Self, cast
 from uuid import UUID
 
-from psycopg import AsyncConnection, sql
+import psycopg
+from psycopg import AsyncConnection, AsyncCursor, sql
 from psycopg.rows import DictRow, dict_row, scalar_row
 from pydantic import BaseModel, RootModel
 
@@ -302,6 +303,8 @@ class ProjectionDaemon:
         self._parking = ParkingLot(context)
         self._next_heartbeat = 0.0
         self._next_beat = 0.0
+        self._widths: dict[str, int] = {}
+        """How many sequence numbers a page can cover, for the shards that the database allows no more."""
         self._keeps_watcher = False
         """Whether shards run in the background, whose locks belong to that connection. They may be about to stop."""
         self._rebuilding: set[str] = set()
@@ -1538,12 +1541,43 @@ class ProjectionDaemon:
         own = sql.SQL("" if tenant is None else "and e.tenant_id = %(tenant)s")
         query = sql.SQL(_LOAD).format(events=self._context.table("mt_events"), filter=only, own=own)
         async with connection.cursor(row_factory=dict_row) as cursor:
-            await cursor.execute(query, values)
+            up_to = await self._execute_within_limits(cursor, query, values, shard_name(projection, tenant))
             rows = await cursor.fetchall()
             events = await self._read(rows, failures)
             if _groups_by_tags(projection):
                 events = await TagStore(self._context, DEFAULT_TENANT).read_tags(cursor, events)
         return EventRange(after, rows[-1]["seq_id"] if len(rows) == limit else up_to, events)
+
+    async def _execute_within_limits(
+        self, cursor: AsyncCursor[DictRow], query: sql.Composed, values: dict[str, Any], name: str
+    ) -> int:
+        """Load a page, and return up to where. To find rare events among many can take longer than the server allows.
+
+        Then the page covers fewer sequence numbers. It may be empty, but the projection gets ahead.
+        """
+        after, limit = values["after"], values["limit"]
+        while True:
+            width = self._widths.get(name)
+            up_to = values["up_to"] if width is None else min(values["up_to"], after + width)
+            if up_to - after <= limit:
+                await cursor.execute(query, {**values, "up_to": up_to})
+                return int(up_to)
+            try:
+                async with cursor.connection.transaction():
+                    await cursor.execute(query, {**values, "up_to": up_to})
+            except psycopg.errors.QueryCanceled:
+                self._widths[name] = max(limit, (up_to - after) // 10)
+                logger.warning(
+                    "Loading events %s to %s for %s took too long. It goes on with %s at a time",
+                    after + 1,
+                    up_to,
+                    name,
+                    self._widths[name],
+                )
+            else:
+                if up_to == values["up_to"]:
+                    self._widths.pop(name, None)
+                return int(up_to)
 
     async def _read(self, rows: list[DictRow], failures: list[Failure] | None) -> list[Event[Any]]:
         events = []

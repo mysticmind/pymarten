@@ -28,6 +28,12 @@ class ProjectionDeleted[T: BaseModel](SyntheticEvent):
     identity: UUID | str | int | date
 
 
+class References[T: BaseModel](SyntheticEvent):
+    """A document that the event before this one refers to. See `enrich_with` of the projections."""
+
+    entity: T
+
+
 @dataclass(frozen=True, slots=True, kw_only=True)
 class Event[T: BaseModel]:
     """A stored event: its data, and what Marten recorded about it."""
@@ -51,6 +57,8 @@ class Event[T: BaseModel]:
     """Whether the daemon was told to pass over this event."""
     tags: tuple[RootModel[Any], ...] | None = None
     """All tags of the event, or `None` if they were not read. Queries only do that if you ask for it."""
+    references: tuple[References[Any], ...] = ()
+    """What a projection has looked up for this event. The projection receives them as events of their own."""
 
 
 def blame(error: Exception, event: Event[Any], doing: str) -> None:

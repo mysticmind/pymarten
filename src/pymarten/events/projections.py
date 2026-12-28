@@ -5,6 +5,7 @@ see `ProjectionRegistry.snapshot`.
 """
 
 import inspect
+from collections import defaultdict
 from collections.abc import Awaitable, Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import timedelta
@@ -22,7 +23,7 @@ from pymarten.events.aggregation import Aggregator, aggregator_for
 from pymarten.events.base import Projection
 from pymarten.events.explicit import ActionType, ExplicitCode, code_of_projection
 from pymarten.events.flat_tables import TableProjection
-from pymarten.events.model import Archived, Event, SyntheticEvent, without_stream
+from pymarten.events.model import Archived, Event, References, SyntheticEvent, blame, label, without_stream
 from pymarten.events.natural_keys import LookupKey, NaturalKeys, read_natural_keys
 from pymarten.events.registry import EventRegistry
 from pymarten.events.side_effects import EventSlice
@@ -57,6 +58,68 @@ class ProjectionLifecycle(Enum):
     """Later, by the async daemon: `ProjectionDaemon`, or the one in .NET."""
     LIVE = auto()
     """Only when asked for, storing nothing. For single-stream projections."""
+
+
+@dataclass(frozen=True, slots=True)
+class _Rule:
+    """How to find something in the events of one type."""
+
+    event_type: type
+    wants_metadata: bool
+    find: Callable[[Any], Any]
+    by_stream: bool = False
+
+    def __call__(self, event: Event[Any]) -> Any:  # noqa: ANN401
+        return self.find(event if self.wants_metadata else event.data)
+
+    def matches(self, event: Event[Any]) -> bool:
+        return isinstance(event.data, self.event_type)
+
+
+def _rule(event_type: Any, find: Callable[[Any], Any]) -> _Rule:  # noqa: ANN401
+    actual, wants_metadata = event_option(event_type)
+    if not isinstance(actual, type):
+        raise ConfigurationError(f"{event_type} is not an event type")
+    return _Rule(actual, wants_metadata, find)
+
+
+@dataclass(frozen=True, slots=True)
+class _Lookup:
+    """Which documents some events refer to."""
+
+    model: type[BaseModel]
+    rule: _Rule
+
+
+async def _refer(session: QuerySession, lookups: Sequence[_Lookup], events: Sequence[Event[Any]]) -> None:
+    """Attach the documents that events refer to. Each event has copies of its own, so that nobody changes those."""
+    wanted: list[tuple[Event[Any], type[BaseModel], list[DocumentId]]] = []
+    missing = defaultdict[tuple[str, type[BaseModel]], set[DocumentId]](set)
+    for event in events:
+        for lookup in lookups:
+            if lookup.rule.matches(event):
+                try:
+                    ids = [plain(id_) for id_ in dict.fromkeys(lookup.rule(event))]
+                except Exception as error:
+                    blame(error, event, f"finding the {lookup.model.__name__} for {label(event)}")
+                    raise
+                wanted.append((event, lookup.model, ids))
+                missing[event.tenant_id, lookup.model].update(ids)
+    found = dict[tuple[str, type[BaseModel], DocumentId], BaseModel]()
+    for (tenant, model), ids_of_all in missing.items():
+        reader = session if tenant == session.tenant_id else session.for_tenant(tenant)
+        for document in await reader.load_many(model, ids_of_all):
+            found[tenant, model, plain(document.id)] = document  # type: ignore[attr-defined]
+    references = defaultdict[UUID, list[References[Any]]](list)
+    for event, model, ids in wanted:
+        kind: Any = model
+        references[event.id] += [
+            References[kind](entity=known.model_copy(deep=True))
+            for id_ in ids
+            if (known := found.get((event.tenant_id, model, id_))) is not None
+        ]
+    for event in events:
+        object.__setattr__(event, "references", tuple(references[event.id]))
 
 
 class IdentityAccess(Enum):
@@ -134,11 +197,48 @@ class _AggregateProjection[T: BaseModel](Projection):
         """Like `determine_action`, for code that has to look something up."""
         raise NotImplementedError
 
+    _lookups: tuple[_Lookup, ...] = ()
+
+    def enrich_with[E](
+        self, model: type[BaseModel], event_type: type[E], rule: Callable[[E], DocumentId | None]
+    ) -> None:
+        """Look up the document that each event of this type refers to. It arrives as an event of its own::
+
+            class OrderProjection(SingleStreamProjection[Order]):
+                def __init__(self) -> None:
+                    super().__init__()
+                    self.enrich_with(Customer, OrderPlaced, lambda event: event.customer_id)
+
+                @applies
+                def on_customer(self, event: References[Customer], order: Order) -> None:
+                    order.customer_name = event.entity.name
+
+        It comes right after the event that refers to it, unless there is no such document. The daemon looks up those
+        of many events at once. In a composite projection, these can be documents that an earlier stage writes.
+        """
+        self.enrich_with_many(model, event_type, lambda event: () if (id_ := rule(event)) is None else (id_,))
+
+    def enrich_with_many[E](
+        self, model: type[BaseModel], event_type: type[E], rule: Callable[[E], Iterable[DocumentId]]
+    ) -> None:
+        """Like `enrich_with`, for events that refer to several documents. They arrive in the order of the ids."""
+        self._lookups = (*self._lookups, _Lookup(model, _rule(event_type, rule)))
+
+    @property
+    def enriched_types(self) -> list[type]:
+        return [lookup.rule.event_type for lookup in self._lookups]
+
+    async def enrich(self, session: QuerySession, events: Sequence[Event[Any]]) -> None:
+        """What `enrich_events` does, and then what `enrich_with` asks for."""
+        await self.enrich_events(session, events)
+        if self._lookups:
+            await _refer(session, self._lookups, events)
+
     async def enrich_events(self, session: QuerySession, events: Sequence[Event[Any]], /) -> None:
         """Override this to add to the data of events before they are applied, such as from other documents.
 
         The daemon calls this once for many documents, so one query can serve them all. The changes are only seen by
-        this projection. They are not stored.
+        this projection. They are not stored. To look up documents by their ids, `enrich_with` is easier.
         """
 
     def explicit_code(self) -> ExplicitCode | None:
@@ -147,7 +247,7 @@ class _AggregateProjection[T: BaseModel](Projection):
 
     @property
     def enriches(self) -> bool:
-        return type(self).enrich_events is not _AggregateProjection.enrich_events
+        return bool(self._lookups) or type(self).enrich_events is not _AggregateProjection.enrich_events
 
     async def raise_side_effects(self, session: DocumentSession, changes: EventSlice[T], /) -> None:
         """Override this to append events, publish messages or store other documents when a document was built::
@@ -201,29 +301,6 @@ class SingleStreamProjection[T: BaseModel](_AggregateProjection[T]):
     The methods follow the rules of self-aggregating models, except that the aggregate comes after the event. You can
     also override one method for all events; see `evolve` and `determine_action`.
     """
-
-
-@dataclass(frozen=True, slots=True)
-class _Rule:
-    """How to find something in the events of one type."""
-
-    event_type: type
-    wants_metadata: bool
-    find: Callable[[Any], Any]
-    by_stream: bool = False
-
-    def __call__(self, event: Event[Any]) -> Any:  # noqa: ANN401
-        return self.find(event if self.wants_metadata else event.data)
-
-    def matches(self, event: Event[Any]) -> bool:
-        return isinstance(event.data, self.event_type)
-
-
-def _rule(event_type: Any, find: Callable[[Any], Any]) -> _Rule:  # noqa: ANN401
-    actual, wants_metadata = event_option(event_type)
-    if not isinstance(actual, type):
-        raise ConfigurationError(f"{event_type} is not an event type")
-    return _Rule(actual, wants_metadata, find)
 
 
 @dataclass(frozen=True, slots=True)
@@ -839,7 +916,8 @@ class ProjectionRegistry:
                         model,
                         projection,
                         code=projection.explicit_code(),
-                        enrich=projection.enrich_events if projection.enriches else None,
+                        enrich=projection.enrich if projection.enriches else None,
+                        enriched_types=projection.enriched_types,
                     ),
                     lifecycle,
                     grouping,
@@ -866,6 +944,11 @@ class ProjectionRegistry:
         self, source: AggregateSource[Any], projection: Projection | None, *, synthetic: bool
     ) -> AggregateSource[Any]:
         model = source.aggregate_type
+        lookups = projection._lookups if isinstance(projection, _AggregateProjection) else ()
+        referred: list[Any] = [lookup.model for lookup in lookups]
+        for kind in source.aggregator.referenced_types:
+            if not any(issubclass(References[each], kind) for each in referred):  # type: ignore[valid-type]
+                raise ConfigurationError(f"{source.name} receives {kind.__name__}, but no enrich_with() looks it up")
         _check_version(source.name, source.version)
         if source.lifecycle is ProjectionLifecycle.ASYNC:
             _check_start(source.name, source, source.start_from)

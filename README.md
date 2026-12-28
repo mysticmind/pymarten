@@ -419,6 +419,20 @@ This is `evolve` as before, for when the state should not know its events. Overr
 a session, `enrich_events` to do that for many documents at once, or `determine_action` for documents that are
 soft-deleted and can come back.
 
+Events often refer to other documents. Say how, and these arrive as events of their own, looked up with one query for
+many events:
+
+```python
+class OrderProjection(SingleStreamProjection[Order]):
+    def __init__(self) -> None:
+        super().__init__()
+        self.enrich_with(Customer, OrderPlaced, lambda event: event.customer_id)
+
+    @applies
+    def on_customer(self, event: References[Customer], order: Order) -> None:
+        order.customer_name = event.entity.name
+```
+
 With the `ASYNC` lifecycle, a daemon writes the documents. Run it in the background, in as many processes as you like:
 
 ```python

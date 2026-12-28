@@ -53,8 +53,8 @@ A method that returns an aggregate replaces the current one, which suits frozen 
 """
 
 import inspect
-from collections.abc import Awaitable, Callable, Iterable, Sequence
-from dataclasses import dataclass
+from collections.abc import Awaitable, Callable, Iterable, Iterator, Sequence
+from dataclasses import dataclass, replace
 from functools import cache, partial
 from types import NoneType
 from typing import TYPE_CHECKING, Any
@@ -64,7 +64,7 @@ from pydantic import BaseModel, ValidationError
 from pymarten.documents.mapping import as_declared, plain
 from pymarten.errors import ConfigurationError
 from pymarten.events.explicit import ExplicitCode, Outcome, code_of_model
-from pymarten.events.model import Compacted, Event, blame, label
+from pymarten.events.model import Compacted, Event, References, blame, label
 from pymarten.events.signatures import Signature, signature_of
 
 if TYPE_CHECKING:
@@ -111,6 +111,13 @@ def _find(handlers: _Handlers, event: Event[Any]) -> _Handler | None:
     return next((handlers[base] for base in type(event.data).__mro__ if base in handlers), None)
 
 
+def _with_references(events: Iterable[Event[Any]]) -> Iterator[Event[Any]]:
+    for event in events:
+        yield event
+        for reference in event.references:
+            yield replace(event, data=reference, references=())
+
+
 def _swapped(method: Callable[..., Any], projection: object, extra: int) -> Callable[..., Any]:
     if extra:
         return lambda aggregate, event: method(projection, event, aggregate)
@@ -127,6 +134,7 @@ class Aggregator[T: BaseModel]:
         *,
         code: ExplicitCode | None = None,
         enrich: Enrichment | None = None,
+        enriched_types: Sequence[type] = (),
     ) -> None:
         self._type = aggregate_type
         self.compacted: type[BaseModel] = Compacted[aggregate_type]  # type: ignore[valid-type]
@@ -135,6 +143,8 @@ class Aggregator[T: BaseModel]:
         self._apply: _Handlers = {}
         self._delete: _Handlers = {}
         self._enrich = enrich
+        self._enriched_types = tuple(enriched_types)
+        """The types of events that refer to other documents. They matter even if nothing else handles them."""
         self._code = code_of_model(aggregate_type) if projection is None else code
         if projection is None:
             self._read_aggregate(aggregate_type)
@@ -183,14 +193,23 @@ class Aggregator[T: BaseModel]:
     @property
     def handled_types(self) -> list[type]:
         """Everything the aggregate is built from. This can be a base class of events."""
+        return [kind for kind in self._handled() if not issubclass(kind, References)]
+
+    @property
+    def referenced_types(self) -> list[type]:
+        """The `References` it receives."""
+        return [kind for kind in self._handled() if issubclass(kind, References)]
+
+    def _handled(self) -> dict[type, None]:
         code = self._code.handled if self._code is not None else ()
-        return list(dict.fromkeys([self.compacted, *self._create, *self._apply, *self._delete, *code]))
+        kinds = [self.compacted, *self._create, *self._apply, *self._delete, *code, *self._enriched_types]
+        return dict.fromkeys(kinds)
 
     def handles(self, event: Event[Any]) -> bool:
         """Whether this event can change the aggregate."""
         if self._code is not None and self._code.handles(event):
             return True
-        return isinstance(event.data, self.compacted) or any(
+        return isinstance(event.data, (self.compacted, *self._enriched_types)) or any(
             _find(handlers, event) for handlers in (self._create, self._apply, self._delete)
         )
 
@@ -236,6 +255,8 @@ class Aggregator[T: BaseModel]:
         if not enriched and self._enrich is not None:
             events = list(events)
             await self.enrich(session, events)
+        if self._enriched_types:
+            events = _with_references(events)
         aggregate = start
         if self._code is None:
             for event in events:

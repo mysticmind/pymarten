@@ -12,6 +12,7 @@ from uuid import UUID, uuid4
 
 import psycopg
 import pytest
+from psycopg.conninfo import make_conninfo
 from pydantic import BaseModel
 
 from pymarten import (
@@ -24,6 +25,7 @@ from pymarten import (
     DocumentStore,
     Event,
     EventProjection,
+    EventRange,
     EventSlice,
     MultiStreamProjection,
     ProjectionLifecycle,
@@ -37,6 +39,8 @@ from pymarten import (
     fields,
     projects,
 )
+from pymarten.events import daemon
+from pymarten.events.daemon import ProjectionDaemon
 from tests.database import MartenDatabases
 
 INLINE, ASYNC = ProjectionLifecycle.INLINE, ProjectionLifecycle.ASYNC
@@ -752,12 +756,10 @@ async def test_what_cannot_be_applied(open_store: OpenStore, fails: str) -> None
 
     async with store.projection_daemon(QUICK) as daemon:
         async with asyncio.timeout(20):
-            while not daemon.failures:  # noqa: ASYNC110
+            while (progress := await store.progress_of(Copies)) is None or progress.status != "Paused":  # noqa: ASYNC110
                 await asyncio.sleep(0.02)
+        assert progress.sequence == 0
         assert [type(failure) for failure in daemon.failures.values()] == [error]
-        progress = await store.progress_of(Copies)
-        assert progress is not None
-        assert (progress.sequence, progress.status) == (0, "Paused")
         async with store.lightweight_session() as session:
             session.delete(Mail, stream)
             await session.save_changes()
@@ -792,3 +794,79 @@ async def test_a_rebuild_with_gaps_from_the_start(open_store: OpenStore, *, runn
     totals = {id_: account.total for id_, account in (await every(store, Account)).items()}
     assert totals == left | {streams[9]: 0}
     assert set(await every(store, Name)) == set(left)
+
+
+# Rare events
+
+
+@pytest.fixture
+def slow_loads(monkeypatch: pytest.MonkeyPatch) -> list[tuple[int, int]]:
+    """Loading takes as long as in a store with thousands of times as many events. Returns the ranges loaded."""
+    ranges = list[tuple[int, int]]()
+    load = ProjectionDaemon._load
+
+    async def note(*args: Any, **settings: Any) -> EventRange:  # noqa: ANN401
+        page = await load(*args, **settings)
+        ranges.append((page.sequence_floor, page.sequence_ceiling))
+        return page
+
+    slowly = "\nwhere (select pg_sleep(least(%(up_to)s - %(after)s, 10000) * 0.0006) is not null) and "
+    monkeypatch.setattr(daemon, "_LOAD", daemon._LOAD.replace("\nwhere ", slowly))
+    monkeypatch.setattr(ProjectionDaemon, "_load", note)
+    return ranges
+
+
+@pytest.mark.baseline(
+    "DaemonTests.event_loader_regressions.bare_statement_timeout_is_still_recognized",
+    "DaemonTests.skip_ahead_regressions.skipping_ahead_still_returns_the_matching_events",
+    "DaemonTests.skip_ahead_regressions.window_step_ceiling_never_exceeds_the_window_it_scanned",
+    "DaemonTests.skip_ahead_regressions.the_next_pass_picks_up_the_events_above_the_first_window",
+    "DaemonTests.skip_ahead_regressions.exhausting_the_whole_range_still_reports_the_high_water_mark",
+    "DaemonTests.skip_ahead_regressions.page_floor_is_the_requested_floor",
+    "DaemonTests.skip_ahead_regressions.a_page_with_no_match_at_all_also_reports_the_requested_floor",
+)
+@pytest.mark.parametrize("way", ["catch up", "rebuild", "background"])
+async def test_rare_events_among_too_many(
+    marten_databases: MartenDatabases, slow_loads: list[tuple[int, int]], way: str
+) -> None:
+    options = StoreOptions(auto_create=AutoCreate.CREATE_ONLY)
+    conninfo = marten_databases.new(options)
+    store = DocumentStore(make_conninfo(conninfo, options="-c statement_timeout=1000"), options)
+    store.projections.add(Names(), ASYNC)
+    async with store:
+        store.events.register(Unrelated)
+        first, last = uuid4(), uuid4()
+        await append(
+            store, (first, [Opened(name="first")]), (uuid4(), [Unrelated()] * 2997), (last, [Opened(name="l")])
+        )
+        projections = store.projection_daemon(replace(QUICK, batch_size=100))
+        if way == "background":
+            async with projections:
+                await store.wait_for_non_stale_projection_data(SOON)
+        else:
+            await (projections.catch_up() if way == "catch up" else projections.rebuild(Names))
+        assert set(await every(store, Name)) == {first, last}
+        # Nothing is left out or repeated, and each page says how far it has looked.
+        assert slow_loads == [(start, min(start + 299, 2999)) for start in range(0, 2999, 299)]
+        progress = await store.progress_of(Names)
+        assert progress is not None
+        assert progress.sequence == 2999
+
+
+@pytest.mark.baseline("DaemonTests.event_loader_regressions.unrelated_exception_is_not_a_timeout")
+@pytest.mark.parametrize("error", [psycopg.errors.QueryCanceled, psycopg.errors.InsufficientPrivilege])
+async def test_other_reasons_not_to_load(
+    open_store: OpenStore, monkeypatch: pytest.MonkeyPatch, error: type[psycopg.Error]
+) -> None:
+    """Such as when even the smallest page takes too long."""
+    store = await open_store((Names(), ASYNC))
+    await append(store, (uuid4(), [Opened(name="a")] * 20))
+    code = "query_canceled" if error is psycopg.errors.QueryCanceled else "insufficient_privilege"
+    async with await psycopg.AsyncConnection.connect(store._conninfo, autocommit=True) as connection:
+        await connection.execute(
+            "create function refuse(bigint) returns boolean language plpgsql as"
+            f" $$ begin raise exception 'no' using errcode = '{code}'; end $$".encode()
+        )
+    monkeypatch.setattr(daemon, "_LOAD", daemon._LOAD.replace("\nwhere ", "\nwhere refuse(e.seq_id) and "))
+    with pytest.raises(error):
+        await store.projection_daemon(replace(QUICK, batch_size=5)).catch_up()

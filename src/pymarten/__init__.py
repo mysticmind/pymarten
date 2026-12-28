@@ -83,6 +83,7 @@ from pymarten.events.model import (
     NewEvent,
     PendingAppend,
     ProjectionDeleted,
+    References,
     StreamState,
     Updated,
 )
@@ -293,6 +294,7 @@ __all__ = [
     "QuerySession",
     "RangePartitions",
     "RecentlyUsedAggregates",
+    "References",
     "RewriteCursor",
     "RewriteProgress",
     "RollingPartitions",
