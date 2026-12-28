@@ -9,6 +9,7 @@ from sqlalchemy.schema import CreateIndex, CreateTable
 
 from pymarten.errors import SchemaMismatchError
 from pymarten.options import AutoCreate, StoreOptions
+from pymarten.partitioning import Hypertable
 from pymarten.schema.creation import table_exists
 from pymarten.schema.migration import SchemaPart, bring_up_to_date, extension_object
 from pymarten.schema.snapshot import TEMPORARY
@@ -33,7 +34,7 @@ class Vector(sa.types.UserDefinedType[Any]):
         return f"{extension_object('vector', 'vector')}({self.dimensions:d})"
 
 
-def flat_table(table: sa.Table) -> SchemaPart:
+def flat_table(table: sa.Table, hypertable: Hypertable | None = None) -> SchemaPart:
     table = table.to_metadata(sa.MetaData(), schema=TEMPORARY)
     if table.primary_key.name is None:
         # The name that .NET would give it, and uses.
@@ -45,15 +46,18 @@ def flat_table(table: sa.Table) -> SchemaPart:
     return SchemaPart(
         tuple(str(statement.compile(dialect=dialect)) for statement in statements),
         table=table.name,
+        hypertable=(hypertable.field, hypertable) if hypertable else None,
         extensions=frozenset({"vector"} if any(isinstance(column.type, Vector) for column in table.columns) else ()),
     )
 
 
-async def open_flat_table(connection: AsyncConnection[Any], table: sa.Table, options: StoreOptions) -> None:
+async def open_flat_table(
+    connection: AsyncConnection[Any], table: sa.Table, options: StoreOptions, hypertable: Hypertable | None = None
+) -> None:
     """Find the table, create or update it if the options allow, and check that it has the columns it should."""
     schema = table.schema or options.schema
     if options.auto_create is not AutoCreate.CREATE_ONLY or not await table_exists(connection, schema, table.name):
-        await bring_up_to_date(connection, schema, [flat_table(table)], options.auto_create)
+        await bring_up_to_date(connection, schema, [flat_table(table, hypertable)], options.auto_create)
     found = dict(await (await connection.execute(sql.SQL(_COLUMNS), (schema, table.name))).fetchall())
     if not found:
         raise SchemaMismatchError(

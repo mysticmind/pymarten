@@ -4,7 +4,7 @@ PostgreSQL does the comparison: what the store needs is created among the tempor
 in the same way as what is there, and undone.
 """
 
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any
 
@@ -13,8 +13,9 @@ from psycopg import AsyncConnection, sql
 
 from pymarten.errors import SchemaMigrationError, SchemaMismatchError
 from pymarten.options import AutoCreate
-from pymarten.partitioning import PartitionOwner
+from pymarten.partitioning import Hypertable, PartitionOwner
 from pymarten.row_security import POLICY
+from pymarten.schema import hypertables
 from pymarten.schema.parameters import written
 from pymarten.schema.partitions import BY_ARCHIVED, BY_TENANT, EVENT_TABLES, listed_values
 from pymarten.schema.snapshot import (
@@ -70,6 +71,8 @@ class SchemaPart:
     """Those of several tables that have partitions for the tenants that are registered."""
     ignored_indexes: frozenset[str] = frozenset()
     references: tuple[Reference, ...] = ()
+    hypertable: tuple[str, Hypertable] | None = None
+    """The column with the time, if TimescaleDB is to split the table."""
     extensions: frozenset[str] = frozenset()
     """Those that the statements need. They name their objects with `extension_object`."""
 
@@ -145,6 +148,7 @@ async def plan(
             references = await _describe_references(connection, schema, parts)
             missing = from_nothing or oid is None
             actual = Snapshot() if missing else await take_snapshot(connection, oid, move_to=quoted, like=wanted)
+            timescale = await _timescale(connection, schema, parts, from_nothing=from_nothing)
             pairs = "select format_type(castsource, null), format_type(casttarget, null) from pg_cast"
             casts = frozenset(await (await connection.execute(pairs)).fetchall())
     except psycopg.errors.InsufficientPrivilege as error:
@@ -159,6 +163,7 @@ async def plan(
         parts,
         creates_only=auto_create is AutoCreate.CREATE_ONLY,
     )
+    converts = False
     obstacles = {
         name: reasons
         for name, table in wanted.tables.items()
@@ -174,13 +179,27 @@ async def plan(
         for name, statement in part.fills.items()
         if name not in actual.tables and name in wanted.tables
     ]
+    conversions, views = [], []
+    for part in parts:
+        if part.table is None or part.hypertable is None or timescale is None:
+            continue
+        column, options = part.hypertable
+        is_new = part.table not in actual.tables or part.table in replaced
+        if is_new or (part.table not in timescale.tables and auto_create is not AutoCreate.CREATE_ONLY):
+            conversions += hypertables.convert(part.table, column, options, timescale.functions)
+        added = [view for view in options.aggregates if is_new or view.name not in timescale.views]
+        conversions += [hypertables.create_view(part.table, column, view, timescale.functions) for view in added]
+        views += [rename_schema(hypertables.drop_view(view), quoted) for view in added]
+        converts = converts or (bool(conversions) and not is_new)
+    updates += [rename_schema(statement, quoted) for statement in conversions]
     if missing and updates:
         updates.insert(0, f"create schema if not exists {quoted}")
     updates[:0] = extensions
     return Migration(
         updates=tuple(updates),
-        rollbacks=tuple(_Changes(quoted, wanted, actual, replaced).statements()),
-        creates_only=all(actual.tables[name] == wanted.tables[name] for name in actual.tables)
+        rollbacks=(*views, *_Changes(quoted, wanted, actual, replaced).statements()),
+        creates_only=not converts
+        and all(actual.tables[name] == wanted.tables[name] for name in actual.tables)
         and all(wanted.functions.get(signature) == function for signature, function in actual.functions.items()),
         obstacles=tuple(
             f"{schema}.{name}: {reason}"
@@ -191,12 +210,37 @@ async def plan(
     )
 
 
+@dataclass(frozen=True, slots=True)
+class _Timescale:
+    functions: str
+    """The schema of the extension."""
+    tables: Collection[str]
+    views: Collection[str]
+
+
+async def _timescale(
+    connection: AsyncConnection[Any], schema: str, parts: Sequence[SchemaPart], *, from_nothing: bool
+) -> _Timescale | None:
+    if not any(part.hypertable for part in parts):
+        return None
+    query = (
+        "select quote_ident(nspname) from pg_extension join pg_namespace n on n.oid = extnamespace where extname = %s"
+    )
+    [[functions]] = await (await connection.execute(query, (hypertables.EXTENSION,))).fetchall()
+    tables, views = ((), ()) if from_nothing else await hypertables.existing(connection, schema)
+    return _Timescale(functions, tables, views)
+
+
 async def _with_extensions(
     connection: AsyncConnection[Any], parts: Sequence[SchemaPart], *, from_nothing: bool
 ) -> tuple[Sequence[SchemaPart], list[str]]:
     """Create the extensions that are missing. Returns the parts with the schemas of all, and what created them."""
     created = []
-    for extension in sorted(frozenset[str]().union(*(part.extensions for part in parts))):
+    for extension in sorted(
+        frozenset[str]().union(
+            *(part.extensions for part in parts), {hypertables.EXTENSION for part in parts if part.hypertable}
+        )
+    ):
         query = "select quote_ident(nspname) from pg_extension join pg_namespace n on n.oid = extnamespace"
         find = f"{query} where extname = %s"
         found = await (await connection.execute(find, (extension,))).fetchone()
@@ -675,9 +719,14 @@ class _Changes:
             if found and key in afresh:
                 statements.append(f"{alter} drop column {column.name}")
             if found is None or key in afresh:
-                statements.append(f"{alter} add column {column.definition}")
+                # Rows that exist only get their value after that.
+                is_late = column.required and column.refill is not None
+                first = replace(column, required=False) if is_late else column
+                statements.append(f"{alter} add column {first.definition}")
                 if column.refill:
                     statements.append(f"update {self._table(new)} set {column.name} = {column.refill}")
+                if is_late:
+                    statements.append(f"{alter} alter column {column.name} set not null")
             elif found.type != column.type:
                 statements += self._change_type(alter, found, column)
 

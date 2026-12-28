@@ -23,6 +23,7 @@ from pymarten.documents.patching import Patch
 from pymarten.documents.query import Query, Reader, check_tenant, table_clause
 from pymarten.documents.storage import (
     DocumentId,
+    assign_number,
     has_numeric_id,
     known_version,
     remember_version,
@@ -79,6 +80,17 @@ class DeleteDocument:
 
 
 @dataclass(slots=True)
+class CheckVersion:
+    """Fails if a document has changed or is gone. Nothing else can change it until the transaction ends."""
+
+    model: type[BaseModel]
+    id: DocumentId
+    expected: UUID | int
+    tenant: str = field(default="", init=False)
+    """The tenant of the session that made the change."""
+
+
+@dataclass(slots=True)
 class DeleteWhere:
     query: Query[Any]
     model: type[BaseModel]
@@ -103,7 +115,7 @@ class RunSql:
     statement: Template
 
 
-type DocumentChange = WriteDocument | DeleteDocument | DeleteWhere | PatchWhere
+type DocumentChange = WriteDocument | DeleteDocument | CheckVersion | DeleteWhere | PatchWhere
 type Change = DocumentChange | RunSql
 
 
@@ -182,7 +194,7 @@ class DocumentChanges:
     def assign_id(self, document: BaseModel) -> None:
         mapping = self._reader.storage.registry.mapping_for(type(document))
         current = mapping.id_of(document)
-        if has_numeric_id(mapping):
+        if has_numeric_id(mapping) or mapping.identity_key:
             return  # Reserving a number needs the database, so that waits for the save.
         if mapping.id_type == "uuid" and (current is None or current == UUID(int=0)):
             set_id(mapping, document, uuid7())
@@ -196,10 +208,8 @@ class DocumentChanges:
                 continue
             table = await self._reader.storage.table(_model(change))
             check_tenant(self._reader.storage.options, table.mapping, change.tenant)
-            if isinstance(change, WriteDocument) and has_numeric_id(table.mapping):
-                current = table.mapping.id_of(change.document)
-                if current is None or current <= 0:
-                    set_id(table.mapping, change.document, await self._reader.storage.next_id(table.mapping))
+            if isinstance(change, WriteDocument):
+                await assign_number(self._reader.storage, table.mapping, change.document)
 
     async def flush(self, connection: AsyncConnection[Any]) -> None:
         """Write the changes in the caller's transaction."""
@@ -218,7 +228,9 @@ class DocumentChanges:
         for (_, model), group in groupby(pending, key=_kind):
             if model is None:
                 for change in group:
-                    if isinstance(change, DeleteWhere):
+                    if isinstance(change, CheckVersion):
+                        await self._check_version(cursor, change)
+                    elif isinstance(change, DeleteWhere):
                         await self._delete_where(cursor, change)
                     elif isinstance(change, PatchWhere) and change.patch:
                         await self._patch(cursor, change)
@@ -262,7 +274,7 @@ class DocumentChanges:
             document_id = None
             if isinstance(change, WriteDocument):
                 document_id = self.id_of(change.document)
-            elif isinstance(change, DeleteDocument):
+            elif isinstance(change, DeleteDocument | CheckVersion):
                 document_id = plain(change.id)
             before = since[root] if document_id is None else [last.get((root, key), i) for key in (document_id, None)]
             for other in before:
@@ -271,6 +283,8 @@ class DocumentChanges:
                 since[root] = []
             last[root, document_id] = i
             since[root].append(i)
+            if isinstance(change, CheckVersion):
+                continue
             # What it needs is written first, and deleted last.
             for other_type in needs[root]:
                 if not deletes:
@@ -379,6 +393,12 @@ class DocumentChanges:
                 return None
             value = plain(getattr(value, name, None))  # It may be a field of another subclass.
         return self._reader.storage.serializer.enum_value(value) if isinstance(value, Enum) else value
+
+    async def _check_version(self, cursor: AsyncCursor[Any], change: CheckVersion) -> None:
+        table = await self._reader.storage.table(change.model)
+        await cursor.execute(table.check, {"id": change.id, "tenant": change.tenant, "expected": change.expected})
+        if await cursor.fetchone() is None:
+            raise DocumentVersionError(change.model, change.id)
 
     async def _delete_where(self, cursor: AsyncCursor[Any], change: DeleteWhere) -> None:
         table = await self._reader.storage.table(change.model)
@@ -515,7 +535,7 @@ def _kind(change: Change) -> tuple[object, type[BaseModel] | None]:
             return change.write, type(change.document)
         case DeleteDocument():
             return ("delete", change.hard), change.model
-        case DeleteWhere() | PatchWhere() | RunSql():
+        case CheckVersion() | DeleteWhere() | PatchWhere() | RunSql():
             return "one by one", None
 
 

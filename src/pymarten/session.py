@@ -15,6 +15,7 @@ from pydantic import BaseModel
 
 from pymarten.connection import SessionConnection
 from pymarten.documents.changes import (
+    CheckVersion,
     DeleteDocument,
     DeleteWhere,
     Deletion,
@@ -358,6 +359,47 @@ class DocumentSession(QuerySession):
     def hard_delete(self, target: BaseModel | type[BaseModel], document_id: DocumentId | None = None, /) -> None:
         """Remove a document, even if its type uses soft deletes."""
         self._delete(self._deletion(target, document_id, hard=True))
+
+    @overload
+    def delete_expected_version(self, document: BaseModel, version: UUID | int, /) -> None: ...
+    @overload
+    def delete_expected_version(
+        self, model: type[BaseModel], document_id: DocumentId, version: UUID | int, /
+    ) -> None: ...
+    def delete_expected_version(self, target: BaseModel | type[BaseModel], *given: Any) -> None:
+        """Delete a document only if it is still at this version or revision::
+
+            session.delete_expected_version(order, version)
+            session.delete_expected_version(Order, order_id, version)
+
+        Otherwise, or if it is gone already, `save_changes` fails with `ConcurrencyError`.
+        """
+        self._check_version(target, *given)
+        self.delete(target, *given[:-1])
+
+    @overload
+    def assert_expected_version(self, document: BaseModel, version: UUID | int, /) -> None: ...
+    @overload
+    def assert_expected_version(
+        self, model: type[BaseModel], document_id: DocumentId, version: UUID | int, /
+    ) -> None: ...
+    def assert_expected_version(self, target: BaseModel | type[BaseModel], *given: Any) -> None:
+        """Save the other changes only if a document that they depend on is still at this version or revision.
+
+        Otherwise, or if it is gone, `save_changes` fails with `ConcurrencyError`. The document itself is not changed.
+        """
+        self._check_version(target, *given)
+
+    def _check_version(self, target: BaseModel | type[BaseModel], *given: DocumentId) -> None:
+        *document_id, version = given
+        deletion = self._deletion(target, document_id[0] if document_id else None, hard=False)
+        concurrency = self._reader.storage.registry.mapping_for(deletion.model).concurrency
+        expected = {Concurrency.OPTIMISTIC: UUID, Concurrency.REVISIONS: int}.get(concurrency)
+        if expected is None:
+            raise ConfigurationError(f"{deletion.model.__name__} is not registered with `concurrency`")
+        if not isinstance(version, expected) or not isinstance(version, UUID | int):
+            raise ConfigurationError(f"versions of {deletion.model.__name__} are of type {expected.__name__}")
+        self._changes.add(CheckVersion(deletion.model, deletion.id, version))
 
     def _delete(self, deletion: DeleteDocument) -> None:
         self._changes.add(deletion)

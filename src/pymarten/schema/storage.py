@@ -320,5 +320,7 @@ class MartenStorage:
                 continue
             for member in members_of(runnable):
                 if isinstance(member, TableProjection):
-                    schemas.setdefault(member.table.schema or options.schema, []).append(flat_table(member.table))
+                    schemas.setdefault(member.table.schema or options.schema, []).append(
+                        flat_table(member.table, member.hypertable)
+                    )
         return schemas

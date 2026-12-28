@@ -2,7 +2,7 @@
 
 import re
 from collections.abc import Callable, Collection, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import KW_ONLY, dataclass
 from datetime import UTC, datetime, timedelta
 from enum import Enum
 from itertools import pairwise
@@ -12,6 +12,7 @@ from pymarten.errors import ConfigurationError
 from pymarten.metadata import Metadata
 
 _SUFFIX = re.compile(r"[a-z0-9_]+")
+_LONGEST_NAME = 63
 
 
 class PartitionOwner(Enum):
@@ -222,7 +223,74 @@ class ManagedTenantPartitions:
     """The schema with that table. By default, it is that of the store."""
 
 
-type Partitions = ListPartitions | RangePartitions | HashPartitions | RollingPartitions | ManagedTenantPartitions
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ContinuousAggregate:
+    """A view with totals for each stretch of time, which TimescaleDB keeps up to date.
+
+    It is empty at first. Decide yourself when it is refreshed, with `add_continuous_aggregate_policy` of TimescaleDB.
+    """
+
+    name: str
+    """The view. It is in the same schema as the table."""
+    every: str
+    """How long each stretch is, such as ``1 hour``. The column `bucket` tells when it starts."""
+    select: str
+    """The totals in SQL, such as ``avg(value) as average, max(value) as highest``."""
+    group_by: str | None = None
+    """More columns to keep apart, such as ``sensor_id``. The view has them too."""
+
+    def __post_init__(self) -> None:
+        if not _SUFFIX.fullmatch(self.name) or len(self.name) > _LONGEST_NAME:
+            raise ConfigurationError(
+                f"{self.name!r} cannot be the name of a view; use lower-case letters, digits and _"
+            )
+        if not self.every.strip() or not self.select.strip():
+            raise ConfigurationError(f"the view {self.name} needs `every` and `select`")
+
+
+@dataclass(frozen=True, slots=True)
+class Hypertable:
+    """A table that TimescaleDB splits by time, for many records that are added and hardly ever changed::
+
+        store.documents.register(
+            Reading, partition_by=Hypertable("taken_at", chunk=timedelta(days=1), retain_for=timedelta(days=365))
+        )
+
+    The time must not change, and there can be no document without one. Like .NET, this makes no index for it; add an
+    `Index` if you query by time within the parts. A `FlatTableProjection` can have a `hypertable`
+    too, if the time is its key. `compress_after` and `retain_for` only have an effect when the table is converted.
+    """
+
+    owner: ClassVar = PartitionOwner.STORE
+    field: str
+    """The field of the document, or the column of the projection, with the time."""
+    _: KW_ONLY
+    chunk: timedelta | None = None
+    """How much time each part of the table covers. TimescaleDB takes seven days by default."""
+    compress_after: timedelta | None = None
+    """How old a part has to be to be compressed."""
+    segment_by: Sequence[str] = ()
+    """The columns by which compressed rows are grouped."""
+    compress_order_by: str | None = None
+    """The order of compressed rows in SQL. The latest come first by default."""
+    retain_for: timedelta | None = None
+    """How old a part has to be to be dropped, with all that is in it."""
+    aggregates: Sequence[ContinuousAggregate] = ()
+
+    def __post_init__(self) -> None:
+        for given in (self.chunk, self.compress_after, self.retain_for):
+            if given is not None and given < timedelta(seconds=1):
+                raise ConfigurationError("a hypertable cannot have parts of less than a second")
+        if self.compress_after is None and (self.segment_by or self.compress_order_by):
+            raise ConfigurationError("a hypertable needs `compress_after` for the other settings of compression")
+        names = [aggregate.name for aggregate in self.aggregates]
+        if len(set(names)) < len(names):
+            raise ConfigurationError("two aggregates of a hypertable have the same name")
+
+
+type Partitions = (
+    ListPartitions | RangePartitions | HashPartitions | RollingPartitions | ManagedTenantPartitions | Hypertable
+)
 
 
 def _check_names(names: Collection[str]) -> None:

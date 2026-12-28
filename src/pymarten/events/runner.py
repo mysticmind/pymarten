@@ -76,7 +76,7 @@ async def open_tables(storage: DocumentStorage, projection: Runnable) -> None:
     """Create or check the tables a projection writes to. This cannot be done within its transaction."""
     for member in members_of(projection):
         if isinstance(member, TableProjection):
-            await storage.flat_table(member.table)
+            await storage.flat_table(member.table, member.hypertable)
         for model in member.teardown_documents():
             await storage.table(model)
 

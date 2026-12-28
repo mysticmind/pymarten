@@ -133,6 +133,24 @@ class LateEventDetection:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class Hilo:
+    """How numeric ids are assigned: in blocks that each process reserves in the table `mt_hilo`.
+
+    Every store on the same database must have the same settings, also in .NET, or the same id could be assigned twice.
+    """
+
+    max_lo: int = 1000
+    """How many ids there are in a block."""
+    sequence_name: str | None = None
+    """What the ids are counted under. It is the name of the document class by default, so types that share this name
+    share their ids."""
+
+    def __post_init__(self) -> None:
+        if self.max_lo < 1:
+            raise ConfigurationError("a block needs at least one id")
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class StoreOptions:
     schema: str = "public"
     stream_identity: StreamIdentity = StreamIdentity.GUID
@@ -215,6 +233,8 @@ class StoreOptions:
         default_factory=RecentlyUsedAggregates, compare=False, repr=False
     )
     """Where `store.events.cache_for_writing` keeps aggregates. By default, these are the 1000 last used ones."""
+    hilo: Hilo = field(default_factory=Hilo)
+    """How numeric ids are assigned, for document types that do not say otherwise."""
     telemetry: TelemetryOptions = field(default_factory=TelemetryOptions)
     """What to report to OpenTelemetry, if the application has set it up."""
     late_events: LateEventDetection | None = None

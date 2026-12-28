@@ -17,6 +17,7 @@ from pymarten.documents.mapping import BINARY_COLUMN, DocumentMapping, DocumentR
 from pymarten.documents.table import DocumentTable, open_table
 from pymarten.errors import ConfigurationError
 from pymarten.options import StoreOptions
+from pymarten.partitioning import Hypertable
 from pymarten.schema.flat_tables import open_flat_table
 from pymarten.schema.natural_keys import open_key_table
 from pymarten.schema.slice_index import open_slice_index
@@ -28,14 +29,12 @@ type DocumentId = UUID | str | int | date | RootModel[Any]
 _VERSION = "__pymarten_version__"
 """Where a document keeps the version it was loaded with, next to its fields but not one of them."""
 
-_BLOCK = 1000
-"""How many numeric ids are reserved at once: `MaxLo` in .NET, which must use the same number."""
-
 
 class _Sequence:
     """Hands out numeric ids from blocks that are reserved in `mt_hilo`, as .NET does."""
 
-    def __init__(self) -> None:
+    def __init__(self, block: int) -> None:
+        self._block = block
         self._lock = asyncio.Lock()
         self._next = 0
         self._end = 0
@@ -47,7 +46,7 @@ class _Sequence:
                 async with await AsyncConnection.connect(conninfo) as connection:
                     query = psycopg.sql.SQL("select {}(%s)").format(psycopg.sql.Identifier(schema, "mt_get_next_hi"))
                     [[block]] = await (await connection.execute(query, (entity,))).fetchall()
-                self._next, self._end = block * _BLOCK + 1, (block + 1) * _BLOCK + 1
+                self._next, self._end = block * self._block + 1, (block + 1) * self._block + 1
             self._next += 1
             return self._next - 1
 
@@ -101,12 +100,12 @@ class DocumentStorage:
         self._key_tables.clear()
         self._slice_indexes.clear()
 
-    async def flat_table(self, table: sa.Table) -> None:
+    async def flat_table(self, table: sa.Table, hypertable: Hypertable | None = None) -> None:
         """Create or check the table of a projection, when it is first needed."""
         async with self._lock:
             if table not in self._flat_tables:
                 async with await AsyncConnection.connect(self._conninfo) as connection:
-                    await open_flat_table(connection, table, self.options)
+                    await open_flat_table(connection, table, self.options, hypertable)
                 self._flat_tables.add(table)
 
     async def key_table(self, name: str, column_type: str) -> None:
@@ -128,20 +127,21 @@ class DocumentStorage:
                 self._slice_indexes.add(name)
 
     async def next_id(self, mapping: DocumentMapping[Any]) -> int:
-        entity = mapping.root.__name__
-        sequence = self._sequences.setdefault(entity, _Sequence())
+        entity = mapping.sequence_name
+        # As in .NET, the first type decides for all that share a sequence.
+        sequence = self._sequences.setdefault(entity, _Sequence(mapping.hilo.max_lo))
         return await sequence.next(self._conninfo, self.options.schema, entity)
 
     async def raise_next_id(self, mapping: DocumentMapping[Any], floor: int) -> None:
         """Only assign numeric ids above `floor` from now on. Other processes first use up what they have reserved."""
         # This makes sure that there is a row to change.
         await self.next_id(mapping)
-        entity = mapping.root.__name__
+        entity = mapping.sequence_name
         query = psycopg.sql.SQL("update {} set hi_value = greatest(hi_value, %s) where entity_name = %s")
         async with await AsyncConnection.connect(self._conninfo) as connection:
             table = psycopg.sql.Identifier(self.options.schema, "mt_hilo")
             # As in .NET, the next block is the one after this.
-            await connection.execute(query.format(table), (-(-floor // _BLOCK), entity))
+            await connection.execute(query.format(table), (-(-floor // mapping.hilo.max_lo), entity))
         del self._sequences[entity]
 
     def read[T: BaseModel](self, table: DocumentTable[T], row: Sequence[Any]) -> T:
@@ -206,6 +206,16 @@ def known_version(mapping: DocumentMapping[Any], document: BaseModel) -> UUID | 
 
 def has_numeric_id(mapping: DocumentMapping[Any]) -> bool:
     return field_type(mapping.model, mapping.id_field)[0] is int
+
+
+async def assign_number(storage: DocumentStorage, mapping: DocumentMapping[Any], document: BaseModel) -> None:
+    """Give a document an id with the next number, if that is how its type gets ids and it has none."""
+    current = mapping.id_of(document)
+    if mapping.identity_key:
+        if not current:
+            set_id(mapping, document, f"{mapping.alias}/{await storage.next_id(mapping)}")
+    elif has_numeric_id(mapping) and (current is None or current <= 0):
+        set_id(mapping, document, await storage.next_id(mapping))
 
 
 def check_id(mapping: DocumentMapping[Any], value: object) -> Any:  # noqa: ANN401

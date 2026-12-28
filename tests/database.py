@@ -76,10 +76,11 @@ def _configuration(options: StoreOptions) -> str:
     return f"{identity}_{tenancy}"
 
 
-def _postgres(image: str = "postgres:18-alpine") -> PostgresContainer:
+def _postgres(image: str = "postgres:18-alpine", extra: str = "") -> PostgresContainer:
     # The data is thrown away, so it need not survive a crash. Deadlocks are found sooner than after the usual second.
     settings = "-c fsync=off -c synchronous_commit=off -c full_page_writes=off -c deadlock_timeout=50ms"
     settings += " -c max_prepared_transactions=8"
+    settings += extra
     postgres = PostgresContainer(image, driver=None).with_command(f"postgres {settings}")
     postgres.with_tmpfs_mount("/var/lib/postgresql", "size=4g")
     return postgres
@@ -119,4 +120,15 @@ def vector_databases() -> Iterator[MartenDatabases]:
 def spatial_databases() -> Iterator[MartenDatabases]:
     """On a server that has the extension PostGIS."""
     with _postgres("postgis/postgis:18-3.6-alpine") as postgres:
+        yield _serve(postgres)
+
+
+@pytest.fixture(scope="session")
+def time_databases() -> Iterator[MartenDatabases]:
+    """On a server that has the extension TimescaleDB."""
+    # Its background workers would keep databases from being dropped or copied.
+    settings = " -c shared_preload_libraries=timescaledb -c timescaledb.telemetry_level=off"
+    with _postgres(
+        "timescale/timescaledb:latest-pg18", settings + " -c timescaledb.max_background_workers=0"
+    ) as postgres:
         yield _serve(postgres)

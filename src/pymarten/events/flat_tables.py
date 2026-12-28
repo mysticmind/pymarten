@@ -16,6 +16,7 @@ from pymarten.events.base import Projection
 from pymarten.events.model import Event, SyntheticEvent
 from pymarten.events.signatures import event_option
 from pymarten.options import StoreOptions
+from pymarten.partitioning import Hypertable
 from pymarten.serialization import JsonSerializer
 
 if TYPE_CHECKING:
@@ -115,6 +116,8 @@ class TableProjection(Projection):
     """Writes to a table that is not one of documents."""
 
     table: sa.Table
+    hypertable: Hypertable | None = None
+    """Lets TimescaleDB split the table by time. The time has to be the only key."""
 
     def prepare(self, options: StoreOptions) -> None:
         """Make the table fit the store, and find mistakes that show when everything is declared."""
@@ -173,6 +176,12 @@ class FlatTableProjection(TableProjection):
             raise ConfigurationError(f"{type(self).__name__} needs a class attribute `table`, a SQLAlchemy Table")
         if len(self.table.primary_key) != 1:
             raise ConfigurationError(f"table {self.table.name} must have one column as its primary key")
+        [key] = self.table.primary_key
+        if self.hypertable and self.hypertable.field != key.name:
+            raise ConfigurationError(
+                f"table {self.table.name} can only be split by {self.hypertable.field} if that is its key,"
+                f" not {key.name}"
+            )
         self._handlers: dict[type, RowChanges[Any] | RowDeletion[Any]] = {}
 
     def project[E](self, event_type: type[E], *, key: Source[E] | None = None) -> RowChanges[E]:

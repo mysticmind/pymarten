@@ -27,7 +27,7 @@ from pymarten.errors import ConfigurationError, SchemaMismatchError
 from pymarten.metadata import Metadata
 from pymarten.naming import MAX_IDENTIFIER, shorten
 from pymarten.options import AutoCreate, StoreOptions
-from pymarten.partitioning import ManagedTenantPartitions, PartitionOwner
+from pymarten.partitioning import Hypertable, ManagedTenantPartitions, PartitionOwner
 from pymarten.row_security import policy_statements
 from pymarten.schema.creation import document_functions, numeric_ids, table_exists
 from pymarten.schema.migration import Reference, SchemaPart, bring_up_to_date
@@ -71,7 +71,7 @@ def document_parts(
             if found.table not in tables:
                 tables[found.table] = found
                 waiting.append(found)
-    numbered = any(found.id_type in ("integer", "bigint") for found in tables.values())
+    numbered = any(found.id_type in ("integer", "bigint") or found.identity_key for found in tables.values())
     return [
         document_functions(options),
         *([numeric_ids()] if numbered else []),
@@ -154,7 +154,9 @@ def document_table(
     )
     own = f" with ({written(mapping.storage_parameters)})" if mapping.storage_parameters else ""
     create: tuple[str, ...] = (f"create table {table} ({body}){own}",)
-    if partitions := mapping.partitions:
+    partitions = mapping.partitions
+    hypertable = partitions if isinstance(partitions, Hypertable) else None
+    if partitions and not isinstance(partitions, Hypertable):
         literal = partial(_literal, serializer)
         if isinstance(partitions, ManagedTenantPartitions):
             groups = bounds_of(tenants).items()
@@ -181,6 +183,7 @@ def document_table(
         },
         ignored_indexes=mapping.ignored_indexes,
         references=references,
+        hypertable=(moving, hypertable) if moving and hypertable else None,
         extensions=frozenset(_EXTENSIONS[type(index)] for index in mapping.indexes if type(index) in _EXTENSIONS),
     )
 
@@ -223,19 +226,28 @@ async def open_table[T: Any](
         await bring_up_to_date(connection, options.schema, parts, options.auto_create)
 
     query = """
-        select attname, format_type(atttypid, null), pg_get_partkeydef(c.oid) from pg_attribute
+        select attname, format_type(atttypid, null), pg_get_partkeydef(c.oid), exists (
+            select from pg_index i where indrelid = c.oid and indisprimary and attnum = any(indkey)
+        ) from pg_attribute
         join pg_class c on c.oid = attrelid join pg_namespace n on n.oid = c.relnamespace
         where n.nspname = %s and c.relname = %s and c.relkind in ('r', 'p') and attnum > 0 and not attisdropped
     """
     cursor = await connection.execute(query, (options.schema, mapping.table))
     rows = await cursor.fetchall()
-    columns = {name: column_type for name, column_type, _ in rows}
+    columns = {name: column_type for name, column_type, *_ in rows}
     if not columns:
         raise SchemaMismatchError(
             f"schema {options.schema!r} has no table {mapping.table}; create it, or let PyMarten do so with"
             " StoreOptions(auto_create=AutoCreate.CREATE_OR_UPDATE)"
         )
     problems = list(_problems(mapping, columns))
+    if isinstance(mapping.partitions, Hypertable):
+        # PostgreSQL itself knows nothing of its parts.
+        if mapping.moving_column not in {name for name, _, _, in_key in rows if in_key}:
+            problems.append(f"{mapping.moving_column} is not in its primary key; see `Hypertable`")
+        if problems:
+            raise SchemaMismatchError(f"{mapping.table} does not fit {mapping.model.__name__}: {'; '.join(problems)}")
+        return DocumentTable(mapping, options.schema, columns)
     split = re.sub(r'^\w+ \(|\)$|"', "", rows[0][2] or "")
     if (split if split not in ("id", "tenant_id") else "") != (mapping.moving_column or ""):
         problems.append(f"it has {f'partitions by {split}' if split else 'no partitions'}; see `partition_by`")
@@ -526,6 +538,12 @@ class DocumentTable[T: Any]:
         return _sql(
             f"update {self.name} set mt_deleted = true, mt_deleted_at = now() where {self._key} and mt_deleted = false"
         )
+
+    @cached_property
+    def check(self) -> sql.SQL:
+        """Finds a document at one version, and keeps it there."""
+        deleted = " and mt_deleted = false" if self.mapping.soft_deleted else ""
+        return _sql(f"select 1 from {self.name} where {self._key} and mt_version = %(expected)s{deleted} for update")
 
     @cached_property
     def load(self) -> sql.SQL:

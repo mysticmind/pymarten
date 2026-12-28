@@ -183,6 +183,21 @@ here, place = Point.at(-122.33, 47.61), spatial(shop.location)
 nearby = session.query(Shop).where(place.is_within(5000, of=here)).order_by(place.distance_to(here))
 ```
 
+[TimescaleDB](https://github.com/timescale/timescaledb) can split a table by time, compress or drop old parts, and keep
+totals. This works for documents, and for a `FlatTableProjection` with a `hypertable`:
+
+```python
+store.documents.register(
+    Reading,
+    partition_by=Hypertable(
+        "taken_at",
+        chunk=timedelta(days=1),
+        compress_after=timedelta(days=30),
+        aggregates=[ContinuousAggregate(name="hourly", every="1 hour", select="avg(value) as average")],
+    ),
+)
+```
+
 A foreign key makes the database check that another document exists. `save_changes` then puts everything in an order that
 this allows:
 

@@ -14,6 +14,7 @@ from tests.compat.bridge import dotnet_marten as dotnet_marten
 from tests.database import drop_databases as drop_databases
 from tests.database import marten_databases as marten_databases
 from tests.database import spatial_databases as spatial_databases
+from tests.database import time_databases as time_databases
 from tests.database import vector_databases as vector_databases
 from tests.parity.catalog import Catalog, Plan, marker_problems, missing_ports
 from tests.telemetry import telemetry as telemetry

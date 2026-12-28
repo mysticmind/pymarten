@@ -15,8 +15,8 @@ from pymarten.documents.indexes import DocumentIndex, FullTextIndex, Index
 from pymarten.errors import ConfigurationError, SchemaMismatchError
 from pymarten.metadata import OPTIONAL_METADATA, Metadata
 from pymarten.naming import MAX_IDENTIFIER, type_alias
-from pymarten.options import DEFAULT_TENANT, StoreOptions, TenancyStyle
-from pymarten.partitioning import BY_DELETION, ManagedTenantPartitions, Partitions, RollingPartitions
+from pymarten.options import DEFAULT_TENANT, Hilo, StoreOptions, TenancyStyle
+from pymarten.partitioning import BY_DELETION, Hypertable, ManagedTenantPartitions, Partitions, RollingPartitions
 from pymarten.row_security import tenant_setting
 from pymarten.schema import parameters
 from pymarten.schema.parameters import StorageValue
@@ -248,6 +248,9 @@ class DocumentMapping[T: BaseModel]:
     binary_field: str | None = None
     """The field that has a column of its own, and is not in the JSON."""
     partitions: Partitions | None = None
+    hilo: Hilo = field(default_factory=Hilo)
+    identity_key: bool = False
+    """Whether documents without an id get one such as ``invoice/17``."""
     tenant_setting: str | None = None
     """What the policy of the table compares the tenant with, if there is row level security."""
     storage_parameters: Mapping[str, str] = field(default_factory=dict)
@@ -309,6 +312,11 @@ class DocumentMapping[T: BaseModel]:
                 f"{self.model.__name__}.{self.id_field} must be a UUID, a str, an int or a date, or a RootModel of one"
             )
         return types[python_type]
+
+    @property
+    def sequence_name(self) -> str:
+        """What numeric ids are counted under."""
+        return self.hilo.sequence_name or self.root.__name__
 
     @property
     def version_type(self) -> str:
@@ -394,7 +402,7 @@ def _check_partitions(model: type[BaseModel], partitions: Partitions, requiremen
         owner = field_type(owner, step)[0]
     if _allows_none(_declared(owner, name)):
         raise ConfigurationError(f"{model.__name__}.{by} decides about partitions, so it cannot be None")
-    if isinstance(partitions, RollingPartitions) and field_type(owner, name)[0] not in (datetime, date):
+    if isinstance(partitions, RollingPartitions | Hypertable) and field_type(owner, name)[0] not in (datetime, date):
         raise ConfigurationError(f"{model.__name__}.{by} needs to be a time for partitions of periods")
 
 
@@ -492,6 +500,8 @@ class DocumentRegistry:
         partition_by: Partitions | Literal[Metadata.DELETED] | FromStore | None = FromStore.VALUE,
         row_level_security: bool | str | None = None,
         storage_parameters: Mapping[str, StorageValue] | None = None,
+        hilo: Hilo | None = None,
+        identity_key: bool = False,
     ) -> None:
         """Choose how a document type is stored. The settings must match those of any .NET store on the same database.
 
@@ -515,6 +525,9 @@ class DocumentRegistry:
         - `row_level_security` makes an exception from `StoreOptions.row_level_security`.
         - `storage_parameters` are those of PostgreSQL for the table, such as ``{"fillfactor": 90}``. The fill factor
           only affects what is written from then on. Parameters that you do not name stay as they are in the database.
+        - `hilo` says how numeric ids are assigned, if not as in `StoreOptions.hilo`.
+        - `identity_key` gives documents with a `str` as their id one that is made of the alias and a number, such as
+          ``invoice/17``, if they have none when they are saved.
         """
         if model in self._mappings or model in self._subclasses:
             raise ConfigurationError(f"{model.__name__} is already registered or in use")
@@ -547,7 +560,7 @@ class DocumentRegistry:
         }
         if partitions:
             _check_partitions(model, partitions, requirements)
-            if storage_parameters:
+            if storage_parameters and not isinstance(partitions, Hypertable):
                 raise ConfigurationError(
                     f"PostgreSQL has no storage parameters for tables with partitions, such as {model.__name__}"
                 )
@@ -605,6 +618,8 @@ class DocumentRegistry:
             foreign_keys=foreign_keys,
             not_indexed=frozenset(not_indexed),
             partitions=partitions,
+            hilo=hilo or self._options.hilo,
+            identity_key=identity_key,
             storage_parameters=parameters.storage_parameters(storage_parameters or {}),
             ngrams_without_accents=self._options.ngrams_without_accents,
             tenant_setting=self._tenant_setting(model, row_level_security, tenancy or self._options.tenancy),
@@ -616,7 +631,9 @@ class DocumentRegistry:
         for other in self._mappings.values():
             if other.alias == mapping.alias:
                 raise ConfigurationError(f"{model.__name__} and {other.model.__name__} would share {mapping.table}")
-        mapping.id_type  # noqa: B018 - checks the id field
+        id_type = mapping.id_type  # This also checks the id field.
+        if identity_key and id_type != "varchar":
+            raise ConfigurationError(f"{model.__name__} needs a str as its id for `identity_key`")
         self._mappings[model] = mapping
         shared: DocumentMapping[Any] = mapping
         self._subclasses |= {
