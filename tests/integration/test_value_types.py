@@ -343,7 +343,8 @@ async def test_fields(marten_databases: MartenDatabases, duplicated: bool) -> No
             assert await session.query(Limited).min(d.lower) in (1, LowerLimit(1))
             assert await session.load(Limited, third.id) == third
             if duplicated:
-                assert "->>" not in (await ordered.where(d.upper == UpperLimit(10)).to_sql()).partition("where")[2]
+                command = await ordered.where(d.upper == UpperLimit(10)).to_command()
+                assert "->>" not in command.sql.partition("where")[2]
 
 
 # Pages

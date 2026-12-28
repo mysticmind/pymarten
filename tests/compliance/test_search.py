@@ -56,6 +56,7 @@ ARTICLES = [
     Article(id="3", title="Weather", body="Rain, mostly", likes=30, author=Author(name="Snow White")),
 ]
 
+SEARCHES, NAMES = "LinqTests.full_text_regressions", "LinqTests.full_text_regconfig_sql_injection"
 ENGLISH = FullTextIndex({"title": TextWeight.A, "body": TextWeight.B})
 
 
@@ -103,6 +104,11 @@ async def test_rank(documents: DocumentStore) -> None:
         assert await query.where(match.rank > ranks[2]).count() == 2
 
 
+@pytest.mark.baseline(
+    f"{SEARCHES}.warns_when_an_index_exists_but_none_matches_the_regconfig",
+    f"{SEARCHES}.warns_once_per_document_type_and_regconfig",
+    f"{SEARCHES}.no_warning_when_the_regconfig_matches_an_index",
+)
 async def test_other_languages(documents: DocumentStore, caplog: pytest.LogCaptureFixture) -> None:
     documents.documents.register(Article, indexes=[ENGLISH, FullTextIndex("italian", config="italian")])
     await persist(documents, *ARTICLES)
@@ -110,10 +116,19 @@ async def test_other_languages(documents: DocumentStore, caplog: pytest.LogCaptu
     assert not caplog.records
     # Without an index for it, all text counts, and there is a warning.
     with caplog.at_level(logging.WARNING):
-        assert await ids(documents, text_search(a, "white", config="simple")) == ["3"]
+        match = text_search(a, "white", config="simple")
+        async with documents.query_session() as session:
+            for _ in range(3):
+                found = await session.query(Article).where(match).order_by(match.rank.desc()).to_list()
+                assert [article.id for article in found] == ["3"]
+    assert len(caplog.records) == 1
     assert "no full-text index with the configuration 'simple', only 'english', 'italian'" in caplog.text
 
 
+@pytest.mark.baseline(
+    f"{SEARCHES}.no_warning_when_the_type_has_no_index_at_all",
+    f"{SEARCHES}.no_index_falls_back_to_the_document_body",
+)
 async def test_without_any_index(documents: DocumentStore, caplog: pytest.LogCaptureFixture) -> None:
     await persist(documents, *ARTICLES)
     assert await ids(documents, text_search(a, "snow")) == ["1", "2", "3"]
@@ -229,6 +244,52 @@ def test_mistakes_in_one_index() -> None:
         Index("title", unique=True, method=IndexMethod.HASH)
 
 
+@pytest.mark.baseline(
+    f"{SEARCHES}.distinct_reg_configs_disambiguate",
+    f"{SEARCHES}.a_single_index_still_resolves",
+    f"{NAMES}.accepts_known_safe_regConfig_values",
+    f"{NAMES}.ordering_accepts_known_safe_regConfig_values",
+)
+async def test_the_configuration_chooses_the_index(documents: DocumentStore) -> None:
+    indexes = [FullTextIndex("title"), FullTextIndex("body", config="simple")]
+    documents.documents.register(Article, indexes=indexes)
+    await persist(documents, Article(id="1", title="hi", body="low"), Article(id="2", title="low", body="hi"))
+    for config, found in (
+        ("english", ["1"]),
+        ("simple", ["2"]),
+        ("french", ["1", "2"]),
+        ("pg_catalog.english", ["1", "2"]),
+    ):
+        match = text_search(a, "hi", config=config)
+        assert await ids(documents, match) == found
+        async with documents.query_session() as session:
+            ranked = session.query(Article).where(match).order_by(match.rank, a.id)
+            assert [article.id for article in await ranked.to_list()] == found
+
+
+@pytest.mark.baseline(
+    f"{NAMES}.rejects_injection_payloads_in_regConfig",
+    f"{NAMES}.rejects_injection_payloads_in_ordering_regConfig",
+    f"{NAMES}.rejects_the_reported_order_by_subquery_payload",
+)
+@pytest.mark.parametrize(
+    "config",
+    [
+        "english') or true --",
+        "english'; drop table mt_doc_article; --",
+        "english', (select version())) --",
+        "english\n",
+        'a"b',
+        "a b",
+        "",
+    ],
+)
+def test_configurations_are_names(config: str) -> None:
+    with pytest.raises(ConfigurationError, match="cannot be the name of a text search configuration"):
+        text_search(a, "fox", config=config)
+
+
+@pytest.mark.baseline(f"{SEARCHES}.two_explicitly_named_indexes_sharing_a_regconfig_are_refused_at_query_time")
 async def test_mistakes_in_searches(documents: DocumentStore) -> None:
     documents.documents.register(Article, indexes=[FullTextIndex("title"), FullTextIndex("body", name="second")])
     with pytest.raises(ConfigurationError, match="cannot be the name of a text search configuration"):
@@ -254,3 +315,10 @@ async def test_the_schema_is_stable(documents: DocumentStore) -> None:
     )
     await persist(documents, *ARTICLES)
     await documents.storage.assert_database_matches_configuration()
+
+
+@pytest.mark.baseline(f"{SEARCHES}.a_second_index_over_different_members_is_not_silently_discarded")
+async def test_a_second_index_needs_a_name(documents: DocumentStore) -> None:
+    documents.documents.register(Article, indexes=[FullTextIndex("title"), FullTextIndex("body")])
+    with pytest.raises(ConfigurationError, match="two indexes of Article are called mt_doc_article_idx_fts"):
+        await persist(documents, *ARTICLES)

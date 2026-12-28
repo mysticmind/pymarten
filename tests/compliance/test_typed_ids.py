@@ -232,7 +232,7 @@ async def test_days_in_order(store: DocumentStore) -> None:
     async with store.query_session() as session:
         week = session.query(DailyTotal).where(d.id >= monday, d.id < monday + timedelta(7)).order_by(d.id)
         assert await week.select(d.orders).to_list() == [1, 4, 7]
-        assert "->>" not in (await week.to_sql()).partition("where")[2]
+        assert "->>" not in (await week.to_command()).sql.partition("where")[2]
 
 
 class Grade(IntEnum):

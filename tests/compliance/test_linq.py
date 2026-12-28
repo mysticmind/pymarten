@@ -222,7 +222,7 @@ async def test_conditions(store: DocumentStore, *, duplicated: bool) -> None:
         for condition, expected in pairs:
             wanted = [t.number for t in EIGHT if expected(t)]
             assert 0 < len(wanted) < len(EIGHT)
-            assert await query.where(condition).to_list() == wanted, str(await query.where(condition).to_sql())
+            assert await query.where(condition).to_list() == wanted, str(await query.where(condition).to_command())
         assert await query.where(x.number.in_([])).to_list() == []
         assert await query.where(x.color.in_([])).to_list() == []
         assert len(await query.where(x.number.not_in([])).to_list()) == 8

@@ -476,6 +476,44 @@ tests = [
 reason = "Compiled queries save the translation of a lambda, which Python does not have. A function that returns a query does the rest"
 tests = [
     "LinqTests.Bug_365_compiled_query_with_constant_fails",
+    "CompiledQueryTests.CorrectnessGate",
+    "CompiledQueryTests.PerfGate",
+    "CompiledQueryTests.compiled_computed_select",
+    "CompiledQueryTests.compiled_count_over_paged_queries",
+    "CompiledQueryTests.compiled_paging_before_select_many",
+    "CompiledQueryTests.compiled_select_after_select_many",
+    "LinqTests.compiled_queries",
+    "LinqTests.compiled_query_by_string_fragments.can_use_ends_with",
+    "LinqTests.compiled_query_by_string_fragments.can_use_starts_with",
+    "LinqTests.compiled_query_by_string_fragments.can_use_string_contains",
+    "LinqTests.compiled_query_by_string_fragments.can_use_string_contains_case_insensitive",
+    "LinqTests.contains_regressions.compiled_query_with_a_member_and_a_literal_in_one_array",
+    "LinqTests.contains_regressions.compiled_query_with_an_array_literal",
+    "LinqTests.contains_regressions.compiled_query_with_an_array_literal_of_enum_members",
+    "LinqTests.contains_regressions.compiled_query_with_an_array_literal_of_int_members",
+    "LinqTests.contains_regressions.compiled_query_with_an_array_literal_of_its_own_members",
+    "LinqTests.contains_regressions.compiled_query_with_is_one_of_over_an_array_literal_of_its_own_members",
+    "LinqTests.end_to_end_query_with_compiled_include_Tests.compiled_include_to_dictionary",
+    "LinqTests.end_to_end_query_with_compiled_include_Tests.compiled_include_to_list",
+    "LinqTests.end_to_end_query_with_compiled_include_Tests.simple_compiled_include_for_a_single_document",
+    "LinqTests.include_regressions.CompiledQuery_WithContainsOnly_Works",
+    "LinqTests.include_regressions.CompiledQuery_WithIncludeOnly_Works",
+    "LinqTests.join_operators_are_refused.a_join_in_a_compiled_query_is_refused",
+    "LinqTests.jsonpath_any_filters.jsonpath_filter_in_compiled_query_rebinds_values",
+    "LinqTests.jsonpath_any_filters.mixed_and_in_compiled_query_rebinds_both_parameters",
+    "LinqTests.jsonpath_string_all_contains_filters.compiled_query_with_contains_fails_loudly",
+    "LinqTests.jsonpath_string_all_contains_filters.compiled_query_with_starts_with_rebinds",
+    "LinqTests.ordering_regressions.a_closed_key_in_a_compiled_query",
+    "LinqTests.ordering_regressions.a_computed_key_in_a_compiled_query",
+    "LinqTests.query_against_child_collections.Bug_503_child_collection_query_in_compiled_query",
+    "LinqTests.regex_is_match.compiled_query_with_collection_regex_fails_loudly",
+    "LinqTests.string_matching_regressions.compiled_contains_should_not_treat_percent_as_wildcard",
+    "LinqTests.string_matching_regressions.compiled_ends_with_projection_should_match_suffix_not_prefix",
+    "LinqTests.string_matching_regressions.compiled_ends_with_should_not_treat_percent_as_wildcard",
+    "LinqTests.string_matching_regressions.compiled_starts_with_projection_should_match_prefix_not_suffix",
+    "LinqTests.string_matching_regressions.compiled_starts_with_should_not_treat_percent_as_wildcard",
+    "LinqTests.string_matching_regressions.wildcard_in_a_compiled_query_does_not_match_other_strings",
+    "LinqTests.compiled_query_regressions",
     "LinqTests.validating_and_making_unique_query_class",
     "LinqTests.when_using_open_generic_compiled_query",
 ]
@@ -499,4 +537,52 @@ reason = "Events that fail are not skipped, but their documents are parked. That
 tests = [
     "DaemonTests.when_skipping_events_in_daemon",
     "DaemonTests.when_skipping_events_in_daemon_with_advanced_tracking",
+]
+
+[[baseline.not_applicable]]
+reason = "Extension methods for LINQ, called outside of a query. Python has sets for the first ones, and the others are methods of fields()"
+tests = [
+    "LinqTests.custom_marten_operators",
+]
+
+[[baseline.not_applicable]]
+reason = "Marten compares its SQL with that of an earlier version, or of another way to write the same in C#"
+tests = [
+    "LinqTests.join_operators.count_and_any_over_a_join_sql_is_the_group_join_sql",
+    "LinqTests.join_operators.join_sql_is_the_group_join_sql",
+    "LinqTests.join_operators.join_with_where_sql_is_the_group_join_sql",
+    "LinqTests.join_operators.left_join_sql_is_the_group_join_default_if_empty_sql",
+    "LinqTests.join_operators.right_join_sql_is_the_swapped_left_join_sql",
+    "LinqTests.join_operators.tuple_join_sql_is_the_group_join_sql_with_a_tuple_result_selector",
+    "LinqTests.ordering_regressions.a_closed_key_does_not_change_the_sql_of_the_other_keys",
+    "LinqTests.ordering_regressions.a_single_chain_keeps_its_sql",
+    "LinqTests.ordering_regressions.plain_member_keys_keep_their_sql",
+    "LinqTests.ordering_regressions.sql_of_other_orderings_is_unchanged",
+    "LinqTests.ordering_regressions.sql_of_plain_member_keys_is_unchanged",
+    "LinqTests.paging_regressions.unpaged_count_sql_is_unchanged",
+    "LinqTests.select_many_custom_store_regressions.sql_is_unchanged",
+    "LinqTests.select_many_regressions.an_identity_projection_sends_the_sql_of_no_projection",
+    "LinqTests.select_many_regressions.non_duplicated_sql_is_unchanged",
+    "LinqTests.select_many_regressions.sql_without_string_members_is_unchanged",
+    "LinqTests.select_many_regressions.unpaged_select_many_sql_is_unchanged",
+    "LinqTests.select_many_regressions.unprojected_select_many_sql_is_unchanged",
+    "LinqTests.select_regressions.sql_of_other_projections_is_unchanged",
+]
+
+[[baseline.not_applicable]]
+reason = "The class that describes a column inside of Marten"
+tests = [
+    "LinqTests.DuplicatedFieldTests",
+]
+
+[[baseline.not_applicable]]
+reason = "Marten finds out afterwards that others have moved the progress. Here it is locked and read in the same transaction, so an update cannot start from an old number"
+tests = [
+    "DaemonTests.Bug_5502_per_statement_progression_check",
+]
+
+[[baseline.not_applicable]]
+reason = "The Polly pipeline for the batches of the .NET daemon. Here there is nothing to set: the daemon repeats what failed, after a delay that doubles up to a minute"
+tests = [
+    "DaemonTests.daemon_batch_pipeline_defaults",
 ]

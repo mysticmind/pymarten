@@ -1,6 +1,7 @@
 """Queries for events and streams."""
 
 from collections.abc import Sequence
+from functools import partial
 from typing import TYPE_CHECKING, Any, Self, cast, override
 
 import sqlalchemy as sa
@@ -8,7 +9,7 @@ from psycopg import sql
 from pydantic import BaseModel
 
 from pymarten.documents.expressions import DOCUMENT, Predicate, RecordSource
-from pymarten.documents.query import BaseQuery, Reader, Selection, Source
+from pymarten.documents.query import Counterpart, Reader, RecordQuery, Selection, Source
 from pymarten.errors import ConfigurationError, StreamId
 from pymarten.events.context import EventStoreContext
 from pymarten.events.expressions import RECORDS
@@ -42,7 +43,7 @@ class _TagColumn(sa.types.UserDefinedType[Any]):
         return self.name
 
 
-class _RecordQuery[T](BaseQuery[T]):
+class _StoreQuery[T](RecordQuery[T]):
     def __init__(self, reader: Reader, context: EventStoreContext, model: type) -> None:
         super().__init__(reader, model)
         self._context = context
@@ -52,15 +53,31 @@ class _RecordQuery[T](BaseQuery[T]):
         if not self._context.conjoined:
             raise ConfigurationError("the event store is not multi-tenant")
 
-    def _table(self, name: str, columns: tuple[str, ...]) -> sa.FromClause:
+    def _table(self, name: str, columns: tuple[str, ...], alias: str) -> sa.FromClause:
         table = sa.table(name, *(sa.column(column) for column in columns), schema=self._context.options.schema)
-        return table.alias(DOCUMENT)
+        return table.alias(alias)
+
+    def _describe(self, alias: str) -> tuple[sa.FromClause, RecordSource, list[Predicate]]:
+        """The table, what conditions may use of it, and the conditions that come before those of the user."""
+        raise NotImplementedError
+
+    @override
+    async def as_counterpart(self, alias: str, tenants: tuple[str, ...] | None, *, by_tenant: bool) -> Counterpart:
+        if self._is_paged or self._selection or self._order or self._distinct or self._distinct_on or self._groups:
+            raise ConfigurationError("a query that is joined can only have conditions; do the rest after the join")
+        by_tenant = by_tenant and self._context.conjoined
+        if by_tenant and self._tenants != (self._reader.tenant_id,):
+            raise ConfigurationError("choose the tenants of the documents; the joined events are of the same ones")
+        await self._context.prepare()
+        table, contents, clauses = (self._with(_tenants=tenants) if by_tenant else self)._describe(alias)
+        conditions = [*clauses, *(condition(table) for condition in self._filters), *self._conditions]
+        return Counterpart(table, contents, conditions, by_tenant=by_tenant)
 
     def _tenant_condition(self, table: sa.FromClause) -> list[Predicate]:
         return self._tenant_clauses(table) if self._context.conjoined else []
 
 
-class EventQuery[T](_RecordQuery[T]):
+class EventQuery[T](_StoreQuery[T]):
     """A query for events, or for the data of one type of them. The results are in the order of the event store,
     unless `order_by` says otherwise.
     """
@@ -152,7 +169,18 @@ class EventQuery[T](_RecordQuery[T]):
     @override
     async def _open(self) -> Source:
         await self._context.prepare()
-        table = self._table("mt_events", _EVENT_COLUMNS)
+        table, contents, clauses = self._describe(DOCUMENT)
+        return Source(
+            table=table,
+            contents=contents,
+            columns=[sa.literal_column(f"{DOCUMENT}.data::text"), *(table.c[name] for name in _EVENT_COLUMNS)],
+            read=lambda row: dict(zip(("json", *_EVENT_COLUMNS), row, strict=True)),
+            clauses=clauses,
+        )
+
+    @override
+    def _describe(self, alias: str) -> tuple[sa.FromClause, RecordSource, list[Predicate]]:
+        table = self._table("mt_events", _EVENT_COLUMNS, alias)
         clauses = self._tenant_condition(table)
         if self._types is None:
             # These only mark numbers that a failed save has used up.
@@ -163,28 +191,23 @@ class EventQuery[T](_RecordQuery[T]):
         if self._archived is not None:
             clauses.append(table.c.is_archived == sa.literal(self._archived, sa.Boolean()))
         binary = self._data is not None and self._context.registry.binary_serializer_for(self._data) is not None
-        return Source(
-            table=table,
-            contents=RecordSource(self._model, Event, self._unavailable(), has_json=not binary, has_tag=self._has_tag),
-            columns=[sa.literal_column(f"{DOCUMENT}.data::text"), *(table.c[name] for name in _EVENT_COLUMNS)],
-            read=lambda row: dict(zip(("json", *_EVENT_COLUMNS), row, strict=True)),
-            clauses=clauses,
-        )
+        has_tag = partial(self._has_tag, alias)
+        return table, RecordSource(self._model, Event, self._unavailable(), not binary, has_tag), clauses
 
-    def _has_tag(self, tag: Tag | NamedTag) -> sa.ColumnElement[bool]:
+    def _has_tag(self, alias: str, tag: Tag | NamedTag) -> sa.ColumnElement[bool]:
         if isinstance(tag, NamedTag):
             tag = self._context.tag_types.parse(tag)
         tag_type = self._context.tag_types.of(tag)
         if self._context.options.tag_storage is TagStorage.HSTORE:
             pair = sa.func.hstore(sa.literal(tag_type.suffix, sa.String()), sa.literal(text_of(tag), sa.String()))
-            return sa.literal_column(f"{DOCUMENT}.tags", sa.String()).op("@>", return_type=sa.Boolean())(pair)
+            return sa.literal_column(f"{alias}.tags", sa.String()).op("@>", return_type=sa.Boolean())(pair)
         names = ("value", "seq_id", "tenant_id")
         table = sa.table(tag_type.table, *map(sa.column, names), schema=self._context.options.schema).alias("tagged")
         value = sa.cast(sa.literal(text_of(tag), sa.String()), _TagColumn(tag_type.column_type))
         found = sa.select(table.c.seq_id).where(table.c.value == value)
         if self._context.conjoined:
-            found = found.where(table.c.tenant_id == sa.literal_column(f"{DOCUMENT}.tenant_id"))
-        return sa.literal_column(f"{DOCUMENT}.seq_id", sa.BigInteger()).in_(found)
+            found = found.where(table.c.tenant_id == sa.literal_column(f"{alias}.tenant_id"))
+        return sa.literal_column(f"{alias}.seq_id", sa.BigInteger()).in_(found)
 
     def _unavailable(self) -> dict[str, str]:
         reasons = {} if self._archived is None else {"is_archived": _HIDDEN}
@@ -208,7 +231,7 @@ class EventQuery[T](_RecordQuery[T]):
         return self if self._order or self._distinct or self._groups else self._with(_order=(RECORDS[Event].sequence,))
 
 
-class StreamQuery(_RecordQuery[StreamState]):
+class StreamQuery(_StoreQuery[StreamState]):
     """A query for streams, including archived ones."""
 
     def __init__(self, reader: Reader, context: EventStoreContext) -> None:
@@ -217,11 +240,16 @@ class StreamQuery(_RecordQuery[StreamState]):
     @override
     async def _open(self) -> Source:
         await self._context.prepare()
-        table = self._table("mt_streams", _STREAM_COLUMNS)
+        table, contents, clauses = self._describe(DOCUMENT)
         return Source(
             table=table,
-            contents=RecordSource(StreamState, StreamState),
+            contents=contents,
             columns=[table.c[name] for name in _STREAM_COLUMNS],
             read=lambda row: self._context.describe_stream(dict(zip(_STREAM_COLUMNS, row, strict=True))),
-            clauses=self._tenant_condition(table),
+            clauses=clauses,
         )
+
+    @override
+    def _describe(self, alias: str) -> tuple[sa.FromClause, RecordSource, list[Predicate]]:
+        table = self._table("mt_streams", _STREAM_COLUMNS, alias)
+        return table, RecordSource(StreamState, StreamState), self._tenant_condition(table)

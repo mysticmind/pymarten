@@ -64,6 +64,8 @@ class MartenDialect(PGDialect_psycopg):
         self.serializer = serializer
         self.stream_identity = stream_identity
         self.ngrams_without_accents = ngrams_without_accents
+        self.searches_without_index: set[tuple[type, str]] = set()
+        """Document types and configurations of text searches that there was a warning about already."""
 
 
 class _EnumType(sa.TypeDecorator[Any]):
@@ -319,20 +321,23 @@ class RecordSource:
     has_tag: Callable[[Any], sa.ColumnElement[bool]] | None = None
     """The condition that an event has a tag, if this is about events."""
 
+    def has_fields_of(self, owner: type) -> bool:
+        return issubclass(self.model, owner)
+
 
 @dataclass(frozen=True, slots=True)
 class Joined:
-    """What a query that joins document types may use."""
+    """What a query that joins document types, events or streams may use."""
 
-    sources: Mapping[str, DocumentMapping[Any]]
-    """The document types, by the aliases of their tables. The first is the one that the query is for."""
+    sources: Mapping[str, DocumentMapping[Any] | RecordSource]
+    """What is joined, by the aliases of the tables. The first is the one that the query is for."""
     named: frozenset[str]
     """The aliases that the user chose. Only fields with the same alias are meant for these."""
     items: frozenset[str] = frozenset()
     """The aliases of lists whose items are joined."""
 
     @property
-    def model(self) -> type[BaseModel]:
+    def model(self) -> type:
         return self.sources[DOCUMENT].model
 
     def alias_for(self, owner: type[BaseModel] | None) -> str:
@@ -349,6 +354,19 @@ class Joined:
 
 
 type Contents = DocumentMapping[Any] | RecordSource | Joined
+
+
+def locate_record(record: type, contents: Contents | None) -> tuple[str, RecordSource] | None:
+    """The alias of the table with the events or the streams, and what a query may use of it."""
+    sources = contents.sources if isinstance(contents, Joined) else {DOCUMENT: contents}
+    found = [
+        (alias, source)
+        for alias, source in sources.items()
+        if isinstance(source, RecordSource) and source.record is record
+    ]
+    if len(found) > 1:
+        raise ConfigurationError(f"this query joins several that have fields of {record.__name__}")
+    return found[0] if found else None
 
 
 def locate(
@@ -536,11 +554,7 @@ class Field(Expression):
         """The column that holds this value, if it has one of its own."""
         if self._root is None or contents is None:
             return None
-        if isinstance(contents, DocumentMapping):
-            known = contents.has_fields_of(self._root)
-        else:
-            known = issubclass(contents.model, self._root)
-        if not known:
+        if not contents.has_fields_of(self._root):
             raise ConfigurationError(
                 f"a query for {contents.model.__name__} cannot use a field of {self._root.__name__}"
             )

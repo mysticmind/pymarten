@@ -74,7 +74,7 @@ Phases are described in section 9.
 | .NET | Python |
 |---|---|
 | LINQ | SQLAlchemy-style queries (section 8) |
-| Compiled queries | Reusable query objects; a separate feature only if measurements justify it |
+| Compiled queries | A function that returns a query. Building the SQL took 0.3 to 0.6 ms of CPU time in a measurement, of about 2.7 ms for a whole query, so there is no separate feature to save it |
 | `AddMarten()` and dependency injection | A plain `DocumentStore` that any framework can use |
 | `ToJsonArray()`, `StreamJsonArray()`, `StreamPagedJsonArray()` | `query.json()`, with `to_text()`, `stream()` and `to_page()` |
 | `ToJsonPageByCursorAsync()`, for JSON only | `query.page_after()`, or `query.json().page_after()`; both sides read each other's cursors |
@@ -604,7 +604,8 @@ Document writes also need care. Marten 10 no longer creates `mt_upsert_*` functi
 
 Grouping and joins follow SQLAlchemy too. The conditions that hide documents, such as those for tenants and soft deletes,
 apply to each joined type. For an outer join they are part of the join, so the other side is kept. .NET Marten joins two
-sources at most, and refuses some conditions after an outer join; PyMarten has neither limit.
+sources at most, and refuses some conditions after an outer join; PyMarten has neither limit. Documents can also be
+joined with a query for events, for the data of one type of event, or for streams. Its conditions are part of the join.
 
 `each(o.lines)` stands for the items of a list. Joining it does what `SelectMany` does in .NET, and leaves the fields of
 the document available. In .NET, operators after `Take` work on that page. SQLAlchemy does not agree, so PyMarten

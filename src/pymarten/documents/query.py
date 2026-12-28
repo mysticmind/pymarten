@@ -7,7 +7,7 @@ from contextlib import aclosing
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from decimal import Decimal
-from typing import Any, Self, cast, get_args, override
+from typing import Any, NamedTuple, Self, cast, get_args, override
 from uuid import UUID, uuid4
 
 import sqlalchemy as sa
@@ -30,6 +30,7 @@ from pymarten.documents.expressions import (
     Items,
     Joined,
     Predicate,
+    RecordSource,
     alias_of,
     annotation_of,
     default_of,
@@ -52,6 +53,14 @@ from pymarten.options import DEFAULT_TENANT, StoreOptions
 from pymarten.retries import repeatable
 
 type Selection = sa.ColumnElement[Any] | Fields | Items | Entries | Cases
+
+
+class Command(NamedTuple):
+    """A statement for psycopg."""
+
+    sql: str
+    """With a placeholder such as ``%(id_1)s`` for each value."""
+    parameters: dict[str, Any]
 
 
 @dataclass(frozen=True, slots=True)
@@ -284,7 +293,7 @@ class Source:
     """Makes a result of the values of these columns."""
     clauses: Sequence[Predicate]
     """Conditions that come before those of the user, such as the one that keeps tenants apart."""
-    joins: Sequence[_JoinedTable | _JoinedItems] = ()
+    joins: Sequence[_JoinedTable | _JoinedRecords | _JoinedItems] = ()
     row: _Row | None = None
     """The columns, if the table does not know them."""
     position: str | None = None
@@ -318,12 +327,14 @@ class _Row:
 
 @dataclass(frozen=True, slots=True)
 class _Join:
-    model: type[BaseModel]
+    model: type
     alias: str
     conditions: tuple[Predicate, ...]
     outer: bool
     named: bool
     """Whether the user chose the alias."""
+    query: RecordQuery[Any] | None = None
+    """What finds the events or streams that are joined, if these are no documents."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -340,6 +351,25 @@ class _JoinedTable:
     join: _Join
     clause: sa.FromClause
     table: DocumentTable[Any]
+    clauses: Sequence[Predicate]
+
+
+@dataclass(frozen=True, slots=True)
+class Counterpart:
+    """Events or streams, for a join."""
+
+    clause: sa.FromClause
+    contents: RecordSource
+    clauses: list[Predicate]
+    by_tenant: bool
+    """Whether they have to be of the same tenant."""
+
+
+@dataclass(frozen=True, slots=True)
+class _JoinedRecords:
+    join: _Join
+    clause: sa.FromClause
+    contents: RecordSource
     clauses: Sequence[Predicate]
 
 
@@ -561,11 +591,15 @@ class BaseQuery[T]:
         result: Decimal | float | None = await self._aggregate(value, sa.func.avg(sa.column("value")))
         return result
 
-    async def to_sql(self) -> str:
-        """The SQL that `to_list` runs, to look at or to explain."""
+    async def to_command(self) -> Command:
+        """What `to_list` runs, to look at, or to run it in another way::
+
+        sql, parameters = await query.to_command()
+        await connection.execute(sql, parameters)
+        """
         source = await self._open()
-        query, _ = self._reader.compile(self._ordered()._statement(source, self._columns(source)), source.contents)
-        return query.as_string()
+        query, values = self._reader.compile(self._ordered()._statement(source, self._columns(source)), source.contents)
+        return Command(query.as_string(), values)
 
     async def explain(self, *, analyze: bool = False) -> str:
         """How PostgreSQL finds what `to_list` returns. With `analyze`, it does so, and tells what that took."""
@@ -667,7 +701,7 @@ class BaseQuery[T]:
                     joined.join.model,
                 ):
                     return _document(self._document_reader, joined.table, joined.join.alias)
-            if root == (DOCUMENT, self._model):
+            if root == (DOCUMENT, self._model) and not isinstance(source.contents, RecordSource):
                 return source.columns, source.read
         column = whole(value) if isinstance(value, Fields | Items | Entries | Cases) else value
         return [column], lambda row: self._convert(value, row[0])
@@ -760,6 +794,14 @@ class BaseQuery[T]:
         return result
 
 
+class RecordQuery[T](BaseQuery[T]):
+    """A query for events or streams, which documents can be joined with."""
+
+    async def as_counterpart(self, alias: str, tenants: tuple[str, ...] | None, *, by_tenant: bool) -> Counterpart:
+        """What this finds, for a join with documents. If they have tenants, these are the ones to look at."""
+        raise NotImplementedError
+
+
 class Query[T](BaseQuery[T]):
     """A query for documents, or for values taken from them::
 
@@ -850,7 +892,7 @@ class Query[T](BaseQuery[T]):
             next_cursor=order.write(rows[-1][-width:], serializer) if has_more else None,
         )
 
-    def join(self, other: type[BaseModel] | Fields | Selection, *on: Predicate) -> Self:
+    def join(self, other: type[BaseModel] | Fields | Selection | RecordQuery[Any], *on: Predicate) -> Self:
         """Combine each document with every document of another type for which all of these conditions are met::
 
             session.query(Customer).join(Order, o.customer_id == c.id).select(c, o)
@@ -859,10 +901,15 @@ class Query[T](BaseQuery[T]):
         ``join(parent, parent.id == i.parent_id)``.
 
         This also combines each document with the items of a list in it, without a need for conditions. See `each`.
+
+        And it combines documents with what a query of the event store finds, of which select the fields::
+
+            e, shipped = fields(Event), session.events.query_raw_event_data_only(OrderShipped)
+            session.query(Order).join(shipped, e.stream_id == o.id).select(o, fields(OrderShipped).carrier)
         """
         return self._joining(other, on, outer=False)
 
-    def outer_join(self, other: type[BaseModel] | Fields | Selection, *on: Predicate) -> Self:
+    def outer_join(self, other: type[BaseModel] | Fields | Selection | RecordQuery[Any], *on: Predicate) -> Self:
         """Like `join`, but keep documents without a counterpart. The fields of the counterpart are `None` then."""
         return self._joining(other, on, outer=True)
 
@@ -876,7 +923,9 @@ class Query[T](BaseQuery[T]):
                 return not join.outer
         return super()._always_has(alias, owner)
 
-    def _joining(self, other: type[BaseModel] | Fields | Selection, on: tuple[Predicate, ...], *, outer: bool) -> Self:
+    def _joining(
+        self, other: type[BaseModel] | Fields | Selection | RecordQuery[Any], on: tuple[Predicate, ...], *, outer: bool
+    ) -> Self:
         self._require_unpaged("join")
         items = other._source if isinstance(other, Field | Fields | Items | Entries | Cases) else None
         if items is not None:
@@ -888,6 +937,13 @@ class Query[T](BaseQuery[T]):
             return self._with(_joins=(*self._joins, _ItemJoin(items, alias, on, outer)))
         if not on:
             raise ConfigurationError("a join needs a condition, such as ``o.customer_id == c.id``")
+        if isinstance(other, Query):
+            raise ConfigurationError("join() needs a document type; its conditions can follow after the join")
+        if isinstance(other, RecordQuery):
+            if other._model in {join.model for join in self._joins if isinstance(join, _Join)}:
+                raise ConfigurationError(f"{other._model.__name__} is in this query already")
+            alias = f"{DOCUMENT}{len(self._joins) + 2}"
+            return self._with(_joins=(*self._joins, _Join(other._model, alias, on, outer, named=False, query=other)))
         root = (DOCUMENT, other) if isinstance(other, type) else root_of(other)
         if root is None:
             raise ConfigurationError("join() needs a document type, or the fields() of one")
@@ -1068,7 +1124,11 @@ class Query[T](BaseQuery[T]):
             for join in self._joins
         ]
         if joins:
-            tables = {joined.join.alias: joined.table.mapping for joined in joins if isinstance(joined, _JoinedTable)}
+            tables = {
+                joined.join.alias: joined.table.mapping if isinstance(joined, _JoinedTable) else joined.contents
+                for joined in joins
+                if not isinstance(joined, _JoinedItems)
+            }
             contents = Joined(
                 {DOCUMENT: table.mapping, **tables},
                 named=frozenset(join.alias for join in self._joins if join.named),
@@ -1156,7 +1216,14 @@ class Query[T](BaseQuery[T]):
         if self._selection or self._joins or self._groups or self._order or self._distinct_on:
             raise ConfigurationError(f"{method}() finds whole documents in an order of its own; it only takes where()")
 
-    async def _joined(self, join: _Join, target: sa.FromClause | _Row, mapping: DocumentMapping[Any]) -> _JoinedTable:
+    async def _joined(
+        self, join: _Join, target: sa.FromClause | _Row, mapping: DocumentMapping[Any]
+    ) -> _JoinedTable | _JoinedRecords:
+        if join.query is not None:
+            found = await join.query.as_counterpart(join.alias, self._tenants, by_tenant=mapping.conjoined)
+            if found.by_tenant:
+                found.clauses.append(found.clause.c.tenant_id == target.c.tenant_id)
+            return _JoinedRecords(join, found.clause, found.contents, found.clauses)
         table: DocumentTable[Any] = await self._reader.table(join.model)
         clause = table_clause(table.mapping, table.schema, join.alias)
         # These belong to the join, because an outer join must keep documents whose counterpart is hidden.

@@ -7,7 +7,7 @@ import sqlalchemy as sa
 from sqlalchemy.engine.interfaces import Dialect
 from sqlalchemy.sql.compiler import SQLCompiler
 
-from pymarten.documents.expressions import DOCUMENT, Expression, Field, Instant, MartenDialect, RecordSource
+from pymarten.documents.expressions import DOCUMENT, Expression, Field, Instant, MartenDialect, locate_record
 from pymarten.errors import ConfigurationError
 from pymarten.events.model import Event, StreamState
 from pymarten.events.tags import NamedTag, Tag
@@ -63,12 +63,14 @@ class RecordField(Field):
     @override
     def write(self, compiler: SQLCompiler, **kw: Any) -> str:
         contents = kw.get("contents")
-        if not isinstance(contents, RecordSource) or contents.record is not self._record:
+        found = locate_record(self._record, contents)
+        if found is None:
             name = contents.model.__name__ if contents else "this"
             raise ConfigurationError(f"a query for {name} cannot use a field of {self._record.__name__}")
-        if reason := contents.unavailable.get(self._name):
+        alias, source = found
+        if reason := source.unavailable.get(self._name):
             raise ConfigurationError(f"{self._name} cannot be used here: {reason}")
-        return f"{DOCUMENT}.{self._stored}"
+        return f"{alias}.{self._stored}"
 
 
 class RecordFields:
@@ -95,10 +97,10 @@ class _HasTag(Expression):
 
     @override
     def write(self, compiler: SQLCompiler, **kw: Any) -> str:
-        contents = kw.get("contents")
-        if not isinstance(contents, RecordSource) or contents.has_tag is None:
+        found = locate_record(Event, kw.get("contents"))
+        if found is None or found[1].has_tag is None:
             raise ConfigurationError("only queries for events can use has_tag()")
-        return compiler.process(contents.has_tag(self._tag), **kw)
+        return compiler.process(found[1].has_tag(self._tag), **kw)
 
 
 @overload

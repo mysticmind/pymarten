@@ -71,7 +71,9 @@ class TextMatch(Expression):
                 f"{contents.model.__name__} has several full-text indexes with the configuration {self._config!r},"
                 " so it is not clear which fields to search"
             )
-        if found and not fitting:
+        search, known = (contents.model, self._config), dialect_of(compiler).searches_without_index
+        if found and not fitting and search not in known:
+            known.add(search)
             logger.warning(
                 "%s has no full-text index with the configuration %r, only %s. Searching all of its text without one.",
                 contents.model.__name__,

@@ -60,6 +60,7 @@ async def write(store: MultiDatabaseStore, tenant: str, stream: UUID) -> None:
         await session.save_changes()
 
 
+@pytest.mark.baseline("DaemonTests.multi_tenancy_by_database.run_projections_end_to_end")
 async def test_tenants_that_share_a_database(marten_databases: MartenDatabases) -> None:
     shared, own = marten_databases.new(CONJOINED), marten_databases.new(CONJOINED)
     tenancy = StaticDatabases({"shared": (shared, ["a", "b"]), "own": (own, ["c"])})
@@ -88,6 +89,8 @@ async def test_tenants_that_share_a_database(marten_databases: MartenDatabases) 
         async with store.query_session(tenant="a") as session:
             assert await session.load(Diary, stream) == Diary(id=stream, texts=["a"])
             assert await notes(session.for_tenant("b")) == ["b"]
+        async with store.query_session(tenant="c") as session:
+            assert await session.load(Diary, stream) == Diary(id=stream, texts=["c"])
 
 
 async def test_what_a_session_for_several_tenants_cannot_do(marten_databases: MartenDatabases) -> None:

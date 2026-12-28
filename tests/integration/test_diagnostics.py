@@ -1,0 +1,149 @@
+"""What tells how a query is run. From ``LinqTests``."""
+
+import re
+from collections.abc import AsyncIterator, Callable
+from typing import Any
+
+import psycopg
+import pytest
+from psycopg.rows import tuple_row
+from pydantic import BaseModel
+from sqlalchemy import func
+
+from pymarten import AutoCreate, DocumentStore, SessionOptions, StoreOptions, each, fields
+from tests.database import MartenDatabases
+
+PREVIEW, METHODS, PLANS = (
+    f"LinqTests.{name}"
+    for name in (
+        "preview_command_matches_the_executed_command",
+        "diagnostic_methods",
+        "where_clause_custom_store_regressions",
+    )
+)
+
+
+class Customer(BaseModel):
+    id: int
+    name: str
+    city: str
+    numbers: list[int] = []
+
+
+class Order(BaseModel):
+    id: int
+    customer: int
+    amount: int
+
+
+c, o = fields(Customer), fields(Order)
+number = each(c.numbers)
+
+
+@pytest.fixture
+async def conninfo(marten_databases: MartenDatabases) -> str:
+    return marten_databases.new(None)
+
+
+@pytest.fixture
+async def store(conninfo: str) -> AsyncIterator[DocumentStore]:
+    async with DocumentStore(conninfo, StoreOptions(auto_create=AutoCreate.ALL)) as store:
+        async with store.lightweight_session() as session:
+            session.store(
+                Customer(id=1, name="Alice", city="Seattle", numbers=[1, 3]),
+                Customer(id=2, name="Bob", city="Portland", numbers=[3]),
+                Customer(id=3, name="Charlie", city="Seattle"),
+                *(Order(id=key, customer=(key + 1) // 2, amount=key * 100) for key in range(1, 4)),
+            )
+            await session.save_changes()
+        yield store
+
+
+def _case(name: str, change: Callable[[Any], Any], *tests: str) -> Any:  # noqa: ANN401
+    return pytest.param(change, id=name, marks=pytest.mark.baseline(*tests))
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        _case("where", lambda q: q.where(c.city == "Seattle").select(c.name), f"{PREVIEW}.plain_where"),
+        _case("select", lambda q: q.select(c.name, c.city), f"{PREVIEW}.select_projection"),
+        _case("distinct", lambda q: q.select(c.city).distinct(), f"{PREVIEW}.distinct"),
+        _case("any", lambda q: q.where(c.numbers.any(lambda n: n > 2)), f"{PREVIEW}.child_collection_any"),
+        _case("contains", lambda q: q.where(c.numbers.contains(1)), f"{PREVIEW}.child_collection_contains"),
+        _case("limit", lambda q: q.order_by(c.name).limit(2), f"{PREVIEW}.order_by_and_take"),
+        _case("offset", lambda q: q.order_by(c.name).offset(1).limit(1), f"{PREVIEW}.order_by_skip_and_take"),
+        _case(
+            "items",
+            lambda q: q.join(number).select(number),
+            f"{PREVIEW}.select_many_over_a_child_value_collection",
+            f"{METHODS}.preview_select_many",
+        ),
+        _case("groups", lambda q: q.group_by(c.city).select(c.city, func.count()), f"{PREVIEW}.group_by"),
+        _case(
+            "join",
+            lambda q: q.join(o, o.customer == c.id).where(o.amount > 150).select(c.name, o.amount),
+            f"{PREVIEW}.inner_join",
+            f"{PREVIEW}.inner_join_filtered_after_the_join",
+        ),
+        _case(
+            "join with conditions",
+            lambda q: q.where(c.city == "Seattle").join(o, o.customer == c.id, o.amount > 100).select(c.name, o.amount),
+            f"{PREVIEW}.join_with_a_where_on_the_inner_side",
+        ),
+        _case(
+            "outer join",
+            lambda q: q.outer_join(o, o.customer == c.id).select(c.name, o.amount),
+            f"{PREVIEW}.left_join",
+        ),
+    ],
+)
+async def test_the_command_finds_the_same(store: DocumentStore, conninfo: str, change: Callable[[Any], Any]) -> None:
+    async with store.query_session() as session:
+        query = change(session.query(Customer))
+        expected = await query.to_list()
+        sql, parameters = await query.to_command()
+    assert set(re.findall(r"%\((\w+)\)s", sql)) == set(parameters)
+    async with await psycopg.AsyncConnection.connect(conninfo, row_factory=tuple_row) as connection:
+        found = await (await connection.execute(sql, parameters)).fetchall()
+    assert len(found) == len(expected) > 0
+
+
+@pytest.mark.baseline(
+    f"{METHODS}.preview_basic_select_command",
+    f"{METHODS}.preview_command_with_where_and_parameters",
+    f"{METHODS}.preview_select_on_query",
+)
+async def test_the_values_are_parameters(store: DocumentStore) -> None:
+    async with store.query_session() as session:
+        assert (await session.query(Customer).to_command()).parameters == {}
+        sql, parameters = await session.query(Customer).where(c.name == "O'Hara", c.id > 7).select(c.name).to_command()
+    assert "O'Hara" not in sql
+    assert set(parameters.values()) == {"O'Hara", 7}
+
+
+COST = re.compile(r"cost=[\d.]+\.\.([\d.]+)")
+
+
+@pytest.mark.baseline(
+    f"{PLANS}.a_session_over_a_caller_owned_transaction_explains_inside_it",
+    f"{PLANS}.a_set_local_in_a_session_transaction_reaches_the_plan",
+    f"{PLANS}.explain_analyze_sees_the_sessions_uncommitted_documents",
+)
+async def test_plans_are_of_the_transaction_of_the_session(store: DocumentStore, conninfo: str) -> None:
+    async def cost(session: Any) -> float:  # noqa: ANN401
+        found = COST.search(await session.query(Customer).explain())
+        assert found
+        return float(found[1])
+
+    async with store.query_session() as other:
+        before = await cost(other)
+        async with await psycopg.AsyncConnection.connect(conninfo) as connection:
+            await connection.execute("set local seq_page_cost = 1000")
+            async with store.lightweight_session(options=SessionOptions(connection=connection)) as session:
+                assert await cost(session) > before * 10
+                session.store(*(Customer(id=key, name="new", city="here") for key in range(10, 32)))
+                await session.save_changes()
+                assert re.search(r"actual .*rows=25\b", await session.query(Customer).explain(analyze=True))
+            assert await other.query(Customer).count() == 3
+            await connection.rollback()

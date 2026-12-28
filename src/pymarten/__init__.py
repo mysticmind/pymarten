@@ -28,7 +28,7 @@ from pymarten.documents.indexes import (
 from pymarten.documents.mapping import BinaryData, CascadeAction, Concurrency, Duplicate, ForeignKey, Int64
 from pymarten.documents.paging import CursorPage
 from pymarten.documents.patching import Patch
-from pymarten.documents.query import DocumentMetadata, JsonResults, Page, Query
+from pymarten.documents.query import Command, DocumentMetadata, JsonResults, Page, Query
 from pymarten.documents.search import TextSearch, text_search
 from pymarten.documents.spatial import spatial
 from pymarten.documents.vectors import HybridMatch, VectorMatch
@@ -182,6 +182,7 @@ __all__ = [
     "Casing",
     "ChangeListener",
     "ChangeSet",
+    "Command",
     "Compacted",
     "CompactingTooEarlyError",
     "CompositeProjection",

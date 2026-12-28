@@ -78,7 +78,7 @@ async def test_queries(documents: DocumentStore) -> None:
             (names.where(w.color == "red").where(w.weight >= 2).order_by(w.weight.desc()).limit(10), ["bravo"]),
         ]
         for query, results in expected:
-            assert await query.to_list() == results, await query.to_sql()
+            assert await query.to_list() == results, await query.to_command()
 
 
 @pytest.mark.compliance(
@@ -337,7 +337,7 @@ async def test_conditions(marten_databases: MartenDatabases, json: JsonOptions, 
             assert await session.query(Target).order_by(t.number).to_list() == [ONE, TWO, THREE]
             for i, (predicate, numbers) in enumerate(PREDICATES):
                 query = session.query(Target).select(t.number).where(predicate())
-                assert set(await query.to_list()) == numbers, f"{i}: {await query.to_sql()}"
+                assert set(await query.to_list()) == numbers, f"{i}: {await query.to_command()}"
 
 
 async def test_selected_values_have_their_python_types(documents: DocumentStore) -> None:

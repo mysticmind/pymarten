@@ -351,6 +351,7 @@ You can also write an aggregate with a method for each type of event: a class me
 | Change a stream safely | `fetch_for_writing(Order, id)`, or `fetch_for_exclusive_writing` to lock it. `async with ... write_to_aggregate(Order, id) as stream:` also saves |
 | Search all streams | `query_all_raw_events().where(e.timestamp > yesterday)`, where `e = fields(Event)`. Then as for documents: `to_list()`, `to_page(1, size=20)`, `count()`, ... Also `aggregate_to(Order)` and `aggregate_to_many(CustomerOverview)` |
 | Search one type of event | `query_raw_event_data_only(OrderShipped).where(fields(OrderShipped).carrier == "DHL")` |
+| Combine documents with events | `session.query(Order).join(session.events.query_raw_event_data_only(OrderShipped), e.stream_id == o.id).select(o, fields(OrderShipped).carrier)`. Also with `query_all_raw_events()` and `query_stream_states()` |
 | Search archived events too | add `include_archived()` or `only_archived()` |
 | Find streams | `query_stream_states().where(s.version > 100)`, where `s = fields(StreamState)` |
 | Set a stream aside | `archive_stream(id)`, `unarchive_stream(id)`, or append `Archived(reason="...")` as its last event |

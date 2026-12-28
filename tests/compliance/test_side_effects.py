@@ -441,11 +441,14 @@ async def test_inline_cannot_append(new_world: NewWorld) -> None:
     assert world.outbox.batches == []
 
 
+@pytest.mark.baseline("DaemonTests.side_effects_in_aggregations.calls_side_effects_when_there_is_a_delete_event")
 async def test_the_id_of_a_deleted_document(new_world: NewWorld) -> None:
     seen = []
 
     def effect(_: DocumentSession, changes: EventSlice[Tower]) -> None:
         seen.append((changes.id, changes.snapshot is None, [event.version for event in changes.events]))
+        if changes.snapshot is None:
+            changes.publish_message(Reported(name=str(changes.id)))
 
     world = await new_world(Towers(effect))
     stream, brief = uuid4(), uuid4()
@@ -455,6 +458,8 @@ async def test_the_id_of_a_deleted_document(new_world: NewWorld) -> None:
     await world.append(stream, Relieved(), Abandoned())
     await world.catch_up()
     assert seen == [(stream, False, [1]), (stream, True, [2, 3])]
+    assert await world.load(stream) is None
+    assert world.outbox.names == [str(stream)]
 
 
 async def test_replacing_the_document(new_world: NewWorld) -> None:
