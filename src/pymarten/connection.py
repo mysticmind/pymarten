@@ -1,8 +1,8 @@
 """The connection of one session."""
 
 import asyncio
-from collections.abc import AsyncGenerator, Awaitable, Callable, Collection, Sequence
-from contextlib import AbstractAsyncContextManager, AsyncExitStack, asynccontextmanager
+from collections.abc import AsyncGenerator, Awaitable, Callable, Collection, Generator, Sequence
+from contextlib import AbstractAsyncContextManager, AsyncExitStack, asynccontextmanager, contextmanager
 from copy import copy
 from dataclasses import dataclass, field
 from datetime import timedelta
@@ -11,8 +11,9 @@ from typing import Any, Self
 import psycopg
 from psycopg import AsyncConnection, IsolationLevel, sql
 
-from pymarten.errors import ConfigurationError
+from pymarten.errors import ConfigurationError, is_temporary
 from pymarten.row_security import Access, access_of, apply_access, current_settings
+from pymarten.statements import WatchedConnection
 from pymarten.telemetry import SessionSpan, TrackLevel
 
 type Connect = Callable[[], AbstractAsyncContextManager[AsyncConnection[Any]]]
@@ -38,6 +39,11 @@ class _State:
     keep: bool = False
     """Whether a read of the batch wants to keep the connection after it."""
     held: _Transaction | None = None
+    requests: int = 0
+    """How many statements were sent."""
+
+    def count(self) -> None:
+        self.requests += 1
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -85,9 +91,11 @@ class SessionConnection:
         keeps: bool = False,
         is_nested: bool = False,
         recover: Callable[[], Awaitable[None]] | None = None,
+        translate: Callable[[psycopg.Error], Exception | None] | None = None,
     ) -> None:
         self._connect = connect
         self._recover = recover
+        self._translate = translate
         self._keeps = keeps
         """Whether everything belongs in one transaction, also reads."""
         self.is_nested = is_nested
@@ -135,12 +143,36 @@ class SessionConnection:
             else:
                 async with self._connect() as connection:
                     await apply_access(connection, self._access)
-                    yield connection
+                    with self._counting(connection):
+                        yield connection
         except Exception as error:
             if error is not self._state.reported:  # by a use within this one
                 self._state.reported = error
                 self.span.fail(error)
+            if translated := self._translated(error):
+                self._state.reported = translated
+                raise translated from error
             raise
+
+    def _translated(self, error: Exception) -> Exception | None:
+        if self._translate is None or not isinstance(error, psycopg.Error) or is_temporary(error):
+            return None
+        return self._translate(error)
+
+    @contextmanager
+    def _counting(self, connection: AsyncConnection[Any]) -> Generator[None]:
+        if not isinstance(connection, WatchedConnection):
+            yield
+            return
+        connection.count = self._state.count
+        try:
+            yield
+        finally:
+            connection.count = None
+
+    @property
+    def request_count(self) -> int:
+        return self._state.requests
 
     @asynccontextmanager
     async def acting(self) -> AsyncGenerator[None]:
@@ -177,7 +209,9 @@ class SessionConnection:
         self._state.keep = True
         if self._state.held is None:
             stack = AsyncExitStack[bool | None]()
-            self._state.held = _Transaction(await stack.enter_async_context(self._connect()), stack)
+            connection = await stack.enter_async_context(self._connect())
+            stack.enter_context(self._counting(connection))
+            self._state.held = _Transaction(connection, stack)
             async with self.acting():
                 pass
 
@@ -210,7 +244,12 @@ class SessionConnection:
     async def commit(self) -> None:
         if self._state.held is not None:
             held, self._state.held = self._state.held, None
-            await held.stack.aclose()  # The pool commits when it takes the connection back.
+            try:
+                await held.stack.aclose()  # The pool commits when it takes the connection back.
+            except psycopg.Error as error:  # such as from constraints that are checked last
+                if translated := self._translated(error):
+                    raise translated from error
+                raise
 
     async def rollback(self) -> None:
         if self._state.batching:

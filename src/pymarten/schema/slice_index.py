@@ -32,7 +32,9 @@ def slice_index_table(name: str, id_type: str) -> SchemaPart:
 async def open_slice_index(connection: AsyncConnection[Any], name: str, id_type: str, options: StoreOptions) -> None:
     """Find the table, or create or update it if the options allow."""
     if options.auto_create is not AutoCreate.CREATE_ONLY or not await table_exists(connection, options.schema, name):
-        await bring_up_to_date(connection, options.schema, [slice_index_table(name, id_type)], options.auto_create)
+        await bring_up_to_date(
+            connection, options.schema, [slice_index_table(name, id_type)], options.auto_create, options.schema_role
+        )
     if not await table_exists(connection, options.schema, name):
         raise SchemaMismatchError(
             f"schema {options.schema!r} has no table {name}; create it, or let PyMarten do so with"

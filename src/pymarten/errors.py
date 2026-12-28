@@ -7,6 +7,8 @@ from uuid import UUID
 from pydantic import BaseModel, RootModel
 
 if TYPE_CHECKING:
+    import psycopg
+
     from pymarten.events.tags import TagQuery
 
 type StreamId = UUID | str
@@ -273,3 +275,27 @@ class MultipleDocumentsError(MartenError):
 
     def __init__(self, model: type[BaseModel]) -> None:
         super().__init__(f"The query for {model.__name__} has more than one result.")
+
+
+_TEMPORARY = frozenset(
+    {
+        "40000",  # transaction_rollback
+        "40P01",  # deadlock_detected
+        "53000",  # insufficient_resources
+        "53100",  # disk_full
+        "53200",  # out_of_memory
+        "53300",  # too_many_connections
+        "53400",  # configuration_limit_exceeded
+        "55000",  # object_not_in_prerequisite_state
+        "55006",  # object_in_use
+        "55P03",  # lock_not_available
+        "57P03",  # cannot_connect_now
+        "58000",  # system_error
+        "58030",  # io_error
+    }
+)
+
+
+def is_temporary(error: psycopg.Error) -> bool:
+    """Whether PostgreSQL says that it could not do something for now."""
+    return error.sqlstate in _TEMPORARY

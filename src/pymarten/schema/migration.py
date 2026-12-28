@@ -94,6 +94,8 @@ class Migration:
     """Whether nothing that exists has to change."""
     obstacles: tuple[str, ...] = ()
     """Changes that existing tables do not allow. `AutoCreate.ALL` replaces those tables."""
+    role: str | None = None
+    """Who makes the changes, and owns what is created, if that is not the user of the connection."""
 
     def __bool__(self) -> bool:
         """Whether there is any difference."""
@@ -101,11 +103,16 @@ class Migration:
 
     @property
     def update_sql(self) -> str:
-        return _script(self.updates)
+        return _script(self._as_role(self.updates))
 
     @property
     def rollback_sql(self) -> str:
-        return _script(self.rollbacks)
+        return _script(self._as_role(self.rollbacks))
+
+    def _as_role(self, statements: tuple[str, ...]) -> tuple[str, ...]:
+        if self.role is None or not statements:
+            return statements
+        return (f"set role {_quoted(self.role)}", *statements, "reset role")
 
     def __add__(self, other: Migration) -> Migration:
         return Migration(
@@ -113,7 +120,12 @@ class Migration:
             rollbacks=other.rollbacks + self.rollbacks,
             creates_only=self.creates_only and other.creates_only,
             obstacles=self.obstacles + other.obstacles,
+            role=self.role or other.role,
         )
+
+
+def _quoted(name: str) -> str:
+    return f'"{name.replace('"', '""')}"'
 
 
 def _script(statements: Sequence[str]) -> str:
@@ -283,7 +295,14 @@ async def apply(connection: AsyncConnection[Any], migration: Migration) -> None:
         raise SchemaMigrationError(f"the schema cannot be updated: {'; '.join(migration.obstacles)}")
     try:
         async with connection.transaction():
-            await _execute(connection, migration.updates)
+            if migration.role is None or not migration.updates:
+                await _execute(connection, migration.updates)
+            else:
+                before = await (await connection.execute("select current_user")).fetchone()
+                await connection.execute(t"set local role {migration.role:i}")
+                await _execute(connection, migration.updates)
+                assert before is not None  # noqa: S101
+                await connection.execute(t"set local role {before[0]:i}")
     except psycopg.OperationalError:
         raise
     except psycopg.DatabaseError as error:
@@ -291,12 +310,16 @@ async def apply(connection: AsyncConnection[Any], migration: Migration) -> None:
 
 
 async def bring_up_to_date(
-    connection: AsyncConnection[Any], schema: str, parts: Sequence[SchemaPart], auto_create: AutoCreate
+    connection: AsyncConnection[Any],
+    schema: str,
+    parts: Sequence[SchemaPart],
+    auto_create: AutoCreate,
+    role: str | None,
 ) -> None:
     """Do what `auto_create` allows to give a schema all it needs, in the current transaction."""
     if auto_create is not AutoCreate.NONE:
         await lock_schema(connection)
-        await apply(connection, await plan(connection, schema, parts, auto_create))
+        await apply(connection, replace(await plan(connection, schema, parts, auto_create), role=role))
 
 
 async def lock_schema(connection: AsyncConnection[Any]) -> None:

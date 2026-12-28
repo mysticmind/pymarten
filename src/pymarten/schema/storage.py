@@ -64,7 +64,7 @@ async def update_event_store(
         await check_can_partition(connection, options)
     tenants = await open_registry(connection, options, options.auto_create)
     parts = _event_parts(options, documents, tags, natural_keys, tenants)
-    await bring_up_to_date(connection, options.schema, parts, options.auto_create)
+    await bring_up_to_date(connection, options.schema, parts, options.auto_create, options.schema_role)
 
 
 def _event_parts(
@@ -215,7 +215,9 @@ class MartenStorage:
                 parts = _event_parts(
                     self._options, self._documents, self._tags, self._projections.natural_keys, tenants
                 )
-                await bring_up_to_date(connection, self._options.schema, parts, AutoCreate.CREATE_OR_UPDATE)
+                await bring_up_to_date(
+                    connection, self._options.schema, parts, AutoCreate.CREATE_OR_UPDATE, self._options.schema_role
+                )
             await self._update(connection, managed)
 
     async def remove_tenants(self, suffixes: Iterable[str]) -> None:
@@ -253,7 +255,9 @@ class MartenStorage:
             for part in document_parts(self._documents, mapping, self._options, serializer, tenants):
                 if part not in parts:
                     parts.append(part)
-        await bring_up_to_date(connection, self._options.schema, parts, AutoCreate.CREATE_OR_UPDATE)
+        await bring_up_to_date(
+            connection, self._options.schema, parts, AutoCreate.CREATE_OR_UPDATE, self._options.schema_role
+        )
 
     def _rolling(self) -> list[tuple[DocumentMapping[Any], RollingPartitions]]:
         mappings = [self._documents.mapping_for(model) for model in self._documents.models]
@@ -294,7 +298,7 @@ class MartenStorage:
         if self._has_events and not from_nothing:
             await check_can_update(connection, self._options, self._tags)
             await check_can_partition(connection, self._options)
-        migration = Migration()
+        migration = Migration(role=self._options.schema_role)
         tenants = {} if from_nothing else await registered_tenants(connection, self._options)
         for schema, parts in self._parts(tenants).items():
             migration += await plan(connection, schema, parts, auto_create, from_nothing=from_nothing)

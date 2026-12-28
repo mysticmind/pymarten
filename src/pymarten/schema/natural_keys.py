@@ -59,7 +59,13 @@ def key_table(name: str, column_type: str, options: StoreOptions) -> SchemaPart:
 async def open_key_table(connection: AsyncConnection[Any], name: str, column_type: str, options: StoreOptions) -> None:
     """Find the table, or create or update it if the options allow."""
     if options.auto_create is not AutoCreate.CREATE_ONLY or not await table_exists(connection, options.schema, name):
-        await bring_up_to_date(connection, options.schema, [key_table(name, column_type, options)], options.auto_create)
+        await bring_up_to_date(
+            connection,
+            options.schema,
+            [key_table(name, column_type, options)],
+            options.auto_create,
+            options.schema_role,
+        )
     if not await table_exists(connection, options.schema, name):
         raise SchemaMismatchError(
             f"schema {options.schema!r} has no table {name}; create it, or let PyMarten do so with"

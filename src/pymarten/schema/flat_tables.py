@@ -72,7 +72,9 @@ async def open_flat_table(
     """Find the table, create or update it if the options allow, and check that it has the columns it should."""
     schema = table.schema or options.schema
     if options.auto_create is not AutoCreate.CREATE_ONLY or not await table_exists(connection, schema, table.name):
-        await bring_up_to_date(connection, schema, [flat_table(table, hypertable)], options.auto_create)
+        await bring_up_to_date(
+            connection, schema, [flat_table(table, hypertable)], options.auto_create, options.schema_role
+        )
     found = dict(await (await connection.execute(sql.SQL(_COLUMNS), (schema, table.name))).fetchall())
     if not found:
         raise SchemaMismatchError(

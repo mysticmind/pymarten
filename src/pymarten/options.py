@@ -19,6 +19,8 @@ from pymarten.telemetry import TelemetryOptions
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
 
+    import psycopg
+
     from pymarten.documents.mapping import Concurrency
     from pymarten.events.side_effects import MessageOutbox
     from pymarten.listeners import ChangeListener, SessionListener
@@ -135,6 +137,18 @@ class LateEventDetection:
     """How often to look."""
 
 
+class TargetServer(Enum):
+    """Which of several servers to use. The values are those of `target_session_attrs` of PostgreSQL."""
+
+    ANY = "any"
+    """What the connection string says."""
+    PRIMARY = "primary"
+    STANDBY = "standby"
+    """Fail if there is none."""
+    PREFER_STANDBY = "prefer-standby"
+    """Use the primary server if there is no other."""
+
+
 @dataclass(frozen=True, slots=True, kw_only=True)
 class DocumentDefaults:
     """How document types are stored whose registration does not say otherwise, like the policies of .NET.
@@ -147,6 +161,7 @@ class DocumentDefaults:
     """Snapshots always have revisions."""
     metadata: bool | frozenset[Metadata] = False
     informational: bool = True
+    start_indexes_by_tenant: bool = False
     partition_by_deletion: bool = False
     """Keep deleted documents in a partition of their own, for all types that have soft deletes and no other
     partitions."""
@@ -208,6 +223,14 @@ class StoreOptions:
     In SQL, ``{schema}`` is the schema of the store, and everything has to be in there. This is done by
     `apply_all_configured_changes_to_database` only. A `TenantTable` has a partition for each tenant.
     What you remove from here stays in the database.
+    """
+    schema_role: str | None = None
+    """The role that changes the schema, and owns all that is created. The user of the connection must be a member.
+
+    It needs the right to create schemas, unless they exist. Extensions are still created by the user of the connection.
+    To give rights on all tables to somebody else, tell PostgreSQL once::
+
+        alter default privileges for role owner in schema shop grant select on tables to reporting
     """
     ngrams_without_accents: bool = False
     """Let `ngram_search` and `NgramIndex` take é for e, with the extension `unaccent`, which must be in `public`.
@@ -282,6 +305,22 @@ class StoreOptions:
 
     In .NET, this is 5 seconds unless told otherwise.
     """
+    pool_size: int = 10
+    """The most connections that a store has open at once, for each database. The daemon has a few of its own."""
+    read_from: TargetServer = TargetServer.ANY
+    """Which server sessions that only read should use, if there are several.
+
+    This needs a connection string that names them all, such as ``host=one,two dbname=shop``. Standby servers are
+    slightly behind, so what was just saved may be missing there. Everything else then uses the primary server.
+    """
+    translate_error: Callable[[psycopg.Error], Exception | None] | None = None
+    """Turn errors of the database into those of the application, or return `None` to leave them as they are::
+
+        def translate(error: psycopg.Error) -> Exception | None:
+            return LimitExceeded() if error.sqlstate == "SH001" else None
+
+    This is for reading and saving with a session. It is not asked about temporary errors, which are tried again.
+    """
     document_defaults: DocumentDefaults = field(default_factory=DocumentDefaults)
     hilo: Hilo = field(default_factory=Hilo)
     """How numeric ids are assigned, for document types that do not say otherwise."""
@@ -298,6 +337,8 @@ class StoreOptions:
 
     def __post_init__(self) -> None:
         check_schema(self.schema)
+        if self.pool_size < 1:
+            raise ConfigurationError("a store needs at least one connection")
         tenant_setting(self.row_level_security)
         if self.tag_version_fill_factor is not None:
             storage_parameters({"fillfactor": self.tag_version_fill_factor})

@@ -2,7 +2,7 @@
 
 import re
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass, field, replace
+from dataclasses import KW_ONLY, dataclass, field, replace
 from datetime import date, datetime
 from enum import Enum, auto
 from types import NoneType, UnionType
@@ -62,6 +62,30 @@ class Concurrency(Enum):
     """Saving fails if the document has changed since it was loaded."""
     REVISIONS = auto()
     """Documents are numbered from 1. Saving fails if the given revision is not higher than the stored one."""
+
+
+_COLUMN_TYPE = re.compile(r"[a-z][a-z0-9_ ]*(\(\d+(, ?\d+)?\))?( with(out)? time zone)?")
+
+
+@dataclass(frozen=True, slots=True)
+class Duplicate:
+    """A field with a column of its own, when that needs more than the name of the field::
+
+    store.documents.register(Order, duplicated=["total", Duplicate("status", type="varchar(20)", not_null=True)])
+    """
+
+    field: str
+    _: KW_ONLY
+    type: str | None = None
+    """That of PostgreSQL. By default, it follows from the annotation of the field."""
+    not_null: bool = False
+    """Refuse documents without a value."""
+
+    def __post_init__(self) -> None:
+        if self.type is not None and not re.fullmatch(
+            r"[a-z][a-z0-9_ ]*(\(\d+(, ?\d+)?\))?( with(out)? time zone)?", self.type
+        ):
+            raise ConfigurationError(f"{self.type!r} is not the type of a column")
 
 
 class CascadeAction(Enum):
@@ -247,6 +271,12 @@ class DocumentMapping[T: BaseModel]:
     foreign_keys: tuple[ForeignKey, ...] = ()
     not_indexed: frozenset[str] = frozenset()
     """Those of the duplicated fields that have no index."""
+    column_types: Mapping[str, str] = field(default_factory=dict)
+    """Those that were chosen for duplicated fields."""
+    required_columns: frozenset[str] = frozenset()
+    """The duplicated fields that need a value."""
+    tenant_first: bool = False
+    """Whether indexes start with the tenant."""
     metadata_fields: Mapping[str, Metadata] = field(default_factory=dict)
     """The fields that are filled in from the columns with metadata."""
     binary_field: str | None = None
@@ -493,9 +523,10 @@ class DocumentRegistry:
         concurrency: Concurrency | None = None,
         metadata: bool | Iterable[Metadata] | None = None,
         informational: bool | None = None,
+        start_indexes_by_tenant: bool | None = None,
         gin_index: bool = False,
         indexes: Iterable[DocumentIndex] = (),
-        duplicated: Iterable[str] = (),
+        duplicated: Iterable[str | Duplicate] = (),
         id_field: str = "id",
         version_field: str = "version",
         dotnet_type: str | None = None,
@@ -519,8 +550,10 @@ class DocumentRegistry:
           Fields of the model that are annotated with `Metadata` do this too.
         - `informational` can be `False` to do without the time of the last change, the .NET type, and a version that
           nothing checks. What fields, indexes and `concurrency` need is still there.
+        - `start_indexes_by_tenant` puts the tenant first in each `Index` on fields of a multi-tenant type, unless it is
+          `unique` for all tenants. Queries for one tenant need this if there are many documents.
         - Without these, and `soft_deleted`, `StoreOptions.document_defaults` decides.
-        - `duplicated` fields are copied to columns of their own.
+        - `duplicated` fields are copied to columns of their own. With `Duplicate`, these can have another type.
         - `dotnet_type` is the full name of the .NET class, if .NET needs to see it.
         - `ignored_indexes` are the names of indexes that others have added, and that must stay when tables are updated.
         - `subclasses` are stored in the same table. Loading or querying one class also finds its subclasses, each
@@ -543,6 +576,8 @@ class DocumentRegistry:
         soft_deleted = defaults.soft_deleted if soft_deleted is None else soft_deleted
         concurrency = concurrency or defaults.concurrency or Concurrency.NONE
         metadata = defaults.metadata if metadata is None else metadata
+        if start_indexes_by_tenant is None:
+            start_indexes_by_tenant = defaults.start_indexes_by_tenant
         informational = defaults.informational if informational is None else informational
         if model in self._projected:
             concurrency = Concurrency.REVISIONS
@@ -554,7 +589,9 @@ class DocumentRegistry:
                 raise ConfigurationError(f"{model.__name__} is a snapshot, which cannot have subclasses")
         hierarchy = None if subclasses is None else self._hierarchy(model, subclasses)
         models = [member for member, _ in hierarchy or ()] or [model]
-        indexes, duplicated, foreign_keys = tuple(indexes), tuple(duplicated), tuple(foreign_keys)
+        indexes, foreign_keys = tuple(indexes), tuple(foreign_keys)
+        chosen = [Duplicate(given) if isinstance(given, str) else given for given in duplicated]
+        copied = tuple(given.field for given in chosen)
         referring = [key.field for key in foreign_keys if key.field != id_field]
         external = {key.field for key in foreign_keys if isinstance(key.references, str)}
         internal = {key.field for key in foreign_keys if not isinstance(key.references, str)}
@@ -564,8 +601,8 @@ class DocumentRegistry:
         if partitions and isinstance(partitions.field, str) and partitions.field != id_field:
             referring.append(partitions.field)
             external.add(partitions.field)
-        not_indexed = external - internal - set(duplicated)
-        duplicated = tuple(dict.fromkeys((*duplicated, *referring)))
+        not_indexed = external - internal - set(copied)
+        copied = tuple(dict.fromkeys((*copied, *referring)))
         metadata_fields = _metadata_fields(models)
         requirements = {
             Metadata.TENANT_ID: (tenancy or self._options.tenancy) is TenancyStyle.CONJOINED,
@@ -585,7 +622,7 @@ class DocumentRegistry:
         for name, marker in metadata_fields.items():
             if not requirements.get(marker, True):
                 raise ConfigurationError(f"{model.__name__} has no {marker.name} for {name}; see `Metadata`")
-            if name in duplicated:
+            if name in copied:
                 raise ConfigurationError(f"{model.__name__}.{name} has a column already, so it cannot be duplicated")
         if not isinstance(metadata, bool):
             recorded = frozenset(metadata)
@@ -596,10 +633,10 @@ class DocumentRegistry:
             recorded = OPTIONAL_METADATA if metadata else frozenset()
         indexed = [path for index in indexes for path in _fields_of(index)]
         recorded |= OPTIONAL_METADATA & {*metadata_fields.values(), *indexed}
-        for path in (*duplicated, *(path for path in indexed if not isinstance(path, Metadata))):
+        for path in (*copied, *(path for path in indexed if not isinstance(path, Metadata))):
             _check_path(_owner_of(models, path), path)
         binary_field = _binary_field(models)
-        if binary_field in (*duplicated, *indexed):
+        if binary_field in (*copied, *indexed):
             raise ConfigurationError(
                 f"{model.__name__}.{binary_field} is binary, so it cannot be duplicated or indexed"
             )
@@ -642,7 +679,7 @@ class DocumentRegistry:
             binary_field=binary_field,
             gin_index=gin_index,
             indexes=indexes,
-            duplicated=duplicated,
+            duplicated=copied,
             id_field=id_field,
             version_field=version_field if has_version else None,
             dotnet_type=dotnet_type,
@@ -651,6 +688,9 @@ class DocumentRegistry:
             hierarchy=hierarchy,
             foreign_keys=foreign_keys,
             not_indexed=frozenset(not_indexed),
+            column_types={given.field: given.type for given in chosen if given.type},
+            required_columns=frozenset(given.field for given in chosen if given.not_null),
+            tenant_first=start_indexes_by_tenant and (tenancy or self._options.tenancy) is TenancyStyle.CONJOINED,
             partitions=partitions,
             hilo=hilo or self._options.hilo,
             identity_key=identity_key,

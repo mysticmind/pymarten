@@ -237,6 +237,8 @@ def value_sql(mapping: DocumentMapping[Any], field: str, serializer: JsonSeriali
 
 def column_type(mapping: DocumentMapping[Any], field: str, serializer: JsonSerializer) -> str:
     """The type of the column that duplicates a field."""
+    if chosen := mapping.column_types.get(field):
+        return chosen
     _, python_type, big = _resolve(mapping.owner_of(field), field)
     return _scalar(python_type, big=big, enums=serializer.enums).column
 

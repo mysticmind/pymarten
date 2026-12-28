@@ -10,7 +10,7 @@ from typing import Any, Self
 from weakref import WeakSet
 
 from psycopg import AsyncConnection, sql
-from psycopg.conninfo import conninfo_to_dict
+from psycopg.conninfo import conninfo_to_dict, make_conninfo
 from psycopg.pq import TransactionStatus
 from psycopg.rows import dict_row
 from psycopg_pool import AsyncConnectionPool
@@ -63,13 +63,14 @@ from pymarten.events.tag_storage import TagPage, TagStore
 from pymarten.events.tombstones import TombstoneWriter
 from pymarten.listeners import SessionListener
 from pymarten.metadata import SessionMetadata
-from pymarten.options import DEFAULT_TENANT, AutoCreate, StoreOptions, TenancyStyle
+from pymarten.options import DEFAULT_TENANT, AutoCreate, StoreOptions, TargetServer, TenancyStyle
 from pymarten.row_security import access_of, apply_access, current_settings
 from pymarten.schema.storage import MartenStorage, update_event_store
 from pymarten.schema.tenants import registered_tenants
 from pymarten.schema.validation import EventSchema, inspect_schema
 from pymarten.serialization import JsonSerializer
 from pymarten.session import DocumentSession, QuerySession
+from pymarten.statements import WatchedConnection
 from pymarten.telemetry import SessionSpan, ambient_ids, database_uri
 
 
@@ -119,6 +120,9 @@ class DocumentStore:
         self.events = model.events
         self.documents = model.documents
         self.projections = model.projections
+        if self.options.read_from is not TargetServer.ANY:
+            # Everything else needs the primary server, whichever is named first.
+            conninfo = make_conninfo(conninfo, target_session_attrs=TargetServer.PRIMARY.value)
         self.database = database
         """Which one of a `MultiDatabaseStore` this is."""
         self.storage = MartenStorage(
@@ -129,11 +133,22 @@ class DocumentStore:
         """Deletes documents and events for good. The store need not be open."""
         self._conninfo = conninfo
         # With many databases, most of them are not in use at any time.
-        self._pool = AsyncConnectionPool(conninfo, min_size=4 if database is None else 0, max_size=4, open=False)
+        idle = min(4, self.options.pool_size) if database is None else 0
+        self._pool = self._make_pool(conninfo, idle)
+        self._reading_pool = self._pool
+        """For sessions that only read."""
+        if self.options.read_from is not TargetServer.ANY:
+            target = make_conninfo(conninfo, target_session_attrs=self.options.read_from.value)
+            self._reading_pool = self._make_pool(target, 0)
         self._context: EventStoreContext | None = None
         self._storage: DocumentStorage | None = None
         self._tombstones: TombstoneWriter | None = None
         self._daemons = WeakSet[ProjectionDaemon]()
+
+    def _make_pool(self, conninfo: str, idle: int) -> AsyncConnectionPool[AsyncConnection[Any]]:
+        return AsyncConnectionPool(
+            conninfo, connection_class=WatchedConnection, min_size=idle, max_size=self.options.pool_size, open=False
+        )
 
     @classmethod
     def part_of(cls, model: StoreModel, database: str, conninfo: str) -> Self:
@@ -152,12 +167,14 @@ class DocumentStore:
             # The pool would go on trying for a while, and not tell what is wrong.
             await (await AsyncConnection.connect(self._conninfo)).close()
         await self._pool.open(wait=True)
+        if self._reading_pool is not self._pool:
+            await self._reading_pool.open()
         try:
             async with self._pool.connection() as connection:
                 updates = self.options.auto_create in (AutoCreate.CREATE_OR_UPDATE, AutoCreate.ALL)
                 found = None if updates else await inspect_schema(connection, self.options)
         except BaseException:
-            await self._pool.close()
+            await self._close_pools()
             raise
         self._context = EventStoreContext(
             options=self.options,
@@ -183,7 +200,12 @@ class DocumentStore:
             if tombstones is not None:
                 await tombstones.drain()
         finally:
-            await self._pool.close()
+            await self._close_pools()
+
+    async def _close_pools(self) -> None:
+        if self._reading_pool is not self._pool:
+            await self._reading_pool.close()
+        await self._pool.close()
 
     @asynccontextmanager
     async def lightweight_session(
@@ -269,7 +291,8 @@ class DocumentStore:
         span = SessionSpan(self.options.telemetry.track_connections, tenant)
         options = options or SessionOptions()
         timeout = options.timeout or self.options.command_timeout
-        connect: Connect = self._pool.connection
+        pool = self._reading_pool if reads_only else self._pool
+        connect: Connect = pool.connection
         if options.connection is not None:
             connect = partial(joining, options.connection, self.documents.tenant_settings)
         elif options.isolation is not None or timeout is not None:
@@ -280,7 +303,8 @@ class DocumentStore:
                 span,
                 keeps=options.isolation is not None,
                 is_nested=options.connection is not None,
-                recover=self._pool.check,
+                recover=pool.check,
+                translate=self.options.translate_error,
             )
         finally:
             span.end()

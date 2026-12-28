@@ -86,6 +86,11 @@ class QuerySession:
         return self._context.database
 
     @property
+    def request_count(self) -> int:
+        """How many statements this session has sent to PostgreSQL, unless it uses a connection of yours."""
+        return self._connection.request_count
+
+    @property
     def reads_with(self) -> SessionConnection:
         return self._connection
 

@@ -2,9 +2,11 @@
 
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime
+from decimal import Decimal
 from typing import Annotated, override
 from uuid import uuid4
 
+import psycopg
 import pytest
 from pydantic import BaseModel
 
@@ -17,6 +19,7 @@ from pymarten import (
     DeadLetterEvent,
     DocumentDefaults,
     DocumentStore,
+    Duplicate,
     EventRange,
     Index,
     Metadata,
@@ -130,6 +133,37 @@ async def test_what_is_needed_stays(store: DocumentStore) -> None:
             await session.save_changes()
     with pytest.raises(ConfigurationError, match="must be `informational`"):
         store.documents.register(Revised, partition_by=RangePartitions("size", {"small": (0, 9)}))
+
+
+class Parcel(BaseModel):
+    id: int
+    status: str | None = "new"
+    weight: Decimal = Decimal(1)
+
+
+@pytest.mark.baseline(
+    "DocumentDbTests.duplicated_field.can_insert_document_with_duplicated_field_with_not_null_constraint",
+    "DocumentDbTests.duplicated_field.can_insert_document_with_duplicated_field_with_null_constraint",
+    "DocumentDbTests.duplicated_field.can_override_with_MartenRegistry",
+)
+async def test_columns_of_another_type(store: DocumentStore) -> None:
+    status = Duplicate("status", type="varchar(5)", not_null=True)
+    store.documents.register(Parcel, duplicated=[status, Duplicate("weight", type="numeric(6,2)")])
+    p = fields(Parcel)
+    async with store.lightweight_session() as session:
+        session.store(Parcel(id=1), Parcel(id=2, status="sent", weight=Decimal("2.5")))
+        await session.save_changes()
+        assert await session.query(Parcel).where(p.status == "sent", p.weight > 2).select(p.id).to_list() == [2]
+        for wrong, error in (
+            (Parcel(id=3, status=None), psycopg.errors.NotNullViolation),
+            (Parcel(id=3, status="too long"), psycopg.errors.StringDataRightTruncation),
+        ):
+            session.store(wrong)
+            with pytest.raises(error):
+                await session.save_changes()
+            session.eject_all_pending_changes()
+    with pytest.raises(ConfigurationError, match="not the type of a column"):
+        Duplicate("status", type="text; drop table x")
 
 
 class Failing(Subscription):

@@ -25,7 +25,7 @@ from pymarten.documents.indexes import (
     VectorDistance,
     VectorIndex,
 )
-from pymarten.documents.mapping import BinaryData, CascadeAction, Concurrency, ForeignKey, Int64
+from pymarten.documents.mapping import BinaryData, CascadeAction, Concurrency, Duplicate, ForeignKey, Int64
 from pymarten.documents.paging import CursorPage
 from pymarten.documents.patching import Patch
 from pymarten.documents.query import DocumentMetadata, JsonResults, Page, Query
@@ -138,6 +138,7 @@ from pymarten.options import (
     StoreOptions,
     StreamIdentity,
     TagStorage,
+    TargetServer,
     TenancyStyle,
     TenantIdStyle,
 )
@@ -203,6 +204,7 @@ __all__ = [
     "DocumentSession",
     "DocumentStore",
     "DocumentVersionError",
+    "Duplicate",
     "DuplicateNaturalKeyError",
     "Embedder",
     "EmptyEventStreamError",
@@ -321,6 +323,7 @@ __all__ = [
     "TagConcurrencyError",
     "TagQuery",
     "TagStorage",
+    "TargetServer",
     "TelemetryOptions",
     "Tenancy",
     "TenancyStyle",

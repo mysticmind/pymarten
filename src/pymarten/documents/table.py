@@ -135,7 +135,8 @@ def document_table(
         **version,
         **{name: definition for name, definition in _METADATA.items() if Metadata(name) in mapping.metadata},
         **{
-            column: f"{column_type(mapping, path, serializer)} null"
+            column: column_type(mapping, path, serializer)
+            + (" not null" if path in mapping.required_columns else " null")
             for column, path in mapping.duplicated_columns.items()
         },
         **({"mt_doc_type": f"varchar null default '{ROOT_TYPE}'"} if mapping.hierarchy else {}),
@@ -145,7 +146,7 @@ def document_table(
     for absent in (*mapping.left_out, *(() if mapping.has_version else ("mt_version",))):
         del columns[absent if isinstance(absent, str) else absent.value]
     key = key_of(mapping)
-    if moving := mapping.moving_column:
+    if (moving := mapping.moving_column) and " not null" not in columns[moving]:
         columns[moving] = columns[moving].replace(" null", " not null")
     key_name = shorten(f"pkey_{mapping.table}_{'_'.join(key)}")
     body = ", ".join(
@@ -225,7 +226,7 @@ async def open_table[T: Any](
     ):
         tenants = await open_registry(connection, options, options.auto_create)
         parts = document_parts(registry, mapping, options, serializer, tenants)
-        await bring_up_to_date(connection, options.schema, parts, options.auto_create)
+        await bring_up_to_date(connection, options.schema, parts, options.auto_create, options.schema_role)
 
     query = """
         select attname, format_type(atttypid, null), pg_get_partkeydef(c.oid), exists (

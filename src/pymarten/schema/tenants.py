@@ -87,7 +87,7 @@ async def open_registry(
 ) -> dict[str, str]:
     """Create the table if that is allowed, and read it."""
     for schema, part in tenant_registry(options).items():
-        await bring_up_to_date(connection, schema, [part], auto_create)
+        await bring_up_to_date(connection, schema, [part], auto_create, options.schema_role)
     return await registered_tenants(connection, options)
 
 

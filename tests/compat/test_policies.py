@@ -1,5 +1,6 @@
 """Settings for all document types make the same tables on both sides."""
 
+from decimal import Decimal
 from typing import override
 from uuid import uuid4
 
@@ -12,12 +13,15 @@ from pymarten import (
     ConcurrencyError,
     DocumentDefaults,
     DocumentStore,
+    Duplicate,
     EventRange,
+    Index,
     Metadata,
     StoreOptions,
     Subscription,
     SubscriptionController,
     SubscriptionSession,
+    TenancyStyle,
     fields,
 )
 from tests.compat.bridge import DotnetMarten
@@ -31,6 +35,14 @@ class Leaflet(BaseModel):
 
 class Contract(Leaflet):
     pass
+
+
+class Binder(BaseModel):
+    id: str
+    title: str
+    code: str
+    pages: int
+    price: Decimal
 
 
 class Printed(BaseModel):
@@ -66,6 +78,21 @@ async def test_policies(dotnet_marten: DotnetMarten, marten_databases: MartenDat
         dotnet_marten("policies", conninfo, options, schema=options.schema, start="create")
     async with DocumentStore(conninfo, options) as store:
         store.documents.register(Leaflet)
+        store.documents.register(
+            Binder,
+            tenancy=TenancyStyle.CONJOINED,
+            start_indexes_by_tenant=True,
+            duplicated=[
+                Duplicate("title", type="varchar(50)", not_null=True),
+                Duplicate("price", type="numeric(10,2)"),
+            ],
+            indexes=[
+                Index("pages"),
+                Index("title", name="by_title"),
+                Index("code", name="code_of_all", unique=True),
+                Index("code", "pages", name="code_of_tenant", unique=True, per_tenant=True),
+            ],
+        )
         store.events.register(Printed)
         store.projections.subscribe(Printer())
         store.documents.register(Contract, concurrency=Concurrency.OPTIMISTIC)
