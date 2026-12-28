@@ -1,6 +1,8 @@
 """Stores with several databases, together with .NET."""
 
+import asyncio
 from collections.abc import Callable
+from dataclasses import replace
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -11,14 +13,18 @@ from pydantic import BaseModel
 
 from pymarten import (
     AutoCreate,
+    DaemonMode,
+    DaemonOptions,
     DatabaseTable,
     DisabledTenantError,
     EventPosition,
     MultiDatabaseStore,
     ProjectionLifecycle,
+    SnapshotLifecycle,
     StaticDatabases,
     StoreOptions,
     TenancyStyle,
+    applies,
 )
 from pymarten.npgsql import to_npgsql
 from tests.compat.bridge import DotnetMarten
@@ -30,6 +36,15 @@ from tests.database import MartenDatabases
 
 class Berth(BaseModel):
     id: str
+
+
+class Berths(BaseModel):
+    id: UUID
+    ships: int = 0
+
+    @applies
+    def shipped(self, _: OrderShipped) -> None:
+        self.ships += 1
 
 
 type Dotnet = Callable[..., dict[str, Any]]
@@ -163,3 +178,39 @@ async def fill_table(main: str, one: str, two: str, dotnet: Dotnet, dotnet_first
             ("disabled", "boolean", "NO", "false"),
         ]
     return databases
+
+
+async def test_one_process_works_on_a_database(dotnet_marten: DotnetMarten, marten_databases: MartenDatabases) -> None:
+    """Whether that is one of .NET or of Python, it runs all projections there, and the other one none."""
+    options = StoreOptions(auto_create=AutoCreate.CREATE_OR_UPDATE)
+    one, two = marten_databases.new(options), marten_databases.new(options)
+
+    def elect() -> dict[str, Any]:
+        return dotnet_marten(
+            "databases",
+            one,
+            options,
+            start="elect",
+            setup=[to_npgsql(one), to_npgsql(two)],
+            runSeconds=3,
+        )
+
+    everything = {"running": ["InvoiceTotal:All", "My Fleets:All"], "locks": [DaemonOptions().lock_id]}
+    assert elect() == {"first": everything, "second": everything}
+
+    hot = replace(QUICK, mode=DaemonMode.HOT_COLD)
+    everywhere = {"first": (one, ["red"]), "second": (two, ["blue", "green"])}
+    async with store_of(StaticDatabases(everywhere), options) as store:
+        store.projections.snapshot(Berths, SnapshotLifecycle.ASYNC)
+        second = await store.for_tenant("blue")
+        async with second.projection_daemon(hot) as daemon:
+            async with asyncio.timeout(SOON.total_seconds()):
+                while len(daemon.running) < 2:  # noqa: ASYNC110
+                    await asyncio.sleep(0.05)
+            nothing = {"running": [], "locks": [DaemonOptions().lock_id]}
+            assert elect() == {"first": everything, "second": nothing}
+            # What is stopped here is still not for others, as long as something else runs.
+            await daemon.stop_projection(Berths)
+            assert elect()["second"] == nothing
+            await daemon.start_projection(Berths)
+            assert len(daemon.running) == 2

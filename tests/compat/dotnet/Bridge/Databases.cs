@@ -5,11 +5,15 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using JasperFx;
 using JasperFx.Events;
+using JasperFx.Events.Daemon;
 using JasperFx.Events.Projections;
 using JasperFx.MultiTenancy;
 using Marten;
+using Marten.Events.Daemon.Coordination;
 using Marten.Events.Projections;
 using Marten.Storage;
+using Microsoft.Extensions.Logging.Abstractions;
+using Npgsql;
 
 public class Berth
 {
@@ -25,6 +29,13 @@ public static class Databases
         opts.Events.TenancyStyle = request.Inline ? TenancyStyle.Conjoined : TenancyStyle.Single;
         opts.Policies.ForAllDocuments(m => m.TenancyStyle = opts.Events.TenancyStyle);
         opts.Projections.Add(new FleetProjection(), ProjectionLifecycle.Async);
+        if (request.Start == "elect")
+        {
+            opts.Projections.AsyncMode = DaemonMode.HotCold;
+            opts.Projections.LeadershipPollingTime = 100;
+            opts.Projections.Snapshot<InvoiceTotal>(SnapshotLifecycle.Async);
+        }
+
         if (request.Number == 1)
         {
             opts.MultiTenantedDatabasesWithMasterDatabaseTable(x => x.ConnectionString = request.Connection);
@@ -87,6 +98,38 @@ public static class Databases
                 var result = await ((IEventStore)store).WaitForProjectionsAsync(
                     JasperFx.Events.EventStorePosition.Parse(request.Taken!), [typeof(Fleet)], TimeSpan.FromSeconds(request.TimeoutSeconds), default);
                 return new JsonObject { ["reached"] = result.Reached };
+
+            // Wants to run everything for a while. Returns what it ran in each database, and all locks there.
+            case "elect":
+                var elected = new JsonObject();
+                await using (var coordinator = new ProjectionCoordinator(store, NullLogger<ProjectionCoordinator>.Instance))
+                {
+                    await coordinator.StartAsync(default);
+                    await Task.Delay(TimeSpan.FromSeconds(request.RunSeconds));
+                    foreach (var database in await store.Storage.AllDatabases())
+                    {
+                        var daemon = await coordinator.DaemonForDatabase(database.Identifier);
+                        await using var connection = database.CreateConnection();
+                        await connection.OpenAsync();
+                        await using var command = new NpgsqlCommand(
+                            "select objid::bigint from pg_locks join pg_database d on d.oid = database"
+                            + " where locktype = 'advisory' and datname = current_database() and classid = 0", connection);
+                        var locks = new JsonArray();
+                        await using var reader = await command.ExecuteReaderAsync();
+                        while (await reader.ReadAsync()) locks.Add(reader.GetInt64(0));
+                        elected[database.Identifier] = new JsonObject
+                        {
+                            ["running"] = new JsonArray(daemon.CurrentAgents()
+                                .Where(x => x.Status == AgentStatus.Running)
+                                .Select(x => x.Name.Identity).Order().Select(x => (JsonNode)x).ToArray()),
+                            ["locks"] = locks
+                        };
+                    }
+
+                    await coordinator.StopAsync(default);
+                }
+
+                return elected;
 
             default: // "project"
                 foreach (var database in await store.Storage.AllDatabases())

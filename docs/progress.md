@@ -16,7 +16,7 @@ Counted without the tests that only concern .NET. Those are in `tests/parity/pla
 |---|---|---|---|
 | Daemon | 317 | 339 | 22 |
 | Event sourcing | 1595 | 1629 | 34 |
-| Events partitioned by tenant | 240 | 251 | 11 |
+| Events partitioned by tenant | 241 | 251 | 10 |
 | LINQ | 1035 | 1059 | 24 |
 | Documents | 1090 | 1100 | 10 |
 | Core | 420 | 429 | 9 |
@@ -27,7 +27,7 @@ Counted without the tests that only concern .NET. Those are in `tests/parity/pla
 | Several hosts | 4 | 4 | 0 |
 | Extensions: vectors, PostGIS, TimescaleDB | 85 | 88 | 3 |
 
-That is 119 open. Many of them are the differences listed below.
+That is 118 open. Many of them are the differences listed below.
 
 ## The last batch
 
@@ -38,13 +38,14 @@ That is 119 open. Many of them are the differences listed below.
   `DropExisting`, because losing data by starting an application is not worth it.
 - Projections can have a `batch_size` of their own, like subscriptions.
 - Changes of the schema are logged by `pymarten.schema`, with their SQL on the level DEBUG.
+- With several databases, a daemon in mode `HOT_COLD` takes one lock for each of them, as .NET does. Before, it took one
+  for each projection, so daemons of .NET and Python did not notice each other there.
 - `StoreOptions.read_from` is tested with a primary server and a standby that lags behind it.
 
 ## Where to go on
 
 The remaining tests are mostly the differences below. The others are rather about how .NET does something, such as how
-many round trips a batched fetch takes, or are candidates for a closer look, like two hot-cold daemons that share whole
-databases instead of single projections.
+many round trips a batched fetch takes.
 
 What was put off: the user guide, a license, and checks on GitHub.
 

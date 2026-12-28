@@ -1,5 +1,7 @@
 """The tables that name the databases of tenants, and what is known about these databases."""
 
+from dataclasses import replace
+from datetime import timedelta
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -10,6 +12,7 @@ from pydantic import BaseModel
 
 from pymarten import (
     AutoCreate,
+    DaemonMode,
     DatabasePool,
     DatabaseTable,
     DisabledTenantError,
@@ -153,3 +156,52 @@ async def test_the_databases_of_a_server(marten_databases: MartenDatabases) -> N
         with pytest.raises(TypeError, match="'tenant'"):
             async with store.lightweight_session():  # type: ignore[call-arg]
                 pass
+
+
+class Count(BaseModel):
+    id: UUID
+    made: int = 0
+
+    @applies
+    def on_made(self, _: Made) -> None:
+        self.made += 1
+
+
+@pytest.mark.baseline(
+    "TenantPartitionedEventsTests.multi_node_hotcold_sharded_partitioned_events"
+    ".two_hotcold_nodes_own_whole_shard_databases_with_per_tenant_fan_out"
+)
+async def test_each_database_of_a_pool_belongs_to_one_process(marten_databases: MartenDatabases) -> None:
+    pool = Pool(marten_databases)
+    homes = {"shard_01": {"a1": 5, "a2": 3}, "shard_02": {"b1": 4, "b2": 6}}
+    heights = {tenant: count for tenants in homes.values() for tenant, count in tenants.items()}
+
+    def process() -> MultiDatabaseStore:
+        store = MultiDatabaseStore(pool.tenancy(), pool.store().options)
+        store.projections.snapshot(Tally, SnapshotLifecycle.ASYNC)
+        store.projections.snapshot(Count, SnapshotLifecycle.ASYNC)
+        return store
+
+    hot, stream = replace(QUICK, mode=DaemonMode.HOT_COLD), uuid4()
+    async with process() as one, process() as two:
+        for shard, tenants in homes.items():
+            for tenant, count in tenants.items():
+                await one.add_tenant(tenant, shard)
+                async with one.lightweight_session(tenant=tenant) as session:
+                    session.events.start_stream(stream, *(Made() for _ in range(count)))
+                    await session.save_changes()
+        async with one.projection_daemon(hot) as first, two.projection_daemon(hot) as second:
+            for shard, tenants in homes.items():
+                store = await one.for_tenant(min(tenants))
+                await store.wait_for_non_stale_projection_data(timedelta(seconds=30))
+                running = [sorted(each.daemons[shard].running) for each in (first, second)]
+                everything = [f"{name}:All:{tenant}" for name in ("Count", "Tally") for tenant in sorted(tenants)]
+                assert sorted(running) == [[], everything]
+                progress = {each.name: each.sequence for each in await store.projection_progress()}
+                for tenant in tenants:
+                    assert progress[f"Tally:All:{tenant}"] == progress[f"HighWaterMark:{tenant}"] == heights[tenant]
+                assert not {"Tally:All", "Count:All"} & progress.keys()
+        for tenant, count in heights.items():
+            async with one.query_session(tenant=tenant) as query:
+                assert await query.load(Tally, stream) == Tally(id=stream, count=count)
+                assert await query.load(Count, stream) == Count(id=stream, made=count)

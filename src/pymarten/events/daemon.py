@@ -120,7 +120,10 @@ class DaemonMode(Enum):
     SOLO = auto()
     """This is the only process with a daemon."""
     HOT_COLD = auto()
-    """Several processes have one. Each projection runs in one of them, and moves to another if that one stops."""
+    """Several processes have one. Each projection runs in one of them, and moves to another if that one stops.
+
+    With a `MultiDatabaseStore`, it is each database whose projections all run in one of them, as in .NET.
+    """
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -151,7 +154,10 @@ class DaemonOptions:
     transaction. A holder that has written anything still counts.
     """
     lock_id: int = 4444
-    """Must be the same in all processes that share the work, and different in others."""
+    """Must be the same in all processes that share the work, and different in others.
+
+    That includes other stores on the same databases of a `MultiDatabaseStore`, even if they have another schema.
+    """
     drain_timeout: timedelta = timedelta(seconds=5)
     """How long stopping waits for work that is under way. After that, it is undone."""
     park_failures: bool = True
@@ -341,10 +347,12 @@ class ProjectionDaemon:
 
     def _shard(self, projection: Runnable | Subscription, tenant: str | None = None) -> _Shard:
         schema, base = self._context.options.schema_of_events, self._options.lock_id
+        # As in .NET, one process does all the work of a database if there are several of them.
+        lock_id = lock_id_for(schema, shard_name(projection), base) if self._context.database is None else base
         return _Shard(
             projection,
             shard_name(projection, tenant),
-            lock_id_for(schema, shard_name(projection), base),
+            lock_id,
             tenant,
             telemetry=ShardTelemetry(projection.name, self._context.uri),
         )
@@ -1109,10 +1117,12 @@ class ProjectionDaemon:
 
     async def _may_run(self, connection: AsyncConnection[Any], shard: _Shard) -> bool:
         """Whether no other process has the lock of a shard. It cannot get it until the transaction ends."""
-        if shard.owned and self._options.mode is DaemonMode.HOT_COLD:
+        is_ours = any(each.owned and each.lock_id == shard.lock_id for each in self._shards)
+        if is_ours and self._options.mode is DaemonMode.HOT_COLD:
             return True
         async with connection.cursor(row_factory=scalar_row) as cursor:
-            await cursor.execute("select pg_try_advisory_xact_lock(%s)", (shard.lock_id,))
+            # Several such transactions can go on at once. They take turns when they claim the progress of a projection.
+            await cursor.execute("select pg_try_advisory_xact_lock_shared(%s)", (shard.lock_id,))
             return bool(await cursor.fetchone())
 
     async def _load_stream(
