@@ -10,7 +10,18 @@ from types import NoneType, UnionType
 from typing import Annotated, Any, Literal, NewType, TypeAliasType, TypeVar, Union, get_args, get_origin
 from uuid import UUID
 
-from pydantic import BaseModel, RootModel
+from pydantic import (
+    AwareDatetime,
+    BaseModel,
+    ByteSize,
+    EmailStr,
+    FutureDate,
+    FutureDatetime,
+    NaiveDatetime,
+    PastDate,
+    PastDatetime,
+    RootModel,
+)
 
 from pymarten.documents.indexes import DocumentIndex, FullTextIndex, Index
 from pymarten.errors import ConfigurationError, SchemaMismatchError
@@ -137,6 +148,19 @@ _CONCRETE: Mapping[Any, Any] = {
 }
 
 
+_OF_PYDANTIC: dict[Any, type] = {
+    AwareDatetime: datetime,
+    NaiveDatetime: datetime,
+    PastDatetime: datetime,
+    FutureDatetime: datetime,
+    PastDate: date,
+    FutureDate: date,
+    EmailStr: str,
+    ByteSize: int,
+}
+"""What the values are of types that only say how to check them."""
+
+
 def unwrap(annotation: Any, metadata: Iterable[Any] = ()) -> tuple[Any, bool]:  # noqa: ANN401
     """The type inside `Annotated`, aliases, `| None` and value types, and whether it is marked as `Int64`.
 
@@ -162,6 +186,9 @@ def unwrap(annotation: Any, metadata: Iterable[Any] = ()) -> tuple[Any, bool]:  
             [annotation] = options
         elif concrete := _CONCRETE.get(get_origin(annotation)):
             annotation = concrete[get_args(annotation)]
+        elif isinstance(annotation, type) and annotation in _OF_PYDANTIC:
+            big = big or annotation is ByteSize
+            annotation = _OF_PYDANTIC[annotation]
         else:
             return annotation, big
 

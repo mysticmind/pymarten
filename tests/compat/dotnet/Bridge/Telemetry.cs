@@ -73,18 +73,25 @@ public static class Telemetry
             await session.Events.FetchForWriting<Order>(stream);
         }
 
-        await RunAsync(store, request, "replay");
+        // The daemon can have caught up before it first looks for events in the background, which is what makes this span.
+        bool HasPolled()
+        {
+            lock (spans) return spans.Any(x => (string?)x!["name"] == "marten.daemon.highwatermark");
+        }
+        await RunAsync(store, request, "replay", HasPolled);
         meters.RecordObservableInstruments();
         return new JsonObject { ["spans"] = spans, ["measured"] = measured };
     }
 
-    private static async Task RunAsync(DocumentStore store, Request request, string? action = null)
+    private static async Task RunAsync(DocumentStore store, Request request, string? action = null, Func<bool>? isDone = null)
     {
         using var daemon = await store.BuildProjectionDaemonAsync();
         await daemon.StartAllAsync();
         await daemon.WaitForNonStaleData(TimeSpan.FromSeconds(request.TimeoutSeconds));
         FleetProjection.Broken = false;
         if (action == "replay") await daemon.ReplayParkedIdentityAsync("My Fleets", request.Tenant, 1, default);
+        var deadline = DateTime.UtcNow.AddSeconds(request.TimeoutSeconds);
+        while (isDone != null && !isDone() && DateTime.UtcNow < deadline) await Task.Delay(20);
         FleetProjection.Broken = request.Broken;
         await daemon.StopAllAsync();
     }
