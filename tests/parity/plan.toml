@@ -2113,3 +2113,90 @@ reason = "Two settings of .NET that exclude each other. Here they are values of 
 tests = [
     "DocumentDbTests.DocumentMappingTests.validate_should_fail_if_using_both_optimistic_concurrency_and_revisioning",
 ]
+
+[[baseline.not_applicable]]
+reason = "Classes and operations inside of Marten, called on their own, and flags of the class that maps a document type"
+tests = [
+    "CoreTests.EventFailureContextTests.dead_letter_event_id_is_assigned_before_the_write",
+    "CoreTests.EventFailureContextTests.unknown_event_type_reports_an_unknown_sequence_when_the_throw_site_has_no_row",
+    "CoreTests.operation_regressions.queued_sql_after_an_eager_apply_does_not_check_storage_features_at_runtime",
+    "CoreTests.sql_injection_via_tenant_id_partition_suffix.quoted_sequence_name_doubles_embedded_quotes",
+    "DocumentDbTests.DocumentMappingTests.disable_partitioning_is_false_by_default",
+    "DocumentDbTests.DocumentMappingTests.use_revision_from_stream_is_false_by_default",
+    "DocumentDbTests.TruncateTableTests.truncate_by_table_name",
+    "EventSourcingTests.AggregationProjectionTests.applies_to_type",
+    "EventSourcingTests.daemon_and_rebuild_regressions.writer_and_deleter_agree_on_identity_for_versioned_per_tenant_shard",
+    "TenantPartitionedEventsTests.Bug_5062_empty_quick_append.empty_quick_append_operation_is_a_clean_no_op",
+]
+
+[[baseline.not_applicable]]
+reason = "The functions that .NET puts into the database for a flat table. Here the projection sends the statement itself"
+tests = [
+    "EventSourcingTests.flat_table_projection_with_stream_id_identifier_end_to_end.functions_are_built",
+]
+
+[[baseline.not_applicable]]
+reason = "A union of C# that holds none of its cases. In Python, a union is a type, and a value always belongs to one of its cases"
+tests = [
+    "EventSourcingTests.union_event_tests.a_default_union_has_no_event_to_append",
+]
+
+[[baseline.not_applicable]]
+reason = "Append with an expected version and AppendOptimistic, which are outdated. `fetch_for_writing` is recommended"
+tests = [
+    "CoreTests.stream_lifecycle_exception_messages.nonexistent_stream_message_keeps_the_id_and_names_the_two_ways_in",
+    "DocumentDbTests.document_storage_shared_store_regressions.replaces_the_max_version_assertion",
+    "DocumentDbTests.document_storage_shared_store_regressions.replaces_the_max_version_assertion_for_string_identity",
+]
+
+[[baseline.not_applicable]]
+reason = "Which database or store a rewrite of events is for. Here it is a method of the store with that database"
+tests = [
+    "EventSourcingTests.choosing_what_a_rewrite_touches.one_database_is_chosen_by_its_identifier",
+    "EventSourcingTests.rewriting_through_the_event_store_seam.a_run_for_another_store_is_refused",
+]
+
+[[baseline.not_applicable]]
+reason = "What .NET monitoring tools ask an event store, with ids and tenants as text. Here a session is opened for a tenant, and conditions compare with values of the right type"
+tests = [
+    "EventSourcingTests.Bug_6461_query_events_by_guid_shaped_stream_key.a_guid_store_finds_a_stream_by_the_text_of_its_id_and_nothing_for_other_text",
+    "EventSourcingTests.query_event_data_tests.a_tenant_scope_on_a_tenantless_store_is_refused_by_name",
+    "EventSourcingTests.query_raw_events_tests.a_tenant_scope_on_a_tenantless_store_is_refused_by_name",
+    "EventSourcingTests.query_stream_states_for_all_tenants.a_store_spanning_several_databases_is_refused_not_answered_from_one",
+    "EventSourcingTests.read_only_event_store_samples.a_metadata_filter_that_is_not_captured_is_refused",
+    "MultiTenancyTests.find_database_for_tenant.conjoined_tenancy_resolves_every_tenant_to_the_one_database",
+]
+
+[[baseline.not_applicable]]
+reason = "Which class of .NET Marten makes the ids of a document type. Here the model makes them, with a default of its id field"
+tests = [
+    "CoreTests.closed_shape_id_strategies_tests.random_guid_assigns_NewGuid_when_empty",
+    "CoreTests.closed_shape_storage_spike_tests.store_assigns_a_sequential_guid_when_id_is_empty",
+]
+
+[[baseline.not_applicable]]
+reason = "In .NET, a scenario collects its steps and runs them once. Here each step runs when it is awaited"
+tests = [
+    "DaemonTests.projection_scenario_quality_tests.a_scenario_cannot_be_executed_twice",
+]
+
+[[baseline.not_applicable]]
+reason = "SkipApplyErrors and SkipSerializationErrors. Here a projection never skips an event because it failed, but parks the document, which is the default of Marten, too"
+tests = [
+    "DaemonTests.database_errors_in_projection_code.the_projections_own_failure_is_still_dead_lettered_under_skip_apply_errors",
+    "DaemonTests.dead_letter_count_read_tests.fetch_and_count_dead_letter_events",
+    "DaemonTests.rebuilds_with_serialization_or_poison_pill_events.rebuild_the_projection_skip_failed_events",
+    "DaemonTests.rebuilds_with_serialization_or_poison_pill_events.rebuild_the_projection_skip_serialization_failures",
+]
+
+[[baseline.not_applicable]]
+reason = "How long Npgsql lets a command run by default. psycopg has no such limit, and `command_timeout` or `SessionOptions.timeout` sets one"
+tests = [
+    "CoreTests.SessionOptionsTests.default_timeout_should_be_npgsql_default_ie_30",
+]
+
+[[baseline.not_applicable]]
+reason = "Errors that the .NET daemon has wrapped in others. Here the daemon notes the error that was raised"
+tests = [
+    "CoreTests.EventFailureContextTests.shard_failure_classifies_an_unknown_event_type_through_wrapping",
+]

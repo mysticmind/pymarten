@@ -14,30 +14,28 @@ Counted without the tests that only concern .NET. Those are in `tests/parity/pla
 
 | Tests | Covered | Of | Open |
 |---|---|---|---|
-| Daemon | 316 | 344 | 28 |
-| Event sourcing | 1589 | 1642 | 53 |
-| Events partitioned by tenant | 235 | 256 | 21 |
+| Daemon | 317 | 339 | 22 |
+| Event sourcing | 1593 | 1631 | 38 |
+| Events partitioned by tenant | 237 | 255 | 18 |
 | LINQ | 1027 | 1068 | 41 |
-| Documents | 1082 | 1105 | 23 |
-| Core | 417 | 441 | 24 |
-| Multi-tenancy | 200 | 223 | 23 |
+| Documents | 1082 | 1100 | 18 |
+| Core | 419 | 432 | 13 |
+| Multi-tenancy | 212 | 222 | 10 |
 | Stress | 5 | 10 | 5 |
 | Value types | 183 | 184 | 1 |
 | Patching | 102 | 104 | 2 |
 | Several hosts | 0 | 4 | 4 |
 | Extensions: vectors, PostGIS, TimescaleDB | 85 | 88 | 3 |
 
-That is 228 open. Some of them only concern .NET, but are not recorded as such yet.
+That is 175 open. Many of them are the differences listed below.
 
 ## The last batch
 
-- Adding a tenant gives it partitions in every table that has them for each tenant, also in those of document types that
-  the program does not know. What somebody has dropped or detached is repaired, and a lost event sequence goes on after
-  the events that are there.
-- `session.stream_rows` reads the rows of an SQL query one after another, like `AdvancedSql.StreamAsync`.
-- A session whose connection is lost can be closed without another error.
-- Tests of everyday queries, metadata, indexes, health checks, several daemons, and tenants in a pool of databases.
-- `RebuildWithBulkCopy` has no counterpart. It would only make rebuilds faster.
+- `ProjectionDaemon.start_projection` and `stop_projection` start and stop one projection of a running daemon, also for
+  one tenant. With `DaemonOptions(only=frozenset())`, a daemon runs nothing until it is told to.
+- What async projections ask the database is logged by `pymarten.sql`, too.
+- `describe_event_store` also tells the types of tags and the tenants that have partitions.
+- Tests of query plans with many tenants, of fetches that race the daemon, and of databases in a pool.
 
 ## Where to go on
 

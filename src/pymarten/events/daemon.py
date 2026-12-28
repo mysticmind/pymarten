@@ -23,6 +23,7 @@ from pymarten.connection import SessionConnection
 from pymarten.documents.mapping import DocumentMapping, plain
 from pymarten.documents.storage import DocumentId, DocumentStorage
 from pymarten.errors import (
+    NO_PARTITION,
     ConfigurationError,
     ParkedLimitReachedError,
     ProjectionRunningElsewhereError,
@@ -240,6 +241,10 @@ class _Shard:
     error: Exception | None = None
     telemetry: ShardTelemetry = field(kw_only=True)
     wake: asyncio.Event = field(default_factory=asyncio.Event)
+    halt: asyncio.Event = field(default_factory=asyncio.Event)
+    """Set if only this one was told to stop."""
+    busy: asyncio.Lock = field(default_factory=asyncio.Lock)
+    """Held while it works."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -330,6 +335,9 @@ class ProjectionDaemon:
         self._task: asyncio.Task[None] | None = None
         self._changing = asyncio.Lock()
         """Held while the daemon starts or stops."""
+        self._choices: dict[tuple[str, str | None], bool] = {}
+        """Which projections, or parts of them for one tenant, were started or stopped by themselves."""
+        self._choosing = asyncio.Lock()
 
     def _shard(self, projection: Runnable | Subscription, tenant: str | None = None) -> _Shard:
         schema, base = self._context.options.schema_of_events, self._options.lock_id
@@ -392,7 +400,7 @@ class ProjectionDaemon:
     @property
     def states(self) -> dict[str, tuple[ShardState, Exception | None]]:
         """What happens to projections and subscriptions here, and why they wait, by the names of their progress."""
-        found = {shard.name: (shard.state, shard.error) for shard in self._shards if shard.owned}
+        found = {shard.name: (shard.state, shard.error) for shard in self._shards if shard.owned or shard.halt.is_set()}
         return found | dict.fromkeys(self._rebuilding, (ShardState.REBUILDING, None))
 
     def runs(self, projection: Runnable) -> bool:
@@ -419,8 +427,10 @@ class ProjectionDaemon:
             await self._context.prepare()
             self._describe_parking()
             self._stopping.clear()
+            self._choices.clear()
             for shard in self._shards:
                 shard.first_mark, shard.begun = None, False
+                shard.halt.clear()
             self._keeps_watcher = True
             self._task, looked = asyncio.create_task(self._run()), asyncio.Event()
             self._looked = looked
@@ -441,6 +451,68 @@ class ProjectionDaemon:
                     parks = self._options.park_failures and self._parks(projection)
                     outcome = "is parked" if parks else "holds up the projection"
                     logger.info("%s (%s): a document that fails %s", member.name, member.identity_access.name, outcome)
+
+    async def start_projection(self, projection: str | type, *, tenant: str | None = None) -> None:
+        """Run a projection or subscription that `stop_projection` has stopped, or that `DaemonOptions.only` leaves out.
+
+        Give its name or class, or the type of its documents. The daemon must have been started. With
+        `DaemonOptions(only=frozenset())`, it runs nothing until you call this. In mode `HOT_COLD`, this process waits
+        for its turn if another one runs the projection. A subscription that starts from the present receives the
+        events that are appended after this returns.
+
+        With `StoreOptions.partition_events_by_tenant`, this can be limited to the events of one tenant.
+        """
+        async with self._choosing:
+            if not self.is_started:
+                raise ConfigurationError("start the daemon before one of its projections")
+            for shard in await self._choose(projection, tenant, runs=True):
+                shard.halt.clear()
+            async with self._watching() as watcher:
+                await self._seek_shards(watcher)
+                await self._move_marks(watcher)
+
+    async def stop_projection(self, projection: str | type, *, tenant: str | None = None) -> None:
+        """Finish what a projection or subscription is doing, and run it no more, while the others go on.
+
+        This holds until `start_projection`, or until the daemon is started again. In mode `HOT_COLD`, another process
+        takes over, so stop it there as well.
+
+        With `StoreOptions.partition_events_by_tenant`, this can be limited to the events of one tenant.
+        """
+        async with self._choosing:
+            if not self.is_started:
+                raise ConfigurationError("the daemon does not run")
+            shards = await self._choose(projection, tenant, runs=False)
+            for shard in shards:
+                shard.halt.set()
+                shard.wake.set()
+            async with self._connections() as connect:
+                for shard in shards:
+                    async with shard.busy:
+                        if shard.owned:
+                            shard.owned = False
+                            await self._note(connect, shard, ShardState.STOPPED)
+                        shard.state, shard.error = ShardState.STOPPED, None
+            if self._options.mode is DaemonMode.HOT_COLD:
+                async with self._watching() as watcher:
+                    in_use = {shard.lock_id for shard in self._shards if shard.owned}
+                    for lock_id in {shard.lock_id for shard in shards} - in_use:
+                        await watcher.execute("select pg_advisory_unlock(%s)", (lock_id,))
+
+    async def _choose(self, projection: str | type, tenant: str | None, *, runs: bool) -> list[_Shard]:
+        """Remember what somebody wants, and return the shards that this is about."""
+        runnable = self._context.projections.find_async(projection)
+        if tenant is not None and not self._context.options.partition_events_by_tenant:
+            raise ConfigurationError("to start or stop this for one tenant, use partition_events_by_tenant=True")
+        async with self._watching() as watcher:
+            await self._meet_tenants(watcher)
+        shards = [shard for shard in self._shards if shard.projection is runnable and tenant in (None, shard.tenant)]
+        if tenant is None:
+            self._choices = {key: value for key, value in self._choices.items() if key[0] != runnable.name}
+        elif not shards:
+            raise UnknownTenantError(tenant, NO_PARTITION)
+        self._choices[runnable.name, tenant] = runs
+        return shards
 
     async def stop(self) -> None:
         """Finish the work that is under way, and let other processes take over. It can be started again."""
@@ -1114,15 +1186,8 @@ class ProjectionDaemon:
                     await self._meet_tenants(watcher)
                     await self._seek_shards(watcher)
                     if self.running:
-                        marks = await self._detect(watcher)
-                        for shard in [shard for shard in self._shards if shard.tenant in marks]:
-                            mark = marks[shard.tenant]
-                            if mark > shard.mark:
-                                shard.mark, delay = mark, self._options.fast_polling
-                                shard.wake.set()
-                            if shard.owned and shard.first_mark is None:
-                                shard.first_mark = mark
-                                shard.wake.set()
+                        if await self._move_marks(watcher):
+                            delay = self._options.fast_polling
                         await self._seek_requests(watcher)
                         await self._beat(watcher)
             except Exception:
@@ -1131,6 +1196,19 @@ class ProjectionDaemon:
             self._looked.set()
             if await self._pause(delay.total_seconds(), self._appended):
                 await self._pause(_GATHERING)
+
+    async def _move_marks(self, watcher: AsyncConnection[Any]) -> bool:
+        """Let shards know how far they can go. Returns whether that is further than before."""
+        marks, is_further = await self._detect(watcher), False
+        for shard in [shard for shard in self._shards if shard.tenant in marks]:
+            mark = marks[shard.tenant]
+            if mark > shard.mark:
+                shard.mark, is_further = mark, True
+                shard.wake.set()
+            if shard.owned and shard.first_mark is None:
+                shard.first_mark = mark
+                shard.wake.set()
+        return is_further
 
     async def _tend_skips(self) -> None:
         """Look for events that the mark has passed, let projections take them in, and forget what is old."""
@@ -1193,7 +1271,9 @@ class ProjectionDaemon:
                 await self._late_events.note_repaired(connection, projection.name, tenant, sequences)
 
     def _wants(self, shard: _Shard) -> bool:
-        return self._options.only is None or shard.projection.name in self._options.only
+        name = shard.projection.name
+        in_general = self._choices.get((name, None), self._options.only is None or name in self._options.only)
+        return self._choices.get((name, shard.tenant), in_general)
 
     async def _seek_shards(self, watcher: AsyncConnection[Any]) -> None:
         # The lock of a projection is for all tenants, of which there can be many.
@@ -1255,36 +1335,43 @@ class ProjectionDaemon:
         while not self._stopping.is_set() and not shard.is_gone:
             await shard.wake.wait()
             shard.wake.clear()
-            while shard.owned and shard.first_mark is not None and not self._stopping.is_set() and not shard.is_gone:
-                try:
-                    if not shard.begun:
-                        shard.position = await self._begin(connect, shard, shard.first_mark)
-                        shard.begun = True
-                        await self._note(connect, shard, ShardState.RUNNING)
-                    if shard.has_requests:
-                        await self._answer_requests(connect, shard)
-                    if shard.must_prune:
-                        await self._prune(connect, shard)
-                    if shard.position >= shard.mark and not shard.rewound:
+            while (
+                shard.owned
+                and shard.first_mark is not None
+                and not (self._stopping.is_set() or shard.halt.is_set() or shard.is_gone)
+            ):
+                delay = 0.0
+                async with shard.busy:
+                    try:
+                        if not shard.begun:
+                            shard.position = await self._begin(connect, shard, shard.first_mark)
+                            shard.begun = True
+                            await self._note(connect, shard, ShardState.RUNNING)
+                        if shard.has_requests:
+                            await self._answer_requests(connect, shard)
+                        if shard.must_prune:
+                            await self._prune(connect, shard)
+                        if shard.position >= shard.mark and not shard.rewound:
+                            shard.error, failures = None, 0
+                            await self._note(connect, shard, ShardState.RUNNING)
+                            break
+                        shard.rewound = False
+                        shard.position = await self._advance(connect, shard, shard.mark, in_background=True)
+                    except Exception as error:
+                        if shard.tenant is not None and isinstance(error, UnknownTenantError):
+                            logger.info("%s ends, because the tenant was removed", shard.name)
+                            self._forget(shard)
+                            break
+                        shard.error = error
+                        delay = min(2.0**failures, _LONGEST_RETRY)
+                        failures += 1
+                        logger.exception("%s failed. It will be tried again in %s seconds", shard.name, delay)
+                        await self._note(connect, shard, ShardState.PAUSED, error)
+                    else:
                         shard.error, failures = None, 0
                         await self._note(connect, shard, ShardState.RUNNING)
-                        break
-                    shard.rewound = False
-                    shard.position = await self._advance(connect, shard, shard.mark, in_background=True)
-                except Exception as error:
-                    if shard.tenant is not None and isinstance(error, UnknownTenantError):
-                        logger.info("%s ends, because the tenant was removed", shard.name)
-                        self._forget(shard)
-                        break
-                    shard.error = error
-                    delay = min(2.0**failures, _LONGEST_RETRY)
-                    failures += 1
-                    logger.exception("%s failed. It will be tried again in %s seconds", shard.name, delay)
-                    await self._note(connect, shard, ShardState.PAUSED, error)
-                    await self._pause(delay)
-                else:
-                    shard.error, failures = None, 0
-                    await self._note(connect, shard, ShardState.RUNNING)
+                if delay:
+                    await self._pause(delay, shard.halt)
 
     async def _prune(self, connect: _Connect, shard: _Shard) -> None:
         """Forget old rows of a slice index, but none that a parked document needs."""
@@ -1327,7 +1414,7 @@ class ProjectionDaemon:
         )
         async with self._transaction(connect, effects, log, tenant) as (held, connection):
             position = await self._claim(connection, shard.projection, shard.tenant)
-            if position >= up_to or (in_background and self._stopping.is_set()):
+            if position >= up_to or (in_background and (self._stopping.is_set() or shard.halt.is_set())):
                 return position
             gated = position < shard.gate
             silent = gated or not self._options.side_effects

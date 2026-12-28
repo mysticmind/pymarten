@@ -743,6 +743,7 @@ missing.
 | `HardDeleteWhere` on soft-deleted types | Listeners are not told | Told, like other deletions by a condition | They would miss it |
 | Events that projections or subscriptions append in the daemon | Listeners are not told | Told | They would miss them |
 | What the daemon notes about its projections | Can be turned off with `EnableExtendedProgressionTracking` | Always noted, only when something changes; `DaemonOptions.status_heartbeat` adds regular signs of life | It is on by default in Marten 10 |
+| Starting and stopping one projection of a running daemon | `StartAgentAsync` and `StopAgentAsync`, with the name of a shard | `start_projection` and `stop_projection`, with the projection and, if wanted, a tenant | Nobody has to know how the names of shards are made |
 | A projection that failed | Is paused until the daemon is started again | Is paused, but tried again after a while | Trouble that passes needs nobody |
 | Waiting for no projection at all | Reached at once | Refused | It would be a mistake |
 | Rebuilding one document of a projection that is behind, without a daemon | From all events of the stream | As far as the projection is | The other events still need their side effects |

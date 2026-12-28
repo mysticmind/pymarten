@@ -226,6 +226,7 @@ LOOKUP = f"{TENANCY}.sharded_database_id_lookup_does_not_provision"
 
 @pytest.mark.baseline(
     f"{SHARDED}.explorer_status_read_does_not_assign_an_unknown_tenant",
+    f"{SHARDED}.explorer_status_read_throws_for_an_unknown_tenant",
     f"{SHARDED}.explorer_status_read_still_resolves_a_genuinely_assigned_tenant",
     f"{LOOKUP}.an_unknown_tenant_id_is_still_assigned_to_a_shard",
     f"{LOOKUP}.an_assigned_tenant_still_resolves_to_its_own_shard_on_a_cold_store",
