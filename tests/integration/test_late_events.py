@@ -279,6 +279,7 @@ async def test_without_detection(marten_databases: MartenDatabases) -> None:
     f"{RETENTION}.with_detection_off_skips_recorded_past_the_retention_are_deleted_open_or_closed",
     f"{RETENTION}.late_events_are_deleted_past_the_retention_once_repaired_and_no_open_skip_covers_them",
     f"{RETENTION}.a_null_retention_keeps_every_row",
+    "DaemonTests.high_water_skip_retention.the_retention_is_configurable_but_never_shorter_than_the_detection_window",
 )
 @pytest.mark.parametrize("retention", [timedelta(days=7), timedelta(days=5), None])
 @pytest.mark.parametrize("detects", [True, False])

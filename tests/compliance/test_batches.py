@@ -60,6 +60,15 @@ class Proxy:
         for writer in self._writers:
             writer.close()
 
+    async def go_down(self) -> None:
+        """Drop all connections, and accept no others."""
+        self._port = self._server.sockets[0].getsockname()[1]
+        await self.__aexit__()
+        self._writers.clear()
+
+    async def come_back(self) -> None:
+        self._server = await asyncio.start_server(self._serve, "127.0.0.1", self._port)
+
     async def _serve(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         database_reader, database_writer = await asyncio.open_connection(*self._target)
         self._writers += [writer, database_writer]

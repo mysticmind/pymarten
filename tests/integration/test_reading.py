@@ -158,6 +158,12 @@ async def test_streams(store: DocumentStore) -> None:
     f"{JSON}.stream_array_of_string_projection_escapes_embedded_special_characters",
     f"{JSON}.stream_array_of_int_projection_still_emits_valid_json",
     f"{JSON}.stream_array_of_jsonb_documents_still_emits_valid_json",
+    "DocumentDbTests.streaming_json_results.first_returns_first_line",
+    "DocumentDbTests.streaming_json_results.first_async_returns_first_line",
+    "DocumentDbTests.streaming_json_results.first_or_default_returns_first_line",
+    "DocumentDbTests.streaming_json_results.first_or_default_returns_first_line_async",
+    "DocumentDbTests.streaming_json_results.single_or_default_returns_first_and_only_line",
+    "DocumentDbTests.streaming_json_results.single_or_default_returns_first_line_async",
 )
 async def test_json(store: DocumentStore) -> None:
     is_camel = store.options.json.casing is Casing.CAMEL

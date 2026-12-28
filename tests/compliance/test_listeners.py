@@ -321,6 +321,10 @@ async def test_failing_listeners(open_store: Open) -> None:
         assert recorder.last().updated == (second,)  # .NET would save and report the first one again
 
 
+@pytest.mark.baseline(
+    "DocumentDbTests.Using_Global_DocumentSessionListener_Tests.call_listener_events_on_synchronous_session_saves_async",
+    "DocumentDbTests.Using_Local_DocumentSessionListener_Tests.call_listener_events_on_synchronous_session_saves_async",
+)
 async def test_listeners_of_one_session(open_store: Open) -> None:
     order: list[str] = []
 
@@ -340,6 +344,15 @@ async def test_listeners_of_one_session(open_store: Open) -> None:
     assert order == ["store", "session", "store"]
 
 
+@pytest.mark.baseline(
+    "DocumentDbTests.Using_Global_DocumentSessionListener_Tests.call_listener_events_on_document_store",
+    "DocumentDbTests.Using_Global_DocumentSessionListener_Tests.call_listener_events_on_document_store_objects",
+    "DocumentDbTests.Using_Global_DocumentSessionListener_Tests.call_listener_events_on_document_load",
+    "DocumentDbTests.Using_Global_DocumentSessionListener_Tests.call_listener_events_on_document_query",
+    "DocumentDbTests.Using_Global_DocumentSessionListener_Tests.call_listener_events_on_document_load_with_lightweightsession",
+    "DocumentDbTests.Using_Local_DocumentSessionListener_Tests.call_listener_events_on_document_load",
+    "DocumentDbTests.Using_Local_DocumentSessionListener_Tests.call_listener_events_on_document_query",
+)
 async def test_documents_loaded_and_added(open_store: Open) -> None:
     store = await open_store(recorder := Recorder())
     widget, new, numbered = Widget(), Widget(), Numbered()

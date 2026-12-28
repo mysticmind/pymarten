@@ -2,7 +2,15 @@
 
 from typing import Any
 
-from pymarten.documents.expressions import column_or_text, field_sql, is_text, json_sql, json_text, value_sql
+from pymarten.documents.expressions import (
+    column_or_text,
+    field_sql,
+    is_list_of_text,
+    is_text,
+    json_sql,
+    json_text,
+    value_sql,
+)
 from pymarten.documents.indexes import (
     DocumentIndex,
     FullTextIndex,
@@ -102,7 +110,8 @@ def _definition(mapping: DocumentMapping[Any], index: DocumentIndex, serializer:
             return f"using gin (({json_sql(mapping, index.field, serializer)}) jsonb_path_ops)"
         case FullTextIndex():
             for field in index.fields:
-                _require_text(mapping, field)
+                if not is_list_of_text(mapping, field):
+                    _require_text(mapping, field)
             return f"using gin (({vector_sql(mapping, index, serializer)}))"
         case NgramIndex():
             _require_text(mapping, index.field)

@@ -30,6 +30,9 @@ class BigNumbered(BaseModel):
     id: Int64 | None = None
 
 
+@pytest.mark.baseline(
+    "DocumentDbTests.storing_documents.persist_a_single_document",
+)
 @pytest.mark.compliance(
     f"{LOAD}.store_and_load_by_guid_identity",
     f"{LOAD}.the_object_overload_resolves_canonical_identities_too",
@@ -66,6 +69,10 @@ async def test_missing_documents(documents: DocumentStore) -> None:
         assert await session.load_many(Gadget, []) == []
 
 
+@pytest.mark.baseline(
+    "DocumentDbTests.document_identity_shared_store_regressions.try_to_load_a_guid_identified_type_with_wrong_type",
+    "DocumentDbTests.document_identity_shared_store_regressions.try_to_load_a_guid_identified_type_with_wrong_type_async",
+)
 async def test_an_id_of_another_type_is_refused(documents: DocumentStore) -> None:
     async with documents.lightweight_session() as session:
         with pytest.raises(ConfigurationError, match="is not an id of Widget"):

@@ -41,6 +41,13 @@ class DisabledTenantError(MartenError):
         self.tenant = tenant
 
 
+class DefaultTenantError(ConfigurationError):
+    """With `StoreOptions.allow_default_tenant=False`, sessions and bulk inserts need a tenant of their own."""
+
+    def __init__(self) -> None:
+        super().__init__("this store does not allow the default tenant, so give the session another one")
+
+
 class WrongDatabaseError(MartenError):
     """A tenant is not in the database that a session or store is for, as far as this process knows."""
 

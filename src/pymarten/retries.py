@@ -36,10 +36,14 @@ def can_save_again(error: psycopg.Error) -> bool:
 
 def can_read_again(error: psycopg.Error) -> bool:
     """Whether a read can work next time. Timeouts are not repeated, because they have taken long enough already."""
+    return is_temporary(error) or is_disconnected(error)
+
+
+def is_disconnected(error: psycopg.Error) -> bool:
+    """Whether the connection broke, or could not be made."""
     if error.sqlstate is None:
-        # The connection broke, or could not be made.
         return isinstance(error, psycopg.OperationalError) and not isinstance(error, PoolTimeout)
-    return is_temporary(error) or error.sqlstate in _DISCONNECTED or error.sqlstate.startswith("08")
+    return error.sqlstate in _DISCONNECTED or error.sqlstate.startswith("08")
 
 
 async def pause(delay: float) -> None:

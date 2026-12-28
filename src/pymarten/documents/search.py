@@ -7,7 +7,15 @@ from typing import Any, override
 import sqlalchemy as sa
 from sqlalchemy.sql.compiler import SQLCompiler
 
-from pymarten.documents.expressions import Expression, column_or_text, dialect_of, locate, root_of
+from pymarten.documents.expressions import (
+    Expression,
+    column_or_text,
+    dialect_of,
+    is_text,
+    json_text,
+    locate,
+    root_of,
+)
 from pymarten.documents.indexes import FullTextIndex, check_configuration
 from pymarten.documents.mapping import DocumentMapping
 from pymarten.errors import ConfigurationError
@@ -124,7 +132,11 @@ def vector_sql(
     mapping: DocumentMapping[Any], index: FullTextIndex, serializer: JsonSerializer, alias: str | None = None
 ) -> str:
     """The words of a document that an index has."""
-    fields = [column_or_text(mapping, field, serializer, alias) for field in index.fields]
+    # The words of a list are those of its JSON, even if it also has a column.
+    fields = [
+        (column_or_text if is_text(mapping, field) else json_text)(mapping, field, serializer, alias)
+        for field in index.fields
+    ]
     if index.weights:
         weights = (index.weights[field].value for field in index.fields)
         return " || ".join(

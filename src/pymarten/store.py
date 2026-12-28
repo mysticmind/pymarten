@@ -27,7 +27,7 @@ from pymarten.documents.mapping import DocumentRegistry
 from pymarten.documents.query import Reader, TenantScope
 from pymarten.documents.storage import DocumentStorage
 from pymarten.documents.tracking import Tracking
-from pymarten.errors import ConfigurationError, SchemaMismatchError, StreamId, WrongDatabaseError
+from pymarten.errors import ConfigurationError, DefaultTenantError, SchemaMismatchError, StreamId, WrongDatabaseError
 from pymarten.events.base import shard_name
 from pymarten.events.boundaries import EventBoundary
 from pymarten.events.bulk import BulkEvents, NewStream
@@ -332,7 +332,7 @@ class DocumentStore:
         options: SessionOptions | None,
     ) -> AsyncGenerator[DocumentSession]:
         context, storage, tombstones = self._require_open()
-        own_tenant = self._tenant(tenant)
+        own_tenant = self._named_tenant(tenant)
         correlation_id, causation_id = ambient_ids()
         with self._connection(own_tenant, options) as connection:
             session = DocumentSession(
@@ -385,7 +385,7 @@ class DocumentStore:
         options: SessionOptions | None = None,
     ) -> AsyncGenerator[QuerySession]:
         """A session that only reads."""
-        async with self._reading(self._tenant(tenant), listeners, options=options) as session:
+        async with self._reading(self._named_tenant(tenant), listeners, options=options) as session:
             yield session
 
     @asynccontextmanager
@@ -534,7 +534,7 @@ class DocumentStore:
         memory. This is part of your own transaction if you pass its `connection`. Listeners are not told about it.
         """
         _, storage, _ = self._require_open()
-        own_tenant = self._tenant(tenant)
+        own_tenant = self._named_tenant(tenant)
         async with self._bulk_connection(connection) as own:
             settings = sorted(self.documents.tenant_settings)
             before = await current_settings(own, settings) if connection is not None else ()
@@ -563,7 +563,7 @@ class DocumentStore:
         context, _, _ = self._require_open()
         await context.prepare()
         async with self._bulk_connection(connection) as own:
-            return await BulkEvents(context, own, self._tenant(tenant)).insert_streams(streams)
+            return await BulkEvents(context, own, self._named_tenant(tenant)).insert_streams(streams)
 
     async def import_events(
         self,
@@ -590,7 +590,7 @@ class DocumentStore:
         context, _, _ = self._require_open()
         await context.prepare()
         async with self._bulk_connection(connection) as own:
-            bulk = BulkEvents(context, own, self._tenant(tenant))
+            bulk = BulkEvents(context, own, self._named_tenant(tenant))
             return await bulk.import_events(streams, events, keep_sequences=keep_sequences)
 
     @asynccontextmanager
@@ -939,6 +939,13 @@ class DocumentStore:
         if self._context is None or self._storage is None or self._tombstones is None:
             raise ConfigurationError("the store is not open; use it with `async with`")
         return self._context, self._storage, self._tombstones
+
+    def _named_tenant(self, tenant: str | None) -> str:
+        """Of what an application asks for, which might have to be for a tenant."""
+        own = self._tenant(tenant)
+        if own == DEFAULT_TENANT and not self.options.allow_default_tenant:
+            raise DefaultTenantError
+        return own
 
     def _tenant(self, tenant: str | None) -> str:
         own = self.documents.session_tenant(tenant)

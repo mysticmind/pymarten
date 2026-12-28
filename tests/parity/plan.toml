@@ -611,3 +611,171 @@ tests = [
     "MultiTenancyTests.using_master_table_multi_tenancy.can_start_up_without_error",
     "MultiTenancyTests.using_master_table_multi_tenancy_with_datasource",
 ]
+
+[[baseline.not_applicable]]
+reason = "Blocks of ids that .NET fetches ahead, because it gives ids to documents without waiting. Here that happens when saving, which can wait"
+tests = [
+    "DocumentDbTests.hilo_prefetch_tests.the_prefetched_block_replaces_an_exhausted_one_without_a_synchronous_fetch",
+    "DocumentDbTests.hilo_prefetch_tests.falls_back_to_a_synchronous_fetch_when_the_prefetch_has_not_landed",
+    "DocumentDbTests.hilo_prefetch_tests.a_prefetch_overtaken_by_the_fallback_is_discarded_rather_than_issued_out_of_order",
+    "DocumentDbTests.hilo_prefetch_tests.the_synchronous_path_never_waits_on_a_prefetch_in_flight",
+    "DocumentDbTests.hilo_prefetch_tests.racing_a_prefetch_for_the_hilo_row_costs_the_synchronous_path_no_attempts",
+    "DocumentDbTests.hilo_prefetch_tests.the_async_path_waits_for_the_prefetch_instead_of_fetching_again",
+    "DocumentDbTests.hilo_prefetch_tests.a_failed_prefetch_falls_back_and_never_poisons_the_sequence",
+    "DocumentDbTests.hilo_prefetch_tests.concurrent_sync_and_async_callers_never_get_the_same_id",
+    "DocumentDbTests.hilo_set_floor_race_tests",
+    "DocumentDbTests.hilo_set_floor_never_steps_back_tests",
+    "DocumentDbTests.synchronous_sequence_storage_tests",
+]
+
+[[baseline.not_applicable]]
+reason = "What .NET finds by reflection: fields next to properties, setters that are private, and the culture of the process. A Pydantic model has fields only"
+tests = [
+    "DocumentDbTests.private_identity_fields",
+    "DocumentDbTests.DocumentMappingTests.find_field_for_immediate_field_that_is_not_duplicated",
+    "DocumentDbTests.DocumentMappingTests.find_field_for_immediate_property_that_is_not_duplicated",
+    "DocumentDbTests.DocumentMappingTests.pick_up_lower_case_field_id",
+    "DocumentDbTests.DocumentMappingTests.pick_up_lower_case_property_id",
+    "DocumentDbTests.DocumentMappingTests.pick_up_upper_case_field_id",
+    "DocumentDbTests.DocumentMappingTests.pick_up_upper_case_property_id",
+    "DocumentDbTests.using_natural_identity_keys.finds_the_id_member_with_the_attribute_on_a_field",
+    "DocumentDbTests.using_natural_identity_keys.finds_the_id_member_with_the_attribute_on_a_property",
+    "DocumentDbTests.DocumentIdStrategyTests.uses_no_id_generation_for_non_public_id",
+    "DocumentDbTests.DocumentIdStrategyTests.uses_no_id_generation_without_id_setter",
+    "DocumentDbTests.document_session_load_document.when_collectionstorage_asarray_and_with_readonlycollection_with_integers_and_private_setter",
+    "DocumentDbTests.storing_documents.store_document_inherited_from_document_with_id_from_another_assembly",
+    "DocumentDbTests.persist_and_query_via_dynamic.CanPersistAndQueryDynamic",
+]
+
+[[baseline.not_applicable]]
+reason = "Attributes and methods of a document class that configure its table. Here `documents.register` is the only way, and it is tested"
+tests = [
+    "DocumentDbTests.DocumentMappingTests.doc_type_with_use_optimistic_concurrency_attribute",
+    "DocumentDbTests.DocumentMappingTests.picks_up_marten_attribute_on_document_type",
+    "DocumentDbTests.DocumentMappingTests.picks_up_marten_ginindexed_attribute_on_document_type",
+    "DocumentDbTests.DocumentMappingTests.picks_up_searchable_attribute_on_fields",
+    "DocumentDbTests.DocumentMappingTests.picks_up_searchable_attribute_on_properties",
+    "DocumentDbTests.DocumentMappingTests.uses_ConfigureMarten_for_projection_view_type_registered_only_via_projection",
+    "DocumentDbTests.DocumentMappingTests.uses_ConfigureMarten_method_to_alter_mapping_upon_construction",
+    "DocumentDbTests.DocumentMappingTests.uses_ConfigureMarten_method_to_alter_mapping_upon_construction_with_the_generic_signature",
+    "DocumentDbTests.configuring_foreign_key_fields.should_get_foreign_key_from_attribute",
+    "DocumentDbTests.configuring_mapping_deletion_style.can_be_configured_by_attribute",
+    "DocumentDbTests.configuring_mapping_deletion_style.can_configure_index_via_attribute",
+    "DocumentDbTests.duplicated_field.can_override_field_type_selection_on_the_attribute",
+    "DocumentDbTests.duplicated_field.can_override_index_sort_order_on_the_attribute",
+    "DocumentDbTests.duplicated_field.can_override_index_type_and_name_on_the_attribute",
+    "DocumentDbTests.hilo_configuration_overrides.can_override_at_document_level_with_attribute",
+    "DocumentDbTests.soft_deletes.should_partition_through_attribute",
+    "DocumentDbTests.soft_deletes_with_partitioning.should_partition_through_attribute",
+    "DocumentDbTests.assigning_versions_to_documents.setting_version_member_opts_into_optimistic_concurrency",
+    "DocumentDbTests.assigning_versions_to_documents.version_member_set_by_attribute",
+    "DocumentDbTests.Bug_6187_created_at_index_enables_the_column.the_attribute_enables_the_column_it_indexes",
+    "DocumentDbTests.configuring_the_document_type_alias.DocumentAlias_attribute_changes_the_alias",
+    "DocumentDbTests.duplicate_foreign_keys.an_attribute_and_the_same_foreign_key_in_the_registry_is_declared_once",
+    "DocumentDbTests.full_text_index.using_a_full_text_index_through_attribute_on_class_with_default",
+    "DocumentDbTests.full_text_index.using_a_single_property_full_text_index_through_attribute_with_custom_settings",
+    "DocumentDbTests.full_text_index.using_a_single_property_full_text_index_through_attribute_with_default",
+    "DocumentDbTests.full_text_index.using_multiple_properties_full_text_index_through_attribute_with_custom_settings",
+    "DocumentDbTests.full_text_index.using_multiple_properties_full_text_index_through_attribute_with_default",
+    "DocumentDbTests.long_versioned_revisioning.infer_numeric_revisioning_from_ILongVersioned",
+    "DocumentDbTests.numeric_revisioning.decorate_int_property_with_Version_attribute",
+    "DocumentDbTests.numeric_revisioning.infer_configuration_from_IRevisioned_interface",
+    "DocumentDbTests.schema_migration_regressions.override_the_db_type_with_attribute",
+    "DocumentDbTests.when_disabling_informational_schema_everywhere.marker_interfaces_win",
+]
+
+[[baseline.not_applicable]]
+reason = "Newtonsoft.Json, and the lazy sequences that it stores with the names of their .NET types"
+tests = [
+    "DocumentDbTests.document_storage_regressions.When_Querying_Using_Newtonsoft_Json_Should_Persist_And_Fetch_BigInteger_Values",
+    "DocumentDbTests.document_storage_regressions.When_Stored_With_Newtonsoft_And_Fetched_With_STJ_Should_Succeed",
+    "DocumentDbTests.document_storage_regressions.When_Stored_With_STJ_And_Fetched_With_Newtonsoft_Should_Succeed",
+    "DocumentDbTests.document_storage_regressions.can_read_back_a_document_holding_a_filtered_sequence",
+    "DocumentDbTests.document_storage_regressions.can_read_back_after_patching_with_a_lazy_sequence",
+    "DocumentDbTests.binary_documents.a_source_generated_json_context_leaves_the_bytes_out_too",
+    "DocumentDbTests.binary_documents.replacing_the_resolver_through_configure_keeps_the_bytes_out",
+]
+
+[[baseline.not_applicable]]
+reason = "Methods that do the same as others without async, or for ids and documents whose type is only known at runtime. Python needs no second method for either"
+tests = [
+    "DocumentDbTests.Using_Global_DocumentSessionListener_Tests.call_listener_events_on_synchronous_session_saves",
+    "DocumentDbTests.Using_Local_DocumentSessionListener_Tests.call_listener_events_on_synchronous_session_saves",
+    "DocumentDbTests.batched_querying_acceptance_Tests.can_query_documents_synchronously",
+    "DocumentDbTests.bulk_insert_regressions.can_bulk_insert_sync",
+    "DocumentDbTests.bulk_loading_Tests.store_multiple_types_of_documents_at_one_time_by_StoreObjects",
+    "DocumentDbTests.check_document_exists.check_exists_by_object_id",
+    "DocumentDbTests.check_document_exists_in_batch.check_exists_in_batch_by_object_id",
+    "DocumentDbTests.hilo_thread_pool_starvation_tests",
+    "DocumentDbTests.insert_and_update_through_the_store_agnostic_contract",
+    "DocumentDbTests.row_level_security_reset_on_dispose.synchronous_dispose_of_a_document_session_resets_the_tenant_setting",
+    "DocumentDbTests.row_level_security_reset_on_dispose.synchronous_dispose_resets_the_tenant_setting_on_the_pooled_connection",
+    "DocumentDbTests.row_level_security_with_conjoined_tenancy.sets_session_tenant_setting_for_ambient_dot_net_transaction",
+    "DocumentDbTests.serializable_transactions.synchronous_factories_refuse_a_serializable_session",
+]
+
+[[baseline.not_applicable]]
+reason = "Placeholders in SQL text. Here values stand in the text itself, in a template string"
+tests = [
+    "DocumentDbTests.query_by_sql.query_by_one_parameter_async_custom_placeholder",
+    "DocumentDbTests.query_by_sql.query_with_matches_sql_custom_placeholder",
+    "DocumentDbTests.query_by_sql.stream_query_by_one_parameter_custom_placeholder",
+]
+
+[[baseline.not_applicable]]
+reason = "An id belongs to one document, also in a table with partitions. Saving it with another value for the partition moves it, where Marten keeps both"
+tests = [
+    "DocumentDbTests.Bug_4223_update_partitioned_composite_pk",
+]
+
+[[baseline.not_applicable]]
+reason = "Settings of Marten that nothing uses any more, or the namespaces that its generated code needs"
+tests = [
+    "DocumentDbTests.DocumentMappingTests.default_search_mode_is_jsonb_to_record",
+    "DocumentDbTests.MartenRegistryTests.property_searching_override",
+    "DocumentDbTests.MartenRegistryTests.mapping_is_set_to_containment_if_gin_index_is_added",
+    "DocumentDbTests.Bug_1984_need_to_recursively_reference_assemblies_in_lamar_code_generation",
+]
+
+[[baseline.not_applicable]]
+reason = "The operations that the .NET daemon queues to write its progress, called on their own"
+tests = [
+    "DaemonTests.projection_progression_operations.insert_progression",
+    "DaemonTests.projection_progression_operations.update_happy_path",
+    "DaemonTests.projection_progression_operations.update_sad_path",
+    "DaemonTests.projection_progression_operations.Bug_2201_update_successfully_but_have_deletion_next",
+    "DaemonTests.AsyncOptionsTests.teardown_by_view_type_1",
+]
+
+[[baseline.not_applicable]]
+reason = "A cache of documents that the .NET daemon keeps between batches, and its limit. Here documents are read again for each batch"
+tests = [
+    "DaemonTests.composite_projection_regressions.cache_limit_one_does_not_break_downstream_lookups",
+    "DaemonTests.multi_stage_projections.downstream_lookups_survive_tiny_upstream_cache",
+    "DaemonTests.build_aggregate_projection.build_with_multi_tenancy_with_caching",
+    "DaemonTests.build_aggregate_projection.end_to_end_with_events_already_published_with_caching",
+    "DaemonTests.build_aggregate_projection.rebuild_the_projection_with_caching",
+    "DaemonTests.custom_aggregation_in_async_daemon.run_end_to_end_with_caching",
+]
+
+[[baseline.not_applicable]]
+reason = "Whether the daemon is registered as a hosted service of a .NET application. Here it is started with async with"
+tests = [
+    "DaemonTests.service_registrations.disabled_by_default",
+    "DaemonTests.service_registrations.hosted_service_is_not_automatically_registered",
+    "DaemonTests.service_registrations.when_registering_as_disabled",
+    "DaemonTests.service_registrations.when_registering_as_solo",
+    "DaemonTests.service_registrations.when_registering_as_HotCold_and_one_database",
+    "DaemonTests.service_registrations.when_registering_as_HotCold_and_multiple_databases",
+    "DaemonTests.subscription_registrations_through_host.use_from_service_provider_as_singleton",
+    "DaemonTests.subscription_registrations_through_host.use_from_service_provider_as_singleton_with_martenStore",
+    "DaemonTests.subscription_registrations_through_host.use_from_service_provider_as_scoped",
+    "DaemonTests.subscription_registrations_through_host.use_from_service_provider_as_scoped_with_martenStore",
+    "DaemonTests.Feature_4284_composite_projection_with_services.can_use_scoped_services_in_projection_registered_under_composite",
+]
+
+[[baseline.not_applicable]]
+reason = "Going back to the defaults of Marten 9, which this has never had"
+tests = [
+    "DaemonTests.blue_green_side_effect_gate.restoring_the_v9_defaults_the_new_version_re_fires_side_effects_over_all_history",
+]

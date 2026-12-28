@@ -223,6 +223,9 @@ async def test_the_store_need_not_be_open(store: DocumentStore) -> None:
     assert await _counts(store) == [0, 0, 0, 0]
 
 
+@pytest.mark.baseline(
+    "DocumentDbTests.hilo_prefetch_tests.resetting_the_floor_discards_a_block_reserved_below_it",
+)
 async def test_numeric_ids_continue_above_a_floor(store: DocumentStore) -> None:
     async def add() -> int:
         async with store.lightweight_session() as session:

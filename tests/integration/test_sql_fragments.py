@@ -62,6 +62,8 @@ async def store(marten_databases: MartenDatabases, request: pytest.FixtureReques
     f"{REGRESSIONS}.with_inside_a_string_literal_is_not_a_common_table_expression",
     f"{REGRESSIONS}.a_join_fragment_containing_where",
     f"{REGRESSIONS}.a_fragment_starting_with_a_clause_keyword",
+    "DocumentDbTests.query_by_sql.query_by_one_named_parameter",
+    "DocumentDbTests.query_by_sql.query_by_two_named_parameters",
 )
 async def test_fragments(store: DocumentStore) -> None:
     frank, jeremy, lindsey, maximilian = USERS

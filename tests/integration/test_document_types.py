@@ -348,6 +348,11 @@ async def test_ids_in_a_row(marten_databases: MartenDatabases) -> None:
         assert [document.id for document in documents] == list(range(1, 5001))
 
 
+@pytest.mark.baseline(
+    "DocumentDbTests.hilo_prefetch_tests.concurrent_sessions_storing_documents_get_unique_ids",
+    "DocumentDbTests.mt_get_next_hi_under_contention.every_concurrent_caller_gets_a_distinct_hi_without_a_retry",
+    "DocumentDbTests.hilo_regressions.generate_hilo_in_highly_concurrent_scenarios",
+)
 @marks(COUNTED, "is_thread_safe")
 @marks("DocumentDbTests.hilo_configuration_overrides", "set_default_sequencename")
 async def test_ids_of_many_writers(marten_databases: MartenDatabases) -> None:

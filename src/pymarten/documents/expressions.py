@@ -89,6 +89,33 @@ class MartenDialect(PGDialect_psycopg):
         """Document types and configurations of text searches that there was a warning about already."""
 
 
+def _wide_enough(own: sa.Integer, values: Iterable[object]) -> sa.types.TypeEngine[Any]:
+    """The type for numbers that are compared with this one. PostgreSQL refuses those that do not fit."""
+    sizes = [each.bit_length() for each in values if isinstance(each, int)]
+    size = max(sizes, default=0)
+    if size > 63:
+        return sa.Numeric()
+    return sa.BigInteger() if size > 31 else own
+
+
+def _type_for(own: sa.types.TypeEngine[Any], values: Iterable[object]) -> sa.types.TypeEngine[Any]:
+    return _wide_enough(own, values) if isinstance(own, sa.Integer) else own
+
+
+class _Integer(sa.Integer):
+    @override
+    def coerce_compared_value(self, op: Any, value: Any) -> Any:
+        own = super().coerce_compared_value(op, value)
+        return _wide_enough(self, [value]) if own is self else own
+
+
+class _BigInteger(sa.BigInteger):
+    @override
+    def coerce_compared_value(self, op: Any, value: Any) -> Any:
+        own = super().coerce_compared_value(op, value)
+        return _wide_enough(self, [value]) if own is self else own
+
+
 class _EnumType(sa.TypeDecorator[Any]):
     """An enum, compared as the number or the name that is stored."""
 
@@ -173,7 +200,7 @@ class _Duration(_Scalar):
 _SCALARS: dict[type, _Scalar] = {
     str: _Scalar(sa.String(), "varchar"),
     bool: _Scalar(sa.Boolean(), "boolean", cast="boolean"),
-    int: _Scalar(sa.Integer(), "integer", cast="integer"),
+    int: _Scalar(_Integer(), "integer", cast="integer"),
     float: _Scalar(sa.Double(), "double precision", cast="double precision"),
     Decimal: _Scalar(sa.Numeric(), "decimal", cast="decimal"),
     UUID: _Scalar(sa.Uuid(), "uuid", cast="uuid"),
@@ -182,7 +209,7 @@ _SCALARS: dict[type, _Scalar] = {
     time: _Scalar(sa.Time(), "time", function="mt_immutable_time"),
     timedelta: _Duration(sa.Interval(), "interval"),
 }
-_BIGINT = _Scalar(sa.BigInteger(), "bigint", cast="bigint")
+_BIGINT = _Scalar(_BigInteger(), "bigint", cast="bigint")
 
 
 def _scalar(python_type: Any, *, big: bool, enums: EnumStorage) -> _Scalar:  # noqa: ANN401
@@ -268,6 +295,11 @@ def column_or_text(
 def is_text(mapping: DocumentMapping[Any], field: str) -> bool:
     _, python_type, _ = _resolve(mapping.owner_of(field), field)
     return python_type is str
+
+
+def is_list_of_text(mapping: DocumentMapping[Any], field: str) -> bool:
+    _, python_type, _ = _resolve(mapping.owner_of(field), field)
+    return get_origin(python_type) in {list, set, frozenset} and unwrap(get_args(python_type)[0])[0] is str
 
 
 def value_sql(mapping: DocumentMapping[Any], field: str, serializer: JsonSerializer, schema: str) -> str:
@@ -469,7 +501,9 @@ class _OneOf(Condition):
     inherit_cache = False
 
     def __init__(self, value: Field, options: list[Any]) -> None:
-        super().__init__("({} = ANY ({}))", value, sa.bindparam(None, options, ARRAY(value.type), unique=True))
+        super().__init__(
+            "({} = ANY ({}))", value, sa.bindparam(None, options, ARRAY(_type_for(value.type, options)), unique=True)
+        )
         self._value = value
         self._options = options
 

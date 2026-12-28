@@ -296,6 +296,8 @@ Rules:
 - Every read is tenant-filtered. With conjoined tenancy the same stream id can exist in two tenants, so a missing
   filter would leak data. With per-tenant partitions, `seq_id` is not unique across tenants either.
 - Tenant ids must follow the store's `TenantIdStyle`, which can force upper or lower case.
+- `StoreOptions.allow_default_tenant=False` is `DefaultTenantUsageEnabled = false`. A session of a multi-tenant type
+  needs a tenant even without this, but `DEFAULT_TENANT` counts as one.
 - **Global projections** store events under `*DEFAULT*` whatever the session's tenant. Register them in Python with
   `is_global=True` too, or it would write their events to the wrong tenant. As in .NET, a stream is global if it was
   started for such an aggregate, or gets one of its events, and an inline projection still sees the tenant that appended

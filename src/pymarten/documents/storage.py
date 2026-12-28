@@ -47,6 +47,7 @@ class _Sequence:
                 async with await lifeline.connect() as connection:
                     query = psycopg.sql.SQL("select {}(%s)").format(psycopg.sql.Identifier(schema, "mt_get_next_hi"))
                     [[block]] = await (await connection.execute(query, (entity,))).fetchall()
+                # If the commit fails, another process gets the same block.
                 self._next, self._end = block * self._block + 1, (block + 1) * self._block + 1
             self._next += 1
             return self._next - 1
@@ -89,9 +90,9 @@ class DocumentStorage:
             if model not in self._tables:
                 # Not from the pool, because every connection in it may belong to a session that waits for this.
                 async with await self._lifeline.connect() as connection:
-                    self._tables[model] = await open_table(
-                        connection, self.registry, mapping, self.options, self.serializer
-                    )
+                    table = await open_table(connection, self.registry, mapping, self.options, self.serializer)
+                # Only now that it is committed can other connections see it.
+                self._tables[model] = table
         return self._tables[model]
 
     def forget_tables(self) -> None:

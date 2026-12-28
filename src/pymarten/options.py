@@ -204,6 +204,11 @@ class StoreOptions:
     tenancy: TenancyStyle = TenancyStyle.SINGLE
     """Of a `MultiDatabaseStore`, this tells whether tenants that share a database can use the same ids."""
     tenant_id_style: TenantIdStyle = TenantIdStyle.CASE_SENSITIVE
+    allow_default_tenant: bool = True
+    """Whether sessions and bulk inserts can be for `DEFAULT_TENANT`, or for none if nothing they use is multi-tenant.
+
+    `False` finds code that forgets the tenant. Within a session, ``for_tenant(DEFAULT_TENANT)`` is still possible.
+    """
     json: JsonOptions = field(default_factory=JsonOptions)
     auto_create: AutoCreate = AutoCreate.NONE
     event_metadata: bool = False

@@ -12,7 +12,7 @@ from pymarten.errors import ConfigurationError, DisabledTenantError, UnknownTena
 from pymarten.liveness import OwnConnection
 from pymarten.npgsql import from_npgsql, to_npgsql
 from pymarten.options import check_schema
-from pymarten.tenancy import Tenancy, TenantDatabase
+from pymarten.tenancy import KnownTenants, Tenancy, TenantDatabase
 
 _ASSIGNING = 4173_0001
 """The lock that .NET takes too while it chooses the database of a tenant."""
@@ -157,13 +157,13 @@ class DatabasePool(Tenancy):
         self._create = create
         self._is_ready = False
         self._preparing = asyncio.Lock()
-        self._known: dict[str, TenantDatabase] = {}
+        self._known = KnownTenants()
 
     async def add_database(self, identifier: str, conninfo: str) -> None:
         """Add a database at any time, or change its connection string. Tenants stay where they are."""
         async with await self._connect() as connection:
             await connection.execute(self._sql(_ADD), (identifier, to_npgsql(conninfo)))
-        self._known.clear()
+        self._known.forget_all()
 
     async def mark_full(self, identifier: str, *, is_full: bool = True) -> None:
         """Give a database no more tenants. It keeps those that it has."""
@@ -183,7 +183,7 @@ class DatabasePool(Tenancy):
         A tenant that has one keeps it, unless you name another. **Its data stays in the old one**, so move that before.
         If you name one, a tenant that was disabled is enabled again.
         """
-        self._known.pop(tenant, None)
+        self._known.forget(tenant)
         async with await self._connect() as connection:
             await connection.execute("select pg_advisory_xact_lock(%s)", (_ASSIGNING,))
             databases = await self._list(connection)
@@ -198,7 +198,7 @@ class DatabasePool(Tenancy):
                 raise ConfigurationError(f"there is no database {identifier!r} in the pool")
             await connection.execute(self._sql(_ASSIGN), (tenant, identifier))
             await connection.execute(self._sql(_COUNT))
-        self._known.pop(tenant, None)
+        self._known.forget(tenant)
         return identifier
 
     async def forget(self, tenant: str) -> None:
@@ -228,28 +228,33 @@ class DatabasePool(Tenancy):
 
     def knows(self, tenant: str) -> bool:
         """Whether the database of a tenant is remembered since the tables were last looked at."""
-        return tenant in self._known
+        return self._known.get(tenant) is not None
 
     @override
     async def find(self, tenant: str) -> TenantDatabase | None:
-        if tenant not in self._known:
+        async def read() -> TenantDatabase | None:
             async with await self._connect() as connection:
-                if (found := await self._find(connection, tenant)) is None:
-                    return None
-            self._known[tenant] = found
-        return self._known[tenant]
+                return await self._find(connection, tenant)
+
+        return await self._known.find(tenant, read)
 
     @override
     async def databases(self) -> Sequence[TenantDatabase]:
-        async with await self._connect() as connection:
-            rows = await (await connection.execute(self._sql(_TENANTS))).fetchall()
-        result = [TenantDatabase(name, from_npgsql(conninfo), frozenset(tenants)) for name, conninfo, tenants in rows]
-        self._known = {tenant: database for database in result for tenant in database.tenants}
+        result: list[TenantDatabase] = []
+
+        async def read() -> dict[str, TenantDatabase]:
+            nonlocal result
+            async with await self._connect() as connection:
+                rows = await (await connection.execute(self._sql(_TENANTS))).fetchall()
+            result = [TenantDatabase(name, from_npgsql(dsn), frozenset(tenants)) for name, dsn, tenants in rows]
+            return {tenant: database for database in result for tenant in database.tenants}
+
+        await self._known.replace(read)
         return result
 
     @override
     def holds(self, identifier: str, tenant: str) -> bool:
-        return tenant in self._known and self._known[tenant].identifier == identifier
+        return (known := self._known.get(tenant)) is not None and known.identifier == identifier
 
     @override
     async def provide(self, tenant: str) -> TenantDatabase:
@@ -265,7 +270,7 @@ class DatabasePool(Tenancy):
             await connection.execute("select pg_advisory_xact_lock(%s)", (_ASSIGNING,))
             await connection.execute(self._sql(query), (tenant,))
             await connection.execute(self._sql(_COUNT))
-        self._known.pop(tenant, None)
+        self._known.forget(tenant)
 
     async def _find(
         self, connection: AsyncConnection[Any], tenant: str, *, even_disabled: bool = False

@@ -47,7 +47,7 @@ from pymarten.events.tombstones import TombstoneWriter
 from pymarten.events.vectors import VectorProjection, VectorTextMatch
 from pymarten.listeners import ChangeLog, ChangeSet, SessionListener, describe_saved
 from pymarten.metadata import SessionMetadata
-from pymarten.retries import SAVE_DELAYS, can_save_again, pause, repeatable
+from pymarten.retries import SAVE_DELAYS, can_save_again, is_disconnected, pause, repeatable
 from pymarten.telemetry import count_events
 
 type TransactionParticipant = Callable[[AsyncConnection[Any]], Awaitable[None]]
@@ -595,6 +595,14 @@ class DocumentSession(QuerySession):
         """
         if self._connection.is_batching:
             raise ConfigurationError("a batch is for reading, so save the session after it")
+        try:
+            await self._save_changes()
+        except psycopg.Error as error:
+            if is_disconnected(error):
+                await self._connection.recover()  # Or the next save would fail as well.
+            raise
+
+    async def _save_changes(self) -> None:
         self._find_changes()
         listeners = self._listeners if self._is_pending else ()
         for listener in listeners:

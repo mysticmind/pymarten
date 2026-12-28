@@ -16,6 +16,7 @@ from pymarten import (
     DEFAULT_TENANT,
     AutoCreate,
     ConfigurationError,
+    DaemonMode,
     DatabasePool,
     DatabaseTable,
     DisabledTenantError,
@@ -258,8 +259,12 @@ async def test_the_table_can_be_left_to_others(marten_databases: MartenDatabases
         await DatabaseTable(marten_databases.new(OPTIONS), create=False).databases()
 
 
+@pytest.mark.parametrize("mode", DaemonMode)
+@pytest.mark.baseline(
+    f"{TENANCY}.Bug_6348_hotcold_reenabled_tenant_projects_again.a_tenant_disabled_and_enabled_again_projects_again"
+)
 async def test_daemons_follow_the_databases(
-    marten_databases: MartenDatabases, caplog: pytest.LogCaptureFixture
+    marten_databases: MartenDatabases, caplog: pytest.LogCaptureFixture, mode: DaemonMode
 ) -> None:
     main, one, two = (marten_databases.new(OPTIONS) for _ in range(3))
     tenants = DatabaseTable(main)
@@ -269,7 +274,7 @@ async def test_daemons_follow_the_databases(
         store.projections.snapshot(Diary, SnapshotLifecycle.ASYNC)
         stream = uuid4()
         await write(store, "a", stream)
-        async with store.projection_daemon(QUICK, look_every=timedelta(milliseconds=50)) as daemon:
+        async with store.projection_daemon(replace(QUICK, mode=mode), look_every=timedelta(milliseconds=50)) as daemon:
             assert daemon.daemons.keys() == {"a"}
             assert "Could not run the projections of database broken" in caplog.text
             await (await store.for_tenant("a")).wait_for_non_stale_projection_data(SOON)

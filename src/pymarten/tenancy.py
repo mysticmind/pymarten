@@ -2,7 +2,7 @@
 
 import asyncio
 from abc import ABC, abstractmethod
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass, replace
 from typing import Any, override
@@ -59,6 +59,43 @@ class Tenancy(ABC):
         if found is None:
             raise UnknownTenantError(tenant)
         return found
+
+
+class KnownTenants:
+    """The databases of tenants, as last read. What was read before a change of this process is not kept."""
+
+    def __init__(self) -> None:
+        self._databases: dict[str, TenantDatabase] = {}
+        self._changes = 0
+
+    def get(self, tenant: str) -> TenantDatabase | None:
+        return self._databases.get(tenant)
+
+    def forget(self, tenant: str) -> None:
+        self._changes += 1
+        self._databases.pop(tenant, None)
+
+    def forget_all(self) -> None:
+        self._changes += 1
+        self._databases = {}
+
+    async def find(self, tenant: str, read: Callable[[], Awaitable[TenantDatabase | None]]) -> TenantDatabase | None:
+        while (known := self._databases.get(tenant)) is None:
+            changes = self._changes
+            found = await read()
+            if changes == self._changes:
+                if found is not None:
+                    self._databases[tenant] = found
+                return found
+        return known
+
+    async def replace(self, read: Callable[[], Awaitable[Mapping[str, TenantDatabase]]]) -> None:
+        while True:
+            changes = self._changes
+            found = await read()
+            if changes == self._changes:
+                self._databases = dict(found)
+                return
 
 
 class StaticDatabases(Tenancy):
@@ -194,7 +231,7 @@ class DatabaseTable(Tenancy):
         check_schema(schema)
         self._conninfo = conninfo
         self._schema = schema
-        self._known: dict[str, TenantDatabase] = {}
+        self._known = KnownTenants()
         self._is_ready = not create
 
     async def add(self, tenant: str, conninfo: str) -> None:
@@ -205,17 +242,17 @@ class DatabaseTable(Tenancy):
             tenant,
             to_npgsql(conninfo),
         )
-        self._known.pop(tenant, None)
+        self._known.forget(tenant)
 
     async def remove(self, tenant: str) -> None:
         """Forget a tenant. Its database stays."""
         await self._run("delete from {} where tenant_id = %s", tenant)
-        self._known.pop(tenant, None)
+        self._known.forget(tenant)
 
     async def remove_all(self) -> None:
         """Forget all tenants. Their databases stay."""
         await self._run("delete from {}")
-        self._known.clear()
+        self._known.forget_all()
 
     async def disable(self, tenant: str) -> None:
         """Refuse new sessions of a tenant with `DisabledTenantError`, and stop its daemons.
@@ -223,7 +260,7 @@ class DatabaseTable(Tenancy):
         Other processes notice this when they look at the table again, as their daemons do.
         """
         await self._run("update {} set disabled = true where tenant_id = %s", tenant)
-        self._known.pop(tenant, None)
+        self._known.forget(tenant)
 
     async def enable(self, tenant: str) -> None:
         await self._run("update {} set disabled = false where tenant_id = %s", tenant)
@@ -234,20 +271,29 @@ class DatabaseTable(Tenancy):
 
     @override
     async def find(self, tenant: str) -> TenantDatabase | None:
-        if tenant not in self._known:
-            for conninfo, disabled in await self._run(
-                "select connection_string, disabled from {} where tenant_id = %s", tenant
-            ):
-                if disabled:
-                    raise DisabledTenantError(tenant)
-                self._known[tenant] = _describe(tenant, conninfo)
-        return self._known.get(tenant)
+        return await self._known.find(tenant, lambda: self._read(tenant))
+
+    async def _read(self, tenant: str) -> TenantDatabase | None:
+        for conninfo, disabled in await self._run(
+            "select connection_string, disabled from {} where tenant_id = %s", tenant
+        ):
+            if disabled:
+                raise DisabledTenantError(tenant)
+            return _describe(tenant, conninfo)
+        return None
 
     @override
     async def databases(self) -> Sequence[TenantDatabase]:
-        rows = await self._run("select tenant_id, connection_string from {} where not disabled order by tenant_id")
-        self._known = {tenant: _describe(tenant, conninfo) for tenant, conninfo in rows}
-        return list(self._known.values())
+        found: dict[str, TenantDatabase] = {}
+
+        async def read() -> dict[str, TenantDatabase]:
+            nonlocal found
+            rows = await self._run("select tenant_id, connection_string from {} where not disabled order by tenant_id")
+            found = {tenant: _describe(tenant, conninfo) for tenant, conninfo in rows}
+            return found
+
+        await self._known.replace(read)
+        return list(found.values())
 
     @override
     def holds(self, identifier: str, tenant: str) -> bool:

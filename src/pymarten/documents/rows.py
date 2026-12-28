@@ -2,12 +2,12 @@
 
 from collections.abc import Callable
 from string.templatelib import Interpolation, Template
-from typing import Any, TypeIs
+from typing import Any, TypeIs, get_args
 
 from psycopg import sql
 from psycopg.rows import tuple_row
 from psycopg.types.string import TextLoader
-from pydantic import BaseModel, RootModel
+from pydantic import BaseModel, RootModel, TypeAdapter
 
 from pymarten.documents.query import Reader
 from pymarten.errors import ConfigurationError
@@ -106,5 +106,17 @@ class RowQuery:
         serializer = self._reader.storage.serializer
         is_class = isinstance(annotation, type)
         if not is_class or (issubclass(annotation, BaseModel) and not issubclass(annotation, RootModel)):
-            return lambda row: None if row[0] is None else serializer.load_value(annotation, row[0])
+            item = next(iter(get_args(annotation)), object)
+            read_item = self._value_of(item) if isinstance(item, type) and item is not object else _as_it_is
+
+            def read(row: tuple[Any, ...]) -> Any:  # noqa: ANN401
+                if isinstance(row[0], list):  # An array, because JSON is still text here.
+                    return TypeAdapter(annotation).validate_python([read_item((each,)) for each in row[0]])
+                return None if row[0] is None else serializer.load_value(annotation, row[0])
+
+            return read
         return lambda row: None if row[0] is None else serializer.read_column(annotation, row[0])
+
+
+def _as_it_is(row: tuple[Any, ...]) -> Any:  # noqa: ANN401
+    return row[0]

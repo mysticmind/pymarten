@@ -134,12 +134,18 @@ async def test_a_tenant_is_needed(databases: MultiDatabaseStore) -> None:
             pass
 
 
+@pytest.mark.baseline(
+    "MultiTenancyTests.read_your_writes_per_database.the_position_names_the_tenants_database",
+)
 @ports(TENANCY, "an_appended_position_names_the_tenants_database")
 async def test_positions_have_the_database(databases: MultiDatabaseStore) -> None:
     assert await append(databases, RED, 3) == EventPosition(3, RED, f"db_{RED}")
     assert await append(databases, GREEN, 1) == EventPosition(1, GREEN, f"db_{GREEN}")
 
 
+@pytest.mark.baseline(
+    "MultiTenancyTests.read_your_writes_per_database.each_database_is_waited_on_by_its_own_progression",
+)
 @ports(TENANCY, "each_database_is_waited_on_by_its_own_progression")
 async def test_waiting_for_one_database(databases: MultiDatabaseStore) -> None:
     red, green = await append(databases, RED, 3), await append(databases, GREEN, 1)
@@ -152,6 +158,9 @@ async def test_waiting_for_one_database(databases: MultiDatabaseStore) -> None:
         assert (await databases.wait_for_projections(green, ShipmentTally, timeout=SOON)).reached
 
 
+@pytest.mark.baseline(
+    "MultiTenancyTests.read_your_writes_per_database.a_position_read_back_from_a_header_finds_its_database",
+)
 @ports(TENANCY, "a_position_read_back_from_its_text_finds_its_database")
 async def test_waiting_for_a_position_from_text(databases: MultiDatabaseStore) -> None:
     position = EventPosition.parse(str(await append(databases, BLUE, 2)))

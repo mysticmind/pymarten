@@ -175,6 +175,14 @@ class DaemonOptions:
     only: frozenset[str] | None = None
     """The names of the projections and subscriptions to run, if not all of them. Something else must run the others."""
 
+    def __post_init__(self) -> None:
+        for name in ("skip_retention", "heartbeat", "status_heartbeat"):
+            value = getattr(self, name)
+            if value is not None and value <= timedelta():
+                raise ConfigurationError(f"{name} must be more than nothing")
+        if self.batch_size < 1:
+            raise ConfigurationError("batch_size must be at least 1")
+
 
 def lock_id_for(schema: str, shard: str, base: int) -> int:
     """The advisory lock of a shard, as .NET computes it, so that daemons on both sides share the work."""
