@@ -227,11 +227,15 @@ class SessionConnection:
         self.span.add("marten.batch.execution.started")
         assert self._state.held is not None  # noqa: S101
         connection = self._state.held.connection
-        failed = True
+        failed, results = True, list[Any]()
         try:
-            async with connection.pipeline():
-                tasks = [asyncio.ensure_future(read) for read in reads]
-                results = await asyncio.gather(*tasks, return_exceptions=True)
+            try:
+                async with connection.pipeline():
+                    tasks = [asyncio.ensure_future(read) for read in reads]
+                    results = await asyncio.gather(*tasks, return_exceptions=True)
+            except psycopg.OperationalError as end:
+                # Without a connection, the pipeline cannot even end. The reads know why.
+                raise next((each for each in results if isinstance(each, psycopg.OperationalError)), end) from None
             error = self._as_locked(_cause(results), tasks)
             failed = error is not None
         finally:

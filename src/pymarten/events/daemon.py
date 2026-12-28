@@ -16,11 +16,10 @@ from uuid import UUID
 
 from psycopg import AsyncConnection, sql
 from psycopg.rows import DictRow, dict_row, scalar_row
-from psycopg_pool import AsyncConnectionPool
 from pydantic import BaseModel, RootModel
 
 from pymarten.connection import SessionConnection
-from pymarten.documents.mapping import plain
+from pymarten.documents.mapping import DocumentMapping, plain
 from pymarten.documents.storage import DocumentId, DocumentStorage
 from pymarten.errors import (
     ConfigurationError,
@@ -82,7 +81,7 @@ from pymarten.events.subscriptions import (
 from pymarten.events.tag_storage import TagStore
 from pymarten.events.tombstones import TombstoneWriter
 from pymarten.listeners import ChangeListener, ChangeLog, describe_saved
-from pymarten.naming import type_alias
+from pymarten.liveness import CheckedConnection, Lifeline
 from pymarten.options import DEFAULT_TENANT, StreamIdentity
 from pymarten.row_security import access_of, apply_access, is_restricted
 from pymarten.schema.tenants import hold_tenant
@@ -100,19 +99,18 @@ _GATHERING = 0.01
 _PURGE_CHECK = timedelta(minutes=1)
 
 _LOAD = """
-select e.*, e.data::text as json from {events} e {filter}
+select e.*, e.data::text as json from {events} e
 where e.seq_id > %(after)s and e.seq_id <= %(up_to)s and e.type = any(%(types)s)
-    and (%(archived)s or not e.is_archived) and not e.is_skipped {own}
+    and (%(archived)s or not e.is_archived) and not e.is_skipped {own}{filter}
 order by e.seq_id limit %(limit)s
 """
 _LOAD_STREAM = """
-select *, data::text as json from {events}
-where stream_id = %(stream)s and tenant_id = %(tenant)s and seq_id <= %(up_to)s and type = any(%(types)s)
-    and (%(archived)s or not is_archived) and not is_skipped
-order by seq_id
+select e.*, e.data::text as json from {events} e
+where e.stream_id = %(stream)s and e.tenant_id = %(tenant)s and e.seq_id <= %(up_to)s and e.type = any(%(types)s)
+    and (%(archived)s or not e.is_archived) and not e.is_skipped{filter}
+order by e.seq_id
 """
 _EVERYTHING = 2**63 - 1
-_STREAM_TYPE = "join {streams} s on s.id = e.stream_id and s.type = %(stream_type)s and s.is_archived = e.is_archived"
 
 
 class DaemonMode(Enum):
@@ -143,6 +141,12 @@ class DaemonOptions:
     """
     skip_retention: timedelta | None = timedelta(days=7)
     """How long to keep notes about gaps, and about the late events in them. `None` keeps them forever."""
+    unrelated_locks: frozenset[int] = frozenset()
+    """Advisory locks whose holders never append events while they have them, so missing events are not theirs.
+
+    These are the numbers given to ``pg_advisory_xact_lock``, such as that of an outbox which looks for work in a long
+    transaction. A holder that has written anything still counts.
+    """
     lock_id: int = 4444
     """Must be the same in all processes that share the work, and different in others."""
     drain_timeout: timedelta = timedelta(seconds=5)
@@ -272,13 +276,13 @@ class ProjectionDaemon:
 
     def __init__(
         self,
-        conninfo: str,
+        lifeline: Lifeline,
         context: EventStoreContext,
         storage: DocumentStorage,
         tombstones: TombstoneWriter,
         options: DaemonOptions,
     ) -> None:
-        self._conninfo = conninfo
+        self._lifeline = lifeline
         self._context = context
         self._storage = storage
         self._tombstones = tombstones
@@ -289,7 +293,8 @@ class ProjectionDaemon:
             if context.options.partition_events_by_tenant
             else [self._shard(projection) for projection in context.projections.asynchronous]
         )
-        lock_ids = [options.lock_id, *(self._shard(each).lock_id for each in context.projections.asynchronous)]
+        own = [self._shard(each).lock_id for each in context.projections.asynchronous]
+        lock_ids = [options.lock_id, *own, *options.unrelated_locks]
         settings = options.stale_gap_after, lock_ids, options.skip_live_gap_after
         self._high_water = HighWaterDetector(context, *settings)
         self._tenant_marks = TenantMarks(context, *settings)
@@ -600,24 +605,59 @@ class ProjectionDaemon:
     async def _tear_down(
         self, connection: AsyncConnection[Any], projection: SingleProjection, tenant: str | None
     ) -> None:
-        """Delete what a projection has stored, or only what a tenant has of that."""
-        tables = [await self._storage.table(model) for model in projection.teardown_documents()]
-        names = [sql.Identifier(table.schema, table.mapping.table) for table in tables]
+        """Delete what a projection has stored, or only what a tenant has of that.
+
+        Other types can share the table of a document type. Their documents stay.
+        """
+        targets: list[tuple[sql.Identifier, list[str] | None]] = []
+        for model in projection.teardown_documents():
+            table = await self._storage.table(model)
+            location = sql.Identifier(table.schema, table.mapping.table)
+            targets.append((location, self._types_to_delete(projection, table.mapping)))
         if isinstance(projection, TableProjection):
-            names.append(projection.location(self._context.options.schema))
+            targets.append((projection.location(self._context.options.schema), None))
         own = sql.SQL("" if tenant is None else " where tenant_id = %(tenant)s")
         if tenant is not None and isinstance(projection, AggregateSource) and projection.grouping is not None:
             own = sql.SQL(" where id = %(tenant)s") if projection.grouping.rolls_up_tenants else own
         settings = self._storage.registry.tenant_settings
         if tenant is not None:
             await apply_access(connection, access_of(settings, (tenant,)))
-        for name in names:
+        for name, types in targets:
             query = sql.SQL("delete from {}{}").format(name, own)
-            if settings and tenant is None and await is_restricted(connection, name):
-                # No policy lets rows of all tenants through, but this does not ask any.
+            if types is not None:
+                query += sql.SQL(" where " if tenant is None else " and ") + sql.SQL("mt_doc_type = any(%(types)s)")
+            # No policy lets rows of all tenants through.
+            restricted = bool(settings) and tenant is None and await is_restricted(connection, name)
+            if restricted and types is None:
                 query = sql.SQL("truncate {}").format(name)
-            await connection.execute(query, {"tenant": tenant})
+            elif restricted:
+                await connection.execute(sql.SQL("alter table {} no force row level security").format(name))
+            await connection.execute(query, {"tenant": tenant, "types": types})
+            if restricted and types is not None:
+                await connection.execute(sql.SQL("alter table {} force row level security").format(name))
         await forget_dead_letters(self._context, connection, projection.name, tenant=tenant)
+
+    def _types_to_delete(self, projection: SingleProjection, mapping: DocumentMapping[Any]) -> list[str] | None:
+        """The marks of the rows that a projection may have written, or `None` if all rows in the table can be its."""
+        if not mapping.hierarchy:
+            return None
+        projections = (*self._context.projections.inline, *self._context.projections.asynchronous)
+        others = {
+            model
+            for each in projections
+            if not isinstance(each, Subscription)
+            for member in members_of(each)
+            if member.name != projection.name
+            for model in member.teardown_documents()
+            if model is not mapping.model and issubclass(model, mapping.model)
+        }
+        if mapping.model is mapping.root and not others:
+            return None
+        return [
+            name
+            for model, name in mapping.hierarchy
+            if issubclass(model, mapping.model) and not any(issubclass(model, other) for other in others)
+        ]
 
     async def rebuild_identity(
         self,
@@ -981,9 +1021,12 @@ class ProjectionDaemon:
         types = self._context.registry.aliases_of(tuple(source.event_types))
         values = {"stream": stream_id, "tenant": tenant, "up_to": up_to, "types": types}
         values["archived"] = source.include_archived_events
+        only, stream_type = self._context.only_streams_of(source.stream_type)
         unreadable: list[Failure] = []
         async with connection.cursor(row_factory=dict_row) as cursor:
-            await cursor.execute(sql.SQL(_LOAD_STREAM).format(events=self._context.table("mt_events")), values)
+            await cursor.execute(
+                sql.SQL(_LOAD_STREAM).format(events=self._context.table("mt_events"), filter=only), values | stream_type
+            )
             return await self._read(await cursor.fetchall(), unreadable), unreadable
 
     async def _answer_requests(self, connect: _Connect, shard: _Shard) -> None:
@@ -1002,7 +1045,7 @@ class ProjectionDaemon:
         listener: asyncio.Task[None] | None = None
         if self._context.options.notify_daemons:
             retry_after = self._options.slow_polling.total_seconds()
-            listener = asyncio.create_task(listen(self._conninfo, self._appended, retry_after))
+            listener = asyncio.create_task(listen(self._lifeline, self._appended, retry_after))
         try:
             async with self._connections() as connect:
                 try:
@@ -1068,7 +1111,7 @@ class ProjectionDaemon:
             now = asyncio.get_running_loop().time()
             leads = bool(self._shards) and min(self._shards, key=lambda shard: shard.name).owned
             try:
-                async with self._context.connect() as connection:
+                async with await self._lifeline.connect() as connection:
                     if detection is not None:
                         if leads:
                             await self._late_events.find(connection, detection.window)
@@ -1481,24 +1524,19 @@ class ProjectionDaemon:
         """
         subscription = projection if isinstance(projection, Subscription) else None
         limit = (subscription and subscription.batch_size) or self._options.batch_size
-        stream_type = subscription and subscription.stream_type
+        only, stream_type = self._context.only_streams_of(projection.stream_type)
         types = types or tuple(projection.event_types) or (BaseModel,)
         values = {
             "after": after,
             "up_to": up_to,
             "types": self._context.registry.aliases_of(types),
             "archived": projection.include_archived_events,
-            "stream_type": type_alias(stream_type.__name__) if stream_type else None,
+            **stream_type,
             "limit": limit,
             "tenant": tenant,
         }
-        join = sql.SQL("").format()
-        if stream_type:
-            join = sql.SQL(_STREAM_TYPE + (" and s.tenant_id = e.tenant_id" if self._context.conjoined else "")).format(
-                streams=self._context.table("mt_streams")
-            )
         own = sql.SQL("" if tenant is None else "and e.tenant_id = %(tenant)s")
-        query = sql.SQL(_LOAD).format(events=self._context.table("mt_events"), filter=join, own=own)
+        query = sql.SQL(_LOAD).format(events=self._context.table("mt_events"), filter=only, own=own)
         async with connection.cursor(row_factory=dict_row) as cursor:
             await cursor.execute(query, values)
             rows = await cursor.fetchall()
@@ -1657,7 +1695,7 @@ class ProjectionDaemon:
             async with turns, pool.connection() as connection:
                 yield connection
 
-        async with AsyncConnectionPool(self._conninfo, min_size=0, max_size=_AT_ONCE, open=False) as pool:
+        async with self._lifeline.make_pool(CheckedConnection, min_size=0, max_size=_AT_ONCE) as pool:
             level = self._context.options.telemetry.track_connections
             yield lambda: _enter_transaction(take_turn, SessionSpan(level, DEFAULT_TENANT))
 
@@ -1703,7 +1741,7 @@ class ProjectionDaemon:
     async def _watching(self) -> AsyncGenerator[AsyncConnection[Any]]:
         async with self._watcher_lock:
             if self._watcher is None:
-                self._watcher = await AsyncConnection.connect(self._conninfo, autocommit=True)
+                self._watcher = await self._lifeline.connect(autocommit=True)
             try:
                 yield self._watcher
             finally:

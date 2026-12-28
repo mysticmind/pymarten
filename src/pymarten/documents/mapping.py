@@ -497,7 +497,7 @@ class DocumentRegistry:
     @property
     def models(self) -> list[type[BaseModel]]:
         """Every type that is known to be stored in a table of its own."""
-        return [*self._mappings, *(self._projected.keys() - self._mappings.keys())]
+        return [*self._mappings, *(self._projected.keys() - self._mappings.keys() - self._subclasses.keys())]
 
     def project(self, model: type[BaseModel], version: int = 1, *, is_shared: bool = False) -> None:
         """Note that a projection writes these documents. As in .NET, their revision is the version of the stream.
@@ -584,10 +584,11 @@ class DocumentRegistry:
             if (tenancy or required) is not required:
                 raise ConfigurationError(f"{model.__name__} is a snapshot, so its tenancy must be {required.name}")
             tenancy = required
-            if subclasses is not None:
-                raise ConfigurationError(f"{model.__name__} is a snapshot, which cannot have subclasses")
         hierarchy = None if subclasses is None else self._hierarchy(model, subclasses)
         models = [member for member, _ in hierarchy or ()] or [model]
+        for member in models:
+            if member is not model and member in self._projected:
+                self._check_projected(member, model, concurrency, tenancy or self._options.tenancy)
         indexes, foreign_keys = tuple(indexes), tuple(dict.fromkeys(foreign_keys))
         chosen = [Duplicate(given) if isinstance(given, str) else given for given in duplicated]
         copied = tuple(given.field for given in chosen)
@@ -717,8 +718,32 @@ class DocumentRegistry:
         self._mappings[model] = mapping
         shared: DocumentMapping[Any] = mapping
         self._subclasses |= {
-            member: replace(shared, model=member, dotnet_type=None) for member in models if member is not model
+            member: replace(
+                shared, model=member, dotnet_type=None, projected=shared.projected or member in self._projected
+            )
+            for member in models
+            if member is not model
         }
+
+    def _check_projected(
+        self, member: type[BaseModel], root: type[BaseModel], concurrency: Concurrency, tenancy: TenancyStyle
+    ) -> None:
+        """Whether what a projection writes can share the table of this type."""
+        if concurrency is not Concurrency.REVISIONS:
+            # As in .NET, the base class decides. Without revisions, nothing tells which events a document has seen.
+            raise ConfigurationError(
+                f"{member.__name__} is a snapshot, so register {root.__name__} with Concurrency.REVISIONS"
+            )
+        required = TenancyStyle.SINGLE if member in self._shared else self._options.tenancy
+        if tenancy is not required:
+            raise ConfigurationError(
+                f"{member.__name__} is a snapshot, so the tenancy of {root.__name__} must be {required.name}"
+            )
+        if self._projected[member] > 1:
+            raise ConfigurationError(
+                f"version {self._projected[member]} of the snapshot {member.__name__} needs a table of its own, so it"
+                f" cannot be a subclass of {root.__name__}"
+            )
 
     def _partitions(
         self, given: Partitions | Literal[Metadata.DELETED] | FromStore | None, tenancy: TenancyStyle
@@ -746,7 +771,7 @@ class DocumentRegistry:
         for member, given_name in given.items():
             if not issubclass(member, model) or member is model:
                 raise ConfigurationError(f"{member.__name__} is not a subclass of {model.__name__}")
-            if member in self._mappings or member in self._subclasses or member in self._projected:
+            if member in self._mappings or member in self._subclasses:
                 raise ConfigurationError(f"{member.__name__} is already registered or in use")
             name = given_name or type_alias(_qualified_name(member))
             if not re.fullmatch(r"\w+", name):

@@ -176,6 +176,9 @@ def set_progress(conninfo: str, sequence: int, status: str | None = None) -> Non
 
 
 @ports(WRITES, "the_session_records_the_highest_sequence_a_commit_appended")
+@pytest.mark.baseline(
+    "DaemonTests.read_your_writes.the_session_records_the_highest_sequence_a_commit_appended",
+)
 async def test_a_session_knows_what_it_appended_last(store: DocumentStore) -> None:
     async with store.lightweight_session() as session:
         assert session.last_appended_position is None
@@ -214,6 +217,9 @@ async def test_the_position_has_the_tenant_of_the_last_event(conjoined_store: Do
         (EventPosition(7, "a/b c", "ü"), "%C3%BC/a%2Fb%20c/7"),
     ],
 )
+@pytest.mark.baseline(
+    "DaemonTests.read_your_writes.the_position_travels_as_text",
+)
 def test_a_position_can_be_text(position: EventPosition, text: str) -> None:
     assert str(position) == text
     assert EventPosition.parse(text) == position
@@ -230,6 +236,9 @@ def test_other_text_is_no_position(text: str) -> None:
 
 @ports(WRITES, "reached_once_the_projection_passes_the_position", "wait_by_the_document_type_or_by_name")
 @pytest.mark.parametrize("projection", [Tally, "Tally"])
+@pytest.mark.baseline(
+    "DaemonTests.read_your_writes.wait_by_projection_class_or_by_name",
+)
 async def test_waits_until_a_projection_has_the_events(store: DocumentStore, projection: str | type) -> None:
     stream, position = await append(store, 3)
     async with store.projection_daemon(QUICK):
@@ -272,6 +281,9 @@ async def test_waiting_can_take_too_long(store: DocumentStore, conninfo: str) ->
 
 
 @ports(WRITES, "a_paused_projection_returns_at_once")
+@pytest.mark.baseline(
+    "DaemonTests.read_your_writes.a_paused_projection_returns_at_once_on_any_node",
+)
 async def test_does_not_wait_for_what_has_failed(store: DocumentStore, open_store: OpenStore) -> None:
     other = await open_store()
     _, good = await append(store, 2)
@@ -379,6 +391,11 @@ async def test_statuses_with_a_daemon(store: DocumentStore) -> None:
     "a_recovered_shard_stops_reporting_the_reason_it_paused",
     "a_failure_never_moves_a_committed_position",
     "never_inserts_a_row_and_never_touches_committed_progress",
+)
+@pytest.mark.baseline(
+    "DaemonTests.daemon_progress_regressions.persists_the_classified_failure_on_a_paused_shard",
+    "DaemonTests.daemon_progress_regressions.a_recovered_shard_stops_reporting_the_reason_it_paused",
+    "DaemonTests.daemon_progress_regressions.a_failureless_non_start_publication_leaves_the_reason_alone",
 )
 async def test_the_daemon_notes_how_it_is_doing(store: DocumentStore) -> None:
     async def status() -> str | None:

@@ -6,12 +6,14 @@ from time import perf_counter
 from typing import Any, Self, override
 
 import psycopg
-from psycopg import AsyncConnection, AsyncCursor, AsyncServerCursor
+from psycopg import AsyncCursor, AsyncServerCursor
+
+from pymarten.liveness import CheckedConnection
 
 _LOGGER = logging.getLogger("pymarten.sql")
 
 
-class WatchedConnection(AsyncConnection[Any]):
+class WatchedConnection(CheckedConnection):
     """Logs every statement on the level DEBUG, with the time it took, but without the values of its parameters."""
 
     count: Callable[[], None] | None = None

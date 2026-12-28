@@ -478,6 +478,7 @@ src/pymarten/
   store.py            DocumentStore and options
   session.py          unit of work
   connection.py       the connection of a session
+  liveness.py         notices that a connection leads nowhere
   serialization.py    JSON as .NET writes it
   documents/          mapping, tables, changes, queries
   events/             registry, append, fetch, aggregation
@@ -700,6 +701,10 @@ missing.
 | Logging | `IMartenLogger` and `IMartenSessionLogger` | The logger `pymarten.sql` on the level DEBUG, and `session.request_count` | As usual in Python. Values of parameters are never logged |
 | `!=` on plain values in a list | `Words.Any(w => w != "a")` finds documents that do not have the word | Finds documents that have another word | That is what it says |
 | `!=` on the fields of items in a list | Also finds stored nulls, but not items without the key | Finds both | Both are `None` when they are read |
+| Progress that is ahead of the events | `TryCorrectProgressInDatabaseAsync` reads the sequence, then moves back what is above it | `correct_projection_progress` locks the progress before it reads the sequence | A daemon that goes on in between would be moved back, and apply events twice |
+| Projections whose documents share a table | A rebuild deletes the documents of all classes in it, unless `TeardownDataOnRebuild` is off, which keeps wrong ones of its own. The base class decides whether there are revisions | A rebuild deletes what is of the classes that the projection builds. The base class must have `Concurrency.REVISIONS` | Nobody expects a rebuild to delete what it does not build again. Without revisions, nothing tells which events a document has seen |
+| Projections of streams of one type | `FilterIncomingEventsOnStreamType` has no effect on inline and live projections, or on parts of a composite one | `stream_type` is refused there. Rebuilding one document and `fetch_document_events` follow it, too | A setting that does nothing hides a mistake |
+| Connections that hang | Every command has a time limit, 30 seconds by default | After 15 seconds, another connection asks the database whether it still works for this one. If not, the connection is given up, those that are idle are replaced, and what the lost session had locked is free again (`check_connections_after`). Connecting has the same limit, unless `connect_timeout` is given | A limit would also end what may take long, such as waiting for a rebuild. PyMarten applies events within a transaction, so a lost session would block the projection |
 | Retries of reads | Everything except timeouts, three times, configurable with Polly | Lost connections and errors that pass, three times. Not within a transaction, nor for `query_rows` and `next_sequence_value` | Wrong SQL fails again anyway, and SQL of the user can write |
 | Free SQL | `AdvancedSql.QueryAsync<T1, T2, T3>()`, up to three types, each selected with `row(…)`; the columns of a document have to be listed in the right order | `session.query_rows((A, B, …), t"select {A:a}, …")`, any number of types | `{A:a}` writes the columns of a document, so they cannot be wrong |
 | HiLo | `HiloSequenceDefaults`, `HiloSettings`, `UseIdentityKey()` | `StoreOptions.hilo`, and `hilo` and `identity_key` of `register` | They have to be the same on both sides, or ids clash |
@@ -798,7 +803,8 @@ row has not changed, and both use the same advisory locks to divide the work. Th
   effects that were missed. Messages are handed to the outbox just before the commit, once the rest has succeeded.
 - A version of a projection above 1 has progress, parked documents and, for aggregates, a table of its own. As in .NET, it
   has no side effects up to the event that the previous version had reached when the new one started. Stop the old one
-  before, or both have side effects for the events after that. Old tables and progress are never removed.
+  before, or both have side effects for the events after that. Old tables are never removed, and old progress only by
+  `store.delete_projection_progress`.
 - `rebuild_single_stream` takes the row lock of the projection's progress, like any batch, or that of the stream if the
   projection is inline. It is refused if another process has the advisory lock of the projection.
 - A floor in `mt_event_projection_floors` applies to all versions of a projection or subscription, and wins over the start

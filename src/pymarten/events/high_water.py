@@ -29,6 +29,8 @@ HIGH_WATER_MARK = "HighWaterMark"
 FENCE = "HighWaterAllocationFence"
 """The row with what the detector knows of transactions in flight. It is not the progress of anything."""
 _STUCK = "HighWaterStuckGap"
+INTERNAL = [FENCE, _STUCK]
+"""What the search for missing events notes among the progress of projections."""
 _STEP = 10_000
 
 # The time is that of the start of the statement, so it is never later than the reading of the sequence. The fence is

@@ -41,6 +41,7 @@ from pymarten.events.high_water import HighWaterAdvance, HighWaterDetector, High
 from pymarten.events.insight import AggregateStreamStats, EventStoreUsage, describe, fetch_stream_stats
 from pymarten.events.model import Event, StreamState
 from pymarten.events.operations import EventStream, StreamReference
+from pymarten.events.parking import delete_progress
 from pymarten.events.progress import (
     EventPosition,
     EventSpan,
@@ -48,6 +49,7 @@ from pymarten.events.progress import (
     ProjectionStatus,
     ProjectionWait,
     ShardState,
+    correct_progress,
     count_events,
     first_events_after,
     last_issued,
@@ -66,6 +68,7 @@ from pymarten.events.tag_storage import TagPage, TagStore
 from pymarten.events.tags import TagQuery
 from pymarten.events.tombstones import TombstoneWriter
 from pymarten.listeners import SessionListener
+from pymarten.liveness import Lifeline
 from pymarten.metadata import SessionMetadata
 from pymarten.naming import event_alias
 from pymarten.options import DEFAULT_TENANT, AutoCreate, StoreOptions, TargetServer, TenancyStyle
@@ -137,6 +140,7 @@ class DocumentStore:
         self.clean = DatabaseCleaner(conninfo, self.options, self.documents, self._settle, self._forget_schema)
         """Deletes documents and events for good. The store need not be open."""
         self._conninfo = conninfo
+        self._lifeline = Lifeline(conninfo, self.options.check_connections_after)
         # With many databases, most of them are not in use at any time.
         idle = min(4, self.options.pool_size) if database is None else 0
         self._pool = self._make_pool(conninfo, idle)
@@ -151,8 +155,8 @@ class DocumentStore:
         self._daemons = WeakSet[ProjectionDaemon]()
 
     def _make_pool(self, conninfo: str, idle: int) -> AsyncConnectionPool[AsyncConnection[Any]]:
-        return AsyncConnectionPool(
-            conninfo, connection_class=WatchedConnection, min_size=idle, max_size=self.options.pool_size, open=False
+        return self._lifeline.make_pool(
+            WatchedConnection, min_size=idle, max_size=self.options.pool_size, conninfo=conninfo
         )
 
     @classmethod
@@ -193,7 +197,7 @@ class DocumentStore:
             database=self.database,
             uri=self.uri,
         )
-        self._storage = DocumentStorage(self._conninfo, self.options, self.documents, serializer)
+        self._storage = DocumentStorage(self._lifeline, self.options, self.documents, serializer)
         self._tombstones = TombstoneWriter(self._context)
         return self
 
@@ -407,7 +411,7 @@ class DocumentStore:
     def projection_daemon(self, options: DaemonOptions | None = None) -> ProjectionDaemon:
         """Runs the async projections and subscriptions that are registered by now."""
         context, storage, tombstones = self._require_open()
-        daemon = ProjectionDaemon(self._conninfo, context, storage, tombstones, options or DaemonOptions())
+        daemon = ProjectionDaemon(self._lifeline, context, storage, tombstones, options or DaemonOptions())
         self._daemons.add(daemon)
         return daemon
 
@@ -508,7 +512,7 @@ class DocumentStore:
         )
         context, _, _ = self._require_open()
         await context.prepare()
-        async with await AsyncConnection.connect(self._conninfo, autocommit=True) as connection:
+        async with await self._lifeline.connect(autocommit=True) as connection:
             return await rewrite.run(context, connection, resume_from or RewriteCursor(0))
 
     async def bulk_insert(
@@ -590,7 +594,7 @@ class DocumentStore:
     async def _bulk_connection(self, given: AsyncConnection[Any] | None) -> AsyncGenerator[AsyncConnection[Any]]:
         """A connection within a transaction, or within a part of the caller's transaction that can fail by itself."""
         if given is None:
-            async with await AsyncConnection.connect(self._conninfo) as own:
+            async with await self._lifeline.connect() as own:
                 yield own
             return
         if given.info.transaction_status is TransactionStatus.IDLE and not given.autocommit:
@@ -721,7 +725,7 @@ class DocumentStore:
         """
         context, _, _ = self._require_open()
         await context.prepare()
-        async with await AsyncConnection.connect(self._conninfo, autocommit=True) as connection:
+        async with await self._lifeline.connect(autocommit=True) as connection:
             return await self._detector(context, tenant).jump(connection, expected)
 
     def _detector(self, context: EventStoreContext, tenant: str | None) -> HighWaterDetector:
@@ -746,12 +750,49 @@ class DocumentStore:
         async with self._pool.connection() as connection:
             return await registered_tenants(connection, self.options)
 
-    async def projection_progress(self) -> list[ProjectionProgress]:
+    async def projection_progress(self, *, tenant: str | None = None) -> list[ProjectionProgress]:
         """How far async projections have come, including those of .NET, and the high water mark.
 
         This is what daemons noted in the database. For what this process does, see `projection_statuses`.
+        With `StoreOptions.partition_events_by_tenant`, it can be only that of one tenant.
         """
-        return await read_progress(self._require_open()[0])
+        rows = await read_progress(self._require_open()[0])
+        return rows if tenant is None else [row for row in rows if row.tenant_id == tenant]
+
+    async def progress_of(
+        self, projection: str | type, *, tenant: str | None = None, version: int | None = None
+    ) -> ProjectionProgress | None:
+        """How far one async projection or subscription has come, or `None` if it never ran.
+
+        A class stands for what is registered with this store. A name need not be registered here; if several versions
+        have run, this is about the newest, unless you name one. With `StoreOptions.partition_events_by_tenant`, say
+        whose events you mean.
+        """
+        if isinstance(projection, type):
+            registered = self.projections.find_async(projection)
+            projection, version = registered.name, version or registered.version
+        rows = [
+            row
+            for row in await self.projection_progress()
+            if row.projection == projection and row.tenant_id == tenant and version in (None, row.version)
+        ]
+        return max(rows, key=lambda row: (row.version, row.sequence), default=None)
+
+    async def correct_projection_progress(self) -> list[str]:
+        """Move back projections and high water marks that claim to have seen events that do not exist yet.
+
+        This can only happen if something else has changed the tables, for example a backup that was not restored
+        completely. Projections that are behind stay where they are. Returns the names of the progress that was wrong.
+        """
+        return await correct_progress(self._require_open()[0])
+
+    async def delete_projection_progress(self, name: str) -> bool:
+        """Forget how far a projection has come that no longer exists, and which of its documents were parked.
+
+        The name is that of `ProjectionProgress`, such as ``Order:All`` or ``Order:V2:All:acme``. The documents stay.
+        If the projection does exist, it starts anew, so stop its daemon first. Returns whether there was any progress.
+        """
+        return await delete_progress(self._require_open()[0], name)
 
     async def wait_for_non_stale_projection_data(self, timeout: timedelta) -> None:  # noqa: ASYNC109
         """Wait until a daemon, in any process, has applied the events that are stored now.
@@ -865,7 +906,7 @@ class DocumentStore:
             )
 
     async def _open_event_store(self) -> EventSchema:
-        async with await AsyncConnection.connect(self._conninfo) as connection:
+        async with await self._lifeline.connect() as connection:
             tags = find_tag_types(self.options, self.events, self.projections)
             await update_event_store(connection, self.options, self.documents, tags, self.projections.natural_keys)
             if schema := await inspect_schema(connection, self.options):

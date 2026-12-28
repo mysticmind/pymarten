@@ -25,6 +25,7 @@ from pymarten.events.model import Event, NewEvent, StreamState, SyntheticEvent, 
 from pymarten.events.projections import ProjectionRegistry
 from pymarten.events.registry import EventRegistry
 from pymarten.events.tags import Tag, TagTypes, tag_fields, text_of
+from pymarten.naming import type_alias
 from pymarten.options import StoreOptions, TagStorage, TenancyStyle
 from pymarten.schema.creation import table_exists
 from pymarten.schema.partitions import tenant_sequence
@@ -120,6 +121,19 @@ class EventStoreContext:
     @property
     def conjoined(self) -> bool:
         return self.options.tenancy is TenancyStyle.CONJOINED
+
+    def only_streams_of(self, stream_type: type[BaseModel] | None) -> tuple[sql.Composable, dict[str, str]]:
+        """A condition for a query of events `e`, with its parameter, or nothing if streams of all types will do."""
+        if stream_type is None:
+            return sql.SQL(""), {}
+        condition = sql.SQL(
+            " and exists (select from {streams} s where s.id = e.stream_id and s.is_archived = e.is_archived"
+            " and s.type = %(stream_type)s{tenant})"
+        ).format(
+            streams=self.table("mt_streams"),
+            tenant=sql.SQL(" and s.tenant_id = e.tenant_id" if self.conjoined else ""),
+        )
+        return condition, {"stream_type": type_alias(stream_type.__name__)}
 
     def partition_of(self, tenant: str) -> str | None:
         """The tenant, if its events have their own sequence, and projections their own progress for it."""

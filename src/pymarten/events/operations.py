@@ -273,19 +273,20 @@ class QueryEventStore:
         if not self._reader.storage.registry.mapping_for(model).is_own_id(identity):
             raise ConfigurationError(f"{document_id!r} is not an id of {model.__name__}")
         archived = source.include_archived_events
+        only, stream_type = self._context.only_streams_of(source.stream_type)
         if source.grouping is None:
-            own = [sql.SQL("stream_id = %(id)s and not is_skipped")]
+            own: list[sql.Composable] = [sql.SQL("stream_id = %(id)s and not is_skipped{}").format(only)]
             if not archived:
                 own.append(sql.SQL("not is_archived"))
-            rows = await self._fetch_events(own, {"id": identity}, order="seq_id")
+            rows = await self._fetch_events(own, {"id": identity, **stream_type}, order="seq_id")
             events = [event for event in [await self._context.read_event(row) for row in rows] if source.handles(event)]
             return DocumentEvents([event for event in events if event.sequence > after][:limit], is_complete=True)
         await self._context.prepare()
         if source.identity_access is IdentityAccess.SCAN_ONLY and scan_window is not None:
             types = self._context.registry.aliases_of(tuple(source.event_types) or (BaseModel,))
-            in_range = sql.SQL("seq_id > %(after)s and type = any(%(types)s) and not is_skipped")
-            conditions = [in_range] if archived else [in_range, sql.SQL("not is_archived")]
-            values = {"after": after, "types": types}
+            in_range = sql.SQL("seq_id > %(after)s and type = any(%(types)s) and not is_skipped{}").format(only)
+            conditions: list[sql.Composable] = [in_range] if archived else [in_range, sql.SQL("not is_archived")]
+            values = {"after": after, "types": types, **stream_type}
             rows = await self._fetch_events(conditions, values, order="seq_id", limit=scan_window)
             events = [await self._context.read_event(row) for row in rows]
             if source.grouping.tag_types:
@@ -473,7 +474,7 @@ class QueryEventStore:
     @repeatable
     async def _fetch_events(
         self,
-        conditions: list[sql.SQL],
+        conditions: Sequence[sql.Composable],
         values: dict[str, object],
         *,
         order: LiteralString = "version",
@@ -483,7 +484,7 @@ class QueryEventStore:
             conditions = [*conditions, sql.SQL("tenant_id = %(tenant)s")]
         # The JSON is read as text, to keep numbers exact.
         query = sql.SQL(
-            "select *, data::text as json from {table} where {conditions} order by {order} limit %(limit)s"
+            "select e.*, data::text as json from {table} e where {conditions} order by {order} limit %(limit)s"
         ).format(
             table=self._context.table("mt_events"),
             conditions=sql.SQL(" and ").join(conditions),
@@ -733,6 +734,12 @@ class EventStore(QueryEventStore):
         last = events[-1]
         if (snapshot := await aggregator.fold(self._session, events)) is None:
             return False
+        if type(snapshot) is not aggregate_type:
+            # The event does not say which class it was.
+            raise ConfigurationError(
+                f"the stream {stream_id} cannot be compacted, because its {aggregate_type.__name__} is a"
+                f" {type(snapshot).__name__}"
+            )
         async with self._connection() as connection:
             await check_progress(self._context, connection, aggregate_type, events)
         if archive is not None:

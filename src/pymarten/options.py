@@ -313,6 +313,13 @@ class StoreOptions:
     """
     pool_size: int = 10
     """The most connections that a store has open at once, for each database. The daemon has a few of its own."""
+    check_connections_after: timedelta | None = timedelta(seconds=15)
+    """How long to wait for the database before asking it, over another connection, whether it is still working.
+
+    If it is not, the connection was lost without notice, for example by a firewall. Then it is closed, which raises an
+    `OperationalError` like any broken connection, and the daemon tries again. Statements can take as long as they need.
+    There is no such check behind a pooler like PgBouncer, or with `None`.
+    """
     read_from: TargetServer = TargetServer.ANY
     """Which server sessions that only read should use, if there are several.
 

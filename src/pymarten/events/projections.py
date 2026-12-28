@@ -566,6 +566,7 @@ class AggregateSource[T: BaseModel]:
     natural_keys: NaturalKeys = field(default_factory=NaturalKeys)
     start_from: StartFrom = FROM_BEGINNING
     include_archived_events: bool = False
+    stream_type: type[BaseModel] | None = None
     is_global: bool = False
     """Whether the streams belong to all tenants."""
 
@@ -632,6 +633,8 @@ class CompositeProjection(Projection):
                 f"{member.aggregate_type.__name__} has a natural key, so its projection cannot be a part of"
                 f" {self.name}; register it on its own, or use a MappedNaturalKey"
             )
+        if member.stream_type is not None:
+            raise ConfigurationError(f"{member.name} has a stream_type, so it cannot be a part of {self.name}")
         if isinstance(member, AggregateSource):
             _check_start(self.name, member, self.start_from)
         self._stages.setdefault(stage, []).append(member)
@@ -803,6 +806,8 @@ class ProjectionRegistry:
         _check_version(projection.name, version)
         if is_global and not isinstance(projection, SingleStreamProjection):
             raise ConfigurationError(f"{projection.name} cannot be global; only a SingleStreamProjection can")
+        if projection.stream_type is not None and lifecycle is not ProjectionLifecycle.ASYNC:
+            raise ConfigurationError(f"{projection.name} must be async, because it has a stream_type")
         match projection:
             case TableProjection():
                 if lifecycle is ProjectionLifecycle.LIVE:
@@ -844,6 +849,7 @@ class ProjectionRegistry:
                     projection.gate_side_effects_behind_prior_version,
                     start_from=projection.start_from,
                     include_archived_events=projection.include_archived_events,
+                    stream_type=projection.stream_type,
                     is_global=is_global,
                 )
                 return self._add_aggregate(source, projection, synthetic=synthetic and grouping is not None)

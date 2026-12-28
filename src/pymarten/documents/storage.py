@@ -9,13 +9,13 @@ from uuid import UUID
 
 import psycopg
 import sqlalchemy as sa
-from psycopg import AsyncConnection
 from pydantic import BaseModel, RootModel
 
 from pymarten.documents.expressions import MartenDialect
 from pymarten.documents.mapping import BINARY_COLUMN, DocumentMapping, DocumentRegistry, as_declared, field_type, plain
 from pymarten.documents.table import DocumentTable, open_table
 from pymarten.errors import ConfigurationError
+from pymarten.liveness import Lifeline
 from pymarten.metadata import Metadata
 from pymarten.options import StoreOptions
 from pymarten.partitioning import Hypertable
@@ -40,11 +40,11 @@ class _Sequence:
         self._next = 0
         self._end = 0
 
-    async def next(self, conninfo: str, schema: str, entity: str) -> int:
+    async def next(self, lifeline: Lifeline, schema: str, entity: str) -> int:
         async with self._lock:
             if self._next == self._end:
                 # Not from the pool, for the reason given below, and not undone if a save fails.
-                async with await AsyncConnection.connect(conninfo) as connection:
+                async with await lifeline.connect() as connection:
                     query = psycopg.sql.SQL("select {}(%s)").format(psycopg.sql.Identifier(schema, "mt_get_next_hi"))
                     [[block]] = await (await connection.execute(query, (entity,))).fetchall()
                 self._next, self._end = block * self._block + 1, (block + 1) * self._block + 1
@@ -57,7 +57,7 @@ class DocumentStorage:
 
     def __init__(
         self,
-        conninfo: str,
+        lifeline: Lifeline,
         options: StoreOptions,
         registry: DocumentRegistry,
         serializer: JsonSerializer,
@@ -68,7 +68,7 @@ class DocumentStorage:
         self.dialect = MartenDialect(
             options.schema, serializer, options.stream_identity, ngrams_without_accents=options.ngrams_without_accents
         )
-        self._conninfo = conninfo
+        self._lifeline = lifeline
         self._lock = asyncio.Lock()
         self._tables: dict[type[BaseModel], DocumentTable[Any]] = {}
         self._flat_tables: set[sa.Table] = set()
@@ -88,7 +88,7 @@ class DocumentStorage:
         async with self._lock:
             if model not in self._tables:
                 # Not from the pool, because every connection in it may belong to a session that waits for this.
-                async with await AsyncConnection.connect(self._conninfo) as connection:
+                async with await self._lifeline.connect() as connection:
                     self._tables[model] = await open_table(
                         connection, self.registry, mapping, self.options, self.serializer
                     )
@@ -105,7 +105,7 @@ class DocumentStorage:
         """Create or check the table of a projection, when it is first needed."""
         async with self._lock:
             if table not in self._flat_tables:
-                async with await AsyncConnection.connect(self._conninfo) as connection:
+                async with await self._lifeline.connect() as connection:
                     await open_flat_table(connection, table, self.options, hypertable)
                 self._flat_tables.add(table)
 
@@ -115,7 +115,7 @@ class DocumentStorage:
             return
         async with self._lock:
             if name not in self._key_tables:
-                async with await AsyncConnection.connect(self._conninfo) as connection:
+                async with await self._lifeline.connect() as connection:
                     await open_key_table(connection, name, column_type, self.options)
                 self._key_tables.add(name)
 
@@ -123,7 +123,7 @@ class DocumentStorage:
         """Create or check the slice index of a projection, when it is first needed."""
         async with self._lock:
             if name not in self._slice_indexes:
-                async with await AsyncConnection.connect(self._conninfo) as connection:
+                async with await self._lifeline.connect() as connection:
                     await open_slice_index(connection, name, id_type, self.options)
                 self._slice_indexes.add(name)
 
@@ -131,7 +131,7 @@ class DocumentStorage:
         entity = mapping.sequence_name
         # As in .NET, the first type decides for all that share a sequence.
         sequence = self._sequences.setdefault(entity, _Sequence(mapping.hilo.max_lo))
-        return await sequence.next(self._conninfo, self.options.schema, entity)
+        return await sequence.next(self._lifeline, self.options.schema, entity)
 
     async def raise_next_id(self, mapping: DocumentMapping[Any], floor: int) -> None:
         """Only assign numeric ids above `floor` from now on. Other processes first use up what they have reserved."""
@@ -139,7 +139,7 @@ class DocumentStorage:
         await self.next_id(mapping)
         entity = mapping.sequence_name
         query = psycopg.sql.SQL("update {} set hi_value = greatest(hi_value, %s) where entity_name = %s")
-        async with await AsyncConnection.connect(self._conninfo) as connection:
+        async with await self._lifeline.connect() as connection:
             table = psycopg.sql.Identifier(self.options.schema, "mt_hilo")
             # As in .NET, the next block is the one after this.
             await connection.execute(query.format(table), (-(-floor // mapping.hilo.max_lo), entity))

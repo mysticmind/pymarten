@@ -4,7 +4,6 @@ import asyncio
 from collections.abc import AsyncIterator
 from dataclasses import replace
 from datetime import timedelta
-from functools import partial
 from typing import Annotated, Any
 from uuid import UUID, uuid4
 
@@ -54,6 +53,7 @@ from pymarten import (
     projects,
 )
 from pymarten.health import HealthStatus, HighWaterCheck, ProjectionLagCheck
+from pymarten.liveness import Lifeline
 from tests.compliance.tagging import ports
 from tests.database import MartenDatabases
 
@@ -959,7 +959,14 @@ class Slow(EventProjection):
 
 async def test_many_tenants_take_turns(database: Database, monkeypatch: pytest.MonkeyPatch) -> None:
     # Those that wait for a turn have not failed, however long it takes.
-    monkeypatch.setattr("pymarten.events.daemon.AsyncConnectionPool", partial(AsyncConnectionPool, timeout=0.5))
+    make_pool = Lifeline.make_pool
+
+    def impatient(*args: object, **settings: object) -> AsyncConnectionPool[Any]:
+        pool = make_pool(*args, **settings)  # type: ignore[arg-type]
+        pool.timeout = 0.5
+        return pool
+
+    monkeypatch.setattr(Lifeline, "make_pool", impatient)
     store, slow = database.store(), Slow()
     store.projections.add(slow, ProjectionLifecycle.ASYNC)
     tenants = [f"tenant{number}" for number in range(12)]

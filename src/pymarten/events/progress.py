@@ -23,9 +23,9 @@ from pymarten.errors import (
     SerializationError,
     UnknownEventTypeError,
 )
-from pymarten.events.base import Versioned, shard_name
+from pymarten.events.base import Versioned, parse_shard_name, shard_name
 from pymarten.events.context import EventStoreContext
-from pymarten.events.high_water import FENCE
+from pymarten.events.high_water import INTERNAL
 from pymarten.events.model import blamed_event
 from pymarten.events.projections import ProjectionLifecycle
 from pymarten.schema.tenants import registered_tenants
@@ -104,6 +104,20 @@ class ProjectionProgress:
     parked: int | None = None
     """The number of its documents that are parked, if any ever were."""
 
+    @property
+    def projection(self) -> str:
+        """The name of the projection or subscription, or ``HighWaterMark``."""
+        return parse_shard_name(self.name).name
+
+    @property
+    def version(self) -> int:
+        return parse_shard_name(self.name).version
+
+    @property
+    def tenant_id(self) -> str | None:
+        """Whose events this is about, if each tenant has a sequence of its own."""
+        return parse_shard_name(self.name).tenant_id
+
 
 class ShardState(Enum):
     """What the daemon of this process does with a projection."""
@@ -161,9 +175,11 @@ class ProjectionWait:
 
 async def read_progress(context: EventStoreContext) -> list[ProjectionProgress]:
     await context.prepare()
-    query = sql.SQL("select * from {} where name <> %s order by name").format(context.table("mt_event_progression"))
+    query = sql.SQL("select * from {} where not name = any(%s) order by name").format(
+        context.table("mt_event_progression")
+    )
     async with context.connect() as connection, connection.cursor(row_factory=dict_row) as cursor:
-        await cursor.execute(query, [FENCE])
+        await cursor.execute(query, (INTERNAL,))
         return [
             ProjectionProgress(
                 name=row["name"],
@@ -184,6 +200,29 @@ async def read_progress(context: EventStoreContext) -> list[ProjectionProgress]:
             )
             for row in await cursor.fetchall()
         ]
+
+
+async def correct_progress(context: EventStoreContext) -> list[str]:
+    """Move back what claims to have seen events that do not exist yet. Returns the names of these."""
+    await context.prepare()
+    table = context.table("mt_event_progression")
+    corrected = []
+    async with context.connect() as connection:
+        # Daemons must not go on meanwhile, or what they have just noted would look wrong.
+        query = sql.SQL("select name, last_seq_id from {} where not name = any(%s) order by name for update")
+        rows = await (await connection.execute(query.format(table), (INTERNAL,))).fetchall()
+        for tenant in await partitions(context, connection):
+            last = await last_issued(context, connection, tenant)
+            is_partitioned = context.options.partition_events_by_tenant
+            names = [
+                name
+                for name, sequence in rows
+                if (sequence or 0) > last and (not is_partitioned or parse_shard_name(name).tenant_id == tenant)
+            ]
+            update = sql.SQL("update {} set last_seq_id = %s, last_updated = clock_timestamp() where name = any(%s)")
+            await connection.execute(update.format(table), (last, names))
+            corrected += names
+    return corrected
 
 
 async def partitions(context: EventStoreContext, connection: AsyncConnection[Any]) -> list[str | None]:

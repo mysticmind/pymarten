@@ -331,7 +331,7 @@ class Aggregator[T: BaseModel]:
         if handler := _find(self._apply, event):
             result = handler.call(aggregate, handler.argument(event))
             if handler.returns_aggregate:
-                return result  # type: ignore[no-any-return]
+                return self._stamp(result, "id", identity) if result is not None else None
         return aggregate
 
     def _default(self, event: Event[Any], identity: object) -> T:

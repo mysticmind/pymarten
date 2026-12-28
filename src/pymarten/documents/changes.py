@@ -236,7 +236,8 @@ class DocumentChanges:
                 continue
             table = await self._reader.storage.table(_model(change))
             check_tenant(self._reader.storage.options, table.mapping, change.tenant)
-            if isinstance(change, WriteDocument):
+            # A projection knows the ids of its documents, and 0 is one like any other.
+            if isinstance(change, WriteDocument) and change.write is not Write.OVERWRITE:
                 await assign_number(self._reader.storage, table.mapping, change.document)
 
     async def flush(self, connection: AsyncConnection[Any]) -> None:

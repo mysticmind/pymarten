@@ -148,6 +148,9 @@ async def progress(store: DocumentStore, name: str) -> int:
     "each_event_is_delivered_once",
     "writes_through_the_supplied_session_are_committed_with_the_batch",
 )
+@pytest.mark.baseline(
+    "DaemonTests.subscriptions_end_to_end.run_events_through",
+)
 async def test_receiving_events(open_store: OpenStore) -> None:
     recorder = Recorder()
     store: DocumentStore = await open_store(recorder)
@@ -174,6 +177,9 @@ async def test_receiving_events(open_store: OpenStore) -> None:
 
 
 @ports("event_type_filters_restrict_what_the_subscription_is_handed")
+@pytest.mark.baseline(
+    "DaemonTests.subscriptions_end_to_end.run_events_through_with_event_filters",
+)
 async def test_filtering_by_event_type(open_store: OpenStore) -> None:
     recorder = Recorder()
     recorder.event_types = (BeaconDimmed,)
@@ -213,6 +219,10 @@ async def test_filtering_by_stream_type_and_archived_events(
 
 @ports("a_rewound_subscription_replays_from_scratch", "a_rewind_to_a_sequence_floor_replays_only_past_it")
 @pytest.mark.parametrize("running", [True, False])
+@pytest.mark.baseline(
+    "DaemonTests.subscriptions_end_to_end.run_events_through_and_rewind_from_scratch",
+    "DaemonTests.subscriptions_end_to_end.run_events_through_and_rewind_from_middle",
+)
 async def test_rewinding(open_store: OpenStore, running: bool) -> None:
     recorder = Recorder()
     store: DocumentStore = await open_store(recorder)
@@ -252,6 +262,10 @@ async def test_rewinding(open_store: OpenStore, running: bool) -> None:
 # Where to start
 
 
+@pytest.mark.baseline(
+    "DaemonTests.subscribe_from_present.start_from_scratch",
+    "DaemonTests.subscribe_from_present.can_successfully_start_and_function",
+)
 async def test_starting_from_the_present(open_store: OpenStore) -> None:
     recorder = Recorder(StartFrom.present())
     store: DocumentStore = await open_store(recorder)
@@ -290,6 +304,10 @@ async def test_catching_up_from_the_present(open_store: OpenStore) -> None:
         assert recorder.sequences == expected
 
 
+@pytest.mark.baseline(
+    "DaemonTests.subscribe_from_first_run.the_first_run_pins_the_floor_and_skips_the_history_below_it",
+    "DaemonTests.subscribe_from_first_run.the_stored_floor_still_holds_once_the_progress_is_gone",
+)
 async def test_starting_from_the_first_run(open_store: OpenStore) -> None:
     recorder = Recorder(StartFrom.first_run())
     store: DocumentStore = await open_store(recorder)
@@ -303,6 +321,9 @@ async def test_starting_from_the_first_run(open_store: OpenStore) -> None:
     await daemon.rewind_subscription(Recorder)
     await daemon.catch_up()
     assert recorder.sequences == [3, 3]
+    assert await store.delete_projection_progress("Recorder:All")
+    await daemon.catch_up()
+    assert recorder.sequences == [3, 3, 3]
 
     # The next version starts anew, but not before the first run.
     later = Recorder()
@@ -315,6 +336,9 @@ async def test_starting_from_the_first_run(open_store: OpenStore) -> None:
     assert await progress(newer, "Recorder:V2:All") == 4
 
 
+@pytest.mark.baseline(
+    "DaemonTests.subscriptions_end_to_end.start_subscription_at_sequence_floor",
+)
 async def test_starting_from_a_sequence_number_or_time(open_store: OpenStore) -> None:
     writer: DocumentStore = await open_store()
     await dim(writer, 1, 2)
@@ -338,6 +362,9 @@ async def test_starting_from_a_sequence_number_or_time(open_store: OpenStore) ->
 
 
 @ports("the_listener_returned_by_the_subscription_runs_after_the_commit")
+@pytest.mark.baseline(
+    "DaemonTests.subscriptions_end_to_end.listener_registered_by_a_subscription_is_called",
+)
 async def test_a_listener(open_store: OpenStore) -> None:
     seen: list[tuple[str, list[int]]] = []
 

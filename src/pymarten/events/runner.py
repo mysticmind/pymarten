@@ -81,16 +81,22 @@ async def open_tables(storage: DocumentStorage, projection: Runnable) -> None:
             await storage.table(model)
 
 
-def outcomes(changes: Sequence[Change], tenant_id: str) -> list[Event[Any]]:
+def outcomes(projection: SingleProjection, changes: Sequence[Change], tenant_id: str) -> list[Event[Any]]:
     """What the next stage of a composite projection is told about the changes that an aggregate has made."""
     result: list[Event[Any]] = []
+
+    def named(model: type[BaseModel]) -> Any:  # noqa: ANN401
+        # An aggregate can change its class with its state, but is still the same one.
+        own = projection.aggregate_type if isinstance(projection, AggregateSource) else model
+        return own if issubclass(model, own) else model
+
     for change in changes:
         match change:
             case WriteDocument(document):
-                model: Any = type(document)
-                result.append(without_stream(Updated[model](entity=document), tenant_id))
+                updated: Any = named(type(document))
+                result.append(without_stream(Updated[updated](entity=document), tenant_id))
             case DeleteDocument(model, identity):
-                deleted: Any = model
+                deleted: Any = named(model)
                 result.append(without_stream(ProjectionDeleted[deleted](identity=plain(identity)), tenant_id))
     return result
 

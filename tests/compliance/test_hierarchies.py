@@ -284,10 +284,12 @@ async def test_wrong_registrations(conninfo: str) -> None:
         with pytest.raises(ConfigurationError, match="Vehicle has no field 'wings'"):
             store.documents.register(Vehicle, subclasses=[Bus], duplicated=["wings"])
         store.projections.snapshot(Track, SnapshotLifecycle.INLINE)
-        with pytest.raises(ConfigurationError, match="Track is already registered"):
+        with pytest.raises(ConfigurationError, match=r"register Vehicle with Concurrency\.REVISIONS"):
             store.documents.register(Vehicle, subclasses=[Track])
-        with pytest.raises(ConfigurationError, match="cannot have subclasses"):
-            store.documents.register(Track, subclasses=[])
+        with pytest.raises(ConfigurationError, match="the tenancy of Vehicle must be SINGLE"):
+            store.documents.register(
+                Vehicle, subclasses=[Track], concurrency=Concurrency.REVISIONS, tenancy=TenancyStyle.CONJOINED
+            )
         store.documents.register(Vehicle, subclasses=[Bus, Tunnel])
         for model in (Vehicle, Bus):
             with pytest.raises(ConfigurationError, match="already registered"):

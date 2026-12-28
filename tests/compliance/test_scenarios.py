@@ -10,12 +10,16 @@ from pydantic import BaseModel
 from pymarten import (
     AutoCreate,
     ConfigurationError,
+    DocumentSession,
     DocumentStore,
+    EventProjection,
+    ProjectionLifecycle,
     SnapshotLifecycle,
     StoreOptions,
     StreamIdentity,
     TenancyStyle,
     applies,
+    projects,
 )
 from pymarten.testing import ProjectionScenario
 from tests.compliance.tagging import ports
@@ -103,6 +107,11 @@ async def test_events_are_applied_at_once(quests: DocumentStore) -> None:
     "a_trailing_append_with_no_assertion_after_it_is_still_committed",
     "an_arrange_only_scenario_actually_writes",
 )
+@pytest.mark.baseline(
+    "DaemonTests.projection_scenario_quality_tests.start_stream_returns_the_generated_stream_id",
+    "DaemonTests.scenario_trailing_action_tests.trailing_append_is_committed",
+    "DaemonTests.scenario_trailing_action_tests.arrange_only_scenario_actually_writes",
+)
 async def test_other_ways_to_save_and_look(quests: DocumentStore) -> None:
     async with ProjectionScenario(quests) as scenario:
         generated = await scenario.start_stream(None, QuestStarted(name="First"))
@@ -126,6 +135,9 @@ async def test_other_ways_to_save_and_look(quests: DocumentStore) -> None:
     "the_teardown_leaves_unrelated_documents_alone",
     "opting_out_of_the_teardown_retains_prior_events_and_documents",
 )
+@pytest.mark.baseline(
+    "DaemonTests.projection_scenario_quality_tests.opting_out_of_deleting_existing_data_retains_prior_events_and_documents",
+)
 async def test_what_is_deleted_first(quests: DocumentStore) -> None:
     stream, bystander = uuid4(), Bystander(id=uuid4(), note="keep me")
     async with quests.lightweight_session() as session:
@@ -143,6 +155,9 @@ async def test_what_is_deleted_first(quests: DocumentStore) -> None:
 
 
 @ports(SUITE, "a_failed_action_stops_the_run_and_skips_the_remaining_steps")
+@pytest.mark.baseline(
+    "DaemonTests.projection_scenario_quality_tests.a_failed_action_stops_the_scenario_and_skips_the_remaining_steps",
+)
 async def test_failures(quests: DocumentStore) -> None:
     async with ProjectionScenario(quests) as scenario:
         with pytest.raises(ValueError, match="not him"):
@@ -164,3 +179,56 @@ async def test_strings_and_tenants(marten_databases: MartenDatabases) -> None:
             await scenario.start_stream("quest/1", QuestStarted(name="Ring"))
             assert await scenario.load(QuestByKey, "quest/1") == QuestByKey(id="quest/1", name="Ring")
             assert await scenario.load(QuestByKey, "quest/2") is None
+
+
+class UserCreated(BaseModel):
+    user_id: UUID
+    name: str
+
+
+class UserDeleted(BaseModel):
+    user_id: UUID
+
+
+class User(BaseModel):
+    id: UUID
+    name: str
+
+
+class Users(EventProjection):
+    @projects
+    def on_created(self, event: UserCreated, session: DocumentSession) -> None:
+        session.store(User(id=event.user_id, name=event.name))
+
+    @projects
+    def on_deleted(self, event: UserDeleted, session: DocumentSession) -> None:
+        session.delete(User, event.user_id)
+
+
+USERS = "DaemonTests.event_projection_scenario_tests"
+
+
+@pytest.mark.baseline(
+    f"{USERS}.happy_path_test_with_inline_projection",
+    f"{USERS}.happy_path_test_with_inline_projection_multi_tenanted",
+    f"{USERS}.happy_path_test_with_inline_projection_async",
+)
+@pytest.mark.parametrize("tenancy", TenancyStyle)
+@pytest.mark.parametrize("lifecycle", [ProjectionLifecycle.INLINE, ProjectionLifecycle.ASYNC])
+async def test_documents_that_events_create_and_delete(
+    marten_databases: MartenDatabases, lifecycle: ProjectionLifecycle, tenancy: TenancyStyle
+) -> None:
+    options = StoreOptions(auto_create=AutoCreate.CREATE_OR_UPDATE, tenancy=tenancy)
+    is_conjoined = tenancy is TenancyStyle.CONJOINED
+    async with DocumentStore(marten_databases.new(options), options) as store:
+        store.projections.add(Users(), lifecycle)
+        async with ProjectionScenario(store, tenant="purple" if is_conjoined else None) as scenario:
+            users = [User(id=uuid4(), name=name) for name in ("Kareem", "Magic", "James")]
+            for user in users:
+                await scenario.append(uuid4(), UserCreated(user_id=user.id, name=user.name))
+            assert [await scenario.load(User, user.id) for user in users] == users
+            await scenario.append(uuid4(), UserDeleted(user_id=users[1].id))
+            assert [await scenario.load(User, user.id) for user in users] == [users[0], None, users[2]]
+        if is_conjoined:
+            async with store.query_session(tenant="green") as session:
+                assert await session.query(User).to_list() == []

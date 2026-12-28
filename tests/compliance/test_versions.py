@@ -141,6 +141,10 @@ async def test_a_rebuild_leaves_other_versions_alone(world: World) -> None:
             assert connection.execute(f"select count(*) from {table}".encode()).fetchone() == (1,)  # noqa: S608
 
 
+@pytest.mark.baseline(
+    "DaemonTests.blue_green_side_effect_gate.fresh_deploy_suppresses_side_effects_up_to_the_prior_mark_then_fires_past_it",
+    "DaemonTests.blue_green_side_effect_gate.by_default_the_new_version_suppresses_side_effects_over_the_prior_history",
+)
 @pytest.mark.parametrize("batch_size", [2, 500])
 async def test_side_effects_start_where_the_last_version_stopped(world: World, batch_size: int) -> None:
     await world.drive(1)

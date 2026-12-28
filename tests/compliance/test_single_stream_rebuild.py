@@ -192,6 +192,9 @@ async def test_a_document_that_cannot_be_read(new_world: NewWorld) -> None:
 
 @single("a_stream_that_folds_to_a_delete_leaves_no_document")
 @identity("a_stream_that_folds_to_nothing_ends_with_no_document")
+@pytest.mark.baseline(
+    "DaemonTests.rebuilding_a_single_stream_beside_a_daemon.a_stream_that_folds_to_nothing_deletes_the_document",
+)
 async def test_no_document(new_world: NewWorld) -> None:
     world = await new_world()
     closed, unhandled = await world.append(uuid4(), Ticked(), Closed()), await world.append(uuid4(), Noted(text="a"))
@@ -221,6 +224,9 @@ async def test_refusals(new_world: NewWorld) -> None:
 
 
 @single("an_async_projection_with_no_daemon_running_is_rebuilt_here")
+@pytest.mark.baseline(
+    "DaemonTests.rebuilding_a_single_stream_beside_a_daemon.rebuilds_offline_when_no_daemon_has_run_the_shard",
+)
 async def test_no_daemon(new_world: NewWorld) -> None:
     """If the projection never ran, it goes on after the rebuilt document."""
     world = await new_world(ASYNC)
@@ -241,6 +247,9 @@ async def test_no_daemon(new_world: NewWorld) -> None:
     "side_effects_do_not_fire_during_the_refold",
 )
 @pytest.mark.parametrize("mode", list(DaemonMode))
+@pytest.mark.baseline(
+    "DaemonTests.rebuilding_a_single_stream_beside_a_daemon.goes_through_the_daemon_that_runs_the_shard_in_this_process",
+)
 async def test_a_running_daemon(new_world: NewWorld, mode: DaemonMode) -> None:
     world = await new_world(ASYNC)
     stream, other = await world.append(uuid4(), Ticked(), Ticked()), await world.append(uuid4(), Ticked())
@@ -422,6 +431,9 @@ async def test_a_parked_document(new_world: NewWorld) -> None:
 
 
 @identity("a_shard_not_running_here_is_refused")
+@pytest.mark.baseline(
+    "DaemonTests.rebuilding_a_single_stream_beside_a_daemon.is_refused_when_the_shard_is_live_on_another_node",
+)
 async def test_a_daemon_elsewhere(new_world: NewWorld) -> None:
     world = await new_world(ASYNC)
     stream = await world.append(uuid4(), Ticked())

@@ -223,6 +223,14 @@ store.documents.register(Invoice, foreign_keys=[ForeignKey("customer_id", Custom
 `subclasses=[Company, Person]` stores those in the same table. `session.query(Customer)` then finds all of them, each as
 its own class, and `session.query(Person)` only that class.
 
+An aggregate can have a class for each of its states, so that a decider sees from the class what is possible. Register
+them after the snapshot:
+
+```python
+store.projections.snapshot(Article, SnapshotLifecycle.INLINE)
+store.documents.register(Article, subclasses=[Draft, Published])
+```
+
 Marten records when and by whom documents are changed. Annotate a field to see it on the document, and to use it in
 queries:
 
@@ -446,8 +454,10 @@ if result.reached:
     order = await session.load(Order, order_id)
 ```
 
-`store.projection_statuses()` tells what the daemon of this process does. `store.projection_progress()` reads what all
-daemons have noted in the database, including those of .NET: how far each projection is, and why it does not go on.
+`store.projection_statuses()` tells what the daemon of this process does. `store.projection_progress()`, or
+`store.progress_of("Order")` for just one, reads what all daemons have noted in the database, including those of .NET:
+how far each projection is, and why it does not go on. Once a projection or an old version is gone for good,
+`store.delete_projection_progress("Order:All")` removes what is left of it there.
 `store.fetch_stream_stats(longest=3)` counts the streams of each type of aggregate and finds the longest, and
 `store.describe_event_store()` lists the event types and projections that are registered.
 
@@ -569,6 +579,8 @@ corrects a single one.
 A daemon does not go past an event that is still being saved. If you let it, with `DaemonOptions(skip_live_gap_after=...)`
 or `store.advance_high_water_mark_to_latest()`, then also set `StoreOptions(late_events=LateEventDetection())`. The daemon
 then looks for such events, logs them, and builds the documents of their streams again.
+If something else keeps transactions open just to hold an advisory lock, such as an outbox, name the lock in
+`DaemonOptions(unrelated_locks=frozenset({key}))`, so that the daemon does not wait for it.
 
 In a large store that archives most of its streams, `StoreOptions(partition_archived_streams=True)` keeps archived
 streams and their events in partitions of their own. The first store with this setting copies the existing ones, so do

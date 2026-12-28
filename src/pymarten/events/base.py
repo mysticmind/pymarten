@@ -1,6 +1,9 @@
 """What all projections have in common."""
 
-from typing import Protocol
+import re
+from typing import NamedTuple, Protocol
+
+from pydantic import BaseModel
 
 from pymarten.events.starting import StartFrom
 
@@ -19,6 +22,11 @@ class Projection:
     """Which events are the first, if the daemon runs the projection."""
     include_archived_events: bool = False
     """Whether the daemon also handles events of streams that have been archived in the meantime."""
+    stream_type: type[BaseModel] | None = None
+    """Only handle events of streams that were started for this aggregate: ``start_stream(..., aggregate=Order)``.
+
+    As in .NET, this is for the daemon, so not for inline or live projections, nor for parts of a composite one.
+    """
 
     @property
     def name(self) -> str:
@@ -42,3 +50,26 @@ def shard_name(projection: Versioned, tenant: str | None = None) -> str:
     """The name under which .NET records progress. With a tenant, it is that of its own events."""
     name = f"{versioned_name(projection)}:All"
     return name if tenant is None else f"{name}:{tenant}"
+
+
+class ShardParts(NamedTuple):
+    name: str
+    version: int
+    shard_key: str | None
+    tenant_id: str | None
+
+
+def parse_shard_name(name: str) -> ShardParts:
+    """Take apart `HighWaterMark:acme`, `Orders:All:acme` or `Orders:V2:All:acme`.
+
+    In `Orders:acme`, which .NET can write too, `acme` is a part of the projection, not a tenant.
+    """
+    if found := _HIGH_WATER.fullmatch(name):
+        return ShardParts("HighWaterMark", 1, None, found[1])
+    if found := _SHARD.fullmatch(name):
+        return ShardParts(found[1], int(found[2] or 1), found[3], found[4])
+    return ShardParts(name, 1, None, None)
+
+
+_HIGH_WATER = re.compile(r"HighWaterMark(?::(.+))?", re.DOTALL)
+_SHARD = re.compile(r"([^:]+)(?::V(\d+))?:(?!V\d+:)([^:]+)(?::(.+))?", re.DOTALL)

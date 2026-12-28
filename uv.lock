@@ -586,6 +586,7 @@ source = { editable = "." }
 dependencies = [
     { name = "opentelemetry-api" },
     { name = "psycopg", extra = ["pool"] },
+    { name = "psycopg-pool" },
     { name = "pydantic" },
     { name = "sqlalchemy" },
 ]
@@ -606,6 +607,7 @@ dev = [
 requires-dist = [
     { name = "opentelemetry-api", specifier = ">=1.30" },
     { name = "psycopg", extras = ["pool"], specifier = ">=3.3" },
+    { name = "psycopg-pool", specifier = ">=3.3" },
     { name = "pydantic", specifier = ">=2.12" },
     { name = "sqlalchemy", specifier = ">=2.1" },
 ]

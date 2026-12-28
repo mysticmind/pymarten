@@ -17,10 +17,10 @@ from psycopg.rows import dict_row, scalar_row
 
 from pymarten.documents.storage import DocumentId
 from pymarten.errors import ConfigurationError, SerializationError
-from pymarten.events.base import Versioned, shard_name
+from pymarten.events.base import Versioned, parse_shard_name, shard_name
 from pymarten.events.context import EventStoreContext
 from pymarten.events.model import Event
-from pymarten.events.slice_index import SliceIndex
+from pymarten.events.slice_index import SliceIndex, slice_index_name
 
 _TABLE = "mt_parked_identities"
 _OWN = sql.SQL("projection_name = %(name)s and projection_version = %(version)s and shard_key = 'All'")
@@ -294,3 +294,31 @@ def _key(projection: Versioned | None) -> dict[str, object]:
 def _storable(error: Exception) -> str:
     """The message of an error. PostgreSQL has no text with null characters."""
     return str(error).replace("\0", "")
+
+
+async def delete_progress(context: EventStoreContext, name: str) -> bool:
+    """Forget how far a projection has come, and what it has noted about its documents. Floors stay."""
+    await context.prepare()
+    shard = parse_shard_name(name)
+    async with context.connect() as connection:
+        query = sql.SQL("delete from {} where name = %s").format(context.table("mt_event_progression"))
+        existed = (await connection.execute(query, (name,))).rowcount > 0
+        if shard.shard_key is None:
+            return existed
+        values = {
+            "name": shard.name,
+            "version": shard.version,
+            "key": shard.shard_key,
+            "tenant": shard.tenant_id,
+        }
+        query = sql.SQL(
+            "delete from {} where projection_name = %(name)s and projection_version = %(version)s"
+            " and shard_key = %(key)s and (%(tenant)s::text is null or tenant_id = %(tenant)s)"
+        ).format(context.table(_TABLE))
+        await connection.execute(query, values)
+        index = context.table(slice_index_name(shard))
+        found = await connection.execute("select to_regclass(%s) is not null", (index.as_string(connection),))
+        if await found.fetchone() == (True,):
+            query = sql.SQL("delete from {} where %(tenant)s::text is null or tenant_id = %(tenant)s").format(index)
+            await connection.execute(query, values)
+    return existed

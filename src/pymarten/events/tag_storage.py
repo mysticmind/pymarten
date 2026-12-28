@@ -10,6 +10,7 @@ from dataclasses import dataclass, replace
 from typing import Any, LiteralString
 
 from psycopg import AsyncCursor, sql
+from pydantic import BaseModel
 
 from pymarten.documents.mapping import plain
 from pymarten.errors import StreamId
@@ -147,15 +148,18 @@ class TagStore:
         *,
         up_to: int | None = None,
         archived: bool = False,
+        stream_type: type[BaseModel] | None = None,
     ) -> list[Any]:
         """The rows of all events that the query finds, in order."""
         values: Values = {}
-        select = sql.SQL("select e.*, e.data::text as json from {} e where {}{} order by e.seq_id").format(
+        only, parameters = self._context.only_streams_of(stream_type)
+        select = sql.SQL("select e.*, e.data::text as json from {} e where {}{}{} order by e.seq_id").format(
             self._context.table("mt_events"),
             self._where(query, values, event_types, archived=archived),
             sql.SQL("" if up_to is None else " and e.seq_id <= %(up_to)s"),
+            only,
         )
-        await cursor.execute(select, values | {"up_to": up_to})
+        await cursor.execute(select, {**values, **parameters, "up_to": up_to})
         return await cursor.fetchall()
 
     async def exists(self, cursor: AsyncCursor[Any], query: TagQuery) -> bool:

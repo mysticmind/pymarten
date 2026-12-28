@@ -10,6 +10,7 @@ from uuid import UUID
 from psycopg import AsyncConnection, sql
 
 from pymarten.errors import NO_PARTITION, ConfigurationError, SchemaMismatchError, UnknownTenantError
+from pymarten.events.base import parse_shard_name
 from pymarten.naming import MAX_IDENTIFIER
 from pymarten.options import DEFAULT_TENANT, AutoCreate, StoreOptions
 from pymarten.partitioning import ManagedTenantPartitions, TenantTable
@@ -225,14 +226,8 @@ async def _forget_progress(connection: AsyncConnection[Any], options: StoreOptio
     if await found.fetchone() == (True,):
         return
     rows = await (await connection.execute(sql.SQL("select name from {}").format(table))).fetchall()
-    names = [name for (name,) in rows if _tenant_of_progress(name) in tenants]
+    names = [name for (name,) in rows if parse_shard_name(name).tenant_id in tenants]
     await connection.execute(sql.SQL("delete from {} where name = any(%s)").format(table), (names,))
-
-
-def _tenant_of_progress(name: str) -> str | None:
-    """Whose progress this is: `HighWaterMark:acme`, `Orders:All:acme` or `Orders:V2:All:acme`."""
-    found = re.fullmatch(r"(?:HighWaterMark|[^:]+(?::V\d+)?:(?!V\d+:)[^:]+):(.+)", name, re.DOTALL)
-    return found and found[1]
 
 
 _TENANT_TABLES = r"""

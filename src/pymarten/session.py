@@ -857,7 +857,7 @@ class ProjectionSession(DocumentSession):
         changes = await runner.run(projection, events)
         self._changes.add(*changes)
         await self._write(connection)
-        return outcomes(changes, self._tenant_id)
+        return outcomes(projection, changes, self._tenant_id)
 
     async def refold(
         self,
