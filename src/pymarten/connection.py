@@ -5,13 +5,14 @@ from collections.abc import AsyncGenerator, Awaitable, Callable, Collection, Seq
 from contextlib import AbstractAsyncContextManager, AsyncExitStack, asynccontextmanager
 from copy import copy
 from dataclasses import dataclass, field
+from datetime import timedelta
 from typing import Any, Self
 
 import psycopg
-from psycopg import AsyncConnection
+from psycopg import AsyncConnection, IsolationLevel, sql
 
 from pymarten.errors import ConfigurationError
-from pymarten.row_security import Access, access_of, apply_access
+from pymarten.row_security import Access, access_of, apply_access, current_settings
 from pymarten.telemetry import SessionSpan, TrackLevel
 
 type Connect = Callable[[], AbstractAsyncContextManager[AsyncConnection[Any]]]
@@ -39,11 +40,58 @@ class _State:
     held: _Transaction | None = None
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SessionOptions:
+    """How a session uses the database::
+
+    async with store.lightweight_session(options=SessionOptions(timeout=timedelta(seconds=5))) as session:
+    """
+
+    timeout: timedelta | None = None
+    """How long each statement may take, instead of `StoreOptions.command_timeout`."""
+    isolation: IsolationLevel | None = None
+    """Do everything in one transaction with this isolation, from the first use until the changes are saved.
+
+    All reads then see the same data. `IsolationLevel.SERIALIZABLE` also refuses to save what is based on data that has
+    changed since, with `psycopg.errors.SerializationFailure`. Sessions that only read cannot write anything then.
+    """
+    connection: AsyncConnection[Any] | None = None
+    """Your own connection, to do something else in the same transaction.
+
+    If it is in a transaction, that goes on when the session is saved, and it is you who commits. If you undo it, the
+    documents keep the versions that they were given, so load them again. Without a transaction, saving commits.
+    """
+    check_versions: bool = True
+    """Whether documents with `concurrency` are only saved if they are still at the version that they had when loaded.
+
+    `update_expected_version`, `update_revision` and the like check it in any case.
+    """
+
+    def __post_init__(self) -> None:
+        if self.timeout is not None and self.timeout < timedelta(milliseconds=1):
+            raise ConfigurationError("the timeout of a session must be at least a millisecond")
+        if self.connection is not None and (self.timeout is not None or self.isolation is not None):
+            raise ConfigurationError("set the timeout and the isolation of your own connection yourself")
+
+
 class SessionConnection:
     """Borrows a pooled connection for each piece of work, or keeps one while the session holds locks."""
 
-    def __init__(self, connect: Connect, span: SessionSpan | None = None) -> None:
+    def __init__(
+        self,
+        connect: Connect,
+        span: SessionSpan | None = None,
+        *,
+        keeps: bool = False,
+        is_nested: bool = False,
+        recover: Callable[[], Awaitable[None]] | None = None,
+    ) -> None:
         self._connect = connect
+        self._recover = recover
+        self._keeps = keeps
+        """Whether everything belongs in one transaction, also reads."""
+        self.is_nested = is_nested
+        """Whether `connect` is a block within a transaction of the application."""
         self.span = span or SessionSpan(TrackLevel.NONE, "")
         self._access: Access = ()
         self._state = _State()
@@ -61,6 +109,16 @@ class SessionConnection:
     def in_transaction(self) -> bool:
         return self._state.held is not None
 
+    async def recover(self) -> None:
+        """Replace other connections that were lost together with this one, as when the server restarts."""
+        if self._recover is not None:
+            await self._recover()
+
+    @property
+    def can_repeat(self) -> bool:
+        """Whether something that failed can be tried again, because it is not part of a longer transaction."""
+        return not (self._state.held or self._state.batching or self._keeps or self.is_nested)
+
     @property
     def is_batching(self) -> bool:
         return self._state.batching
@@ -69,6 +127,8 @@ class SessionConnection:
     async def __call__(self, purpose: str = "marten.command.execution.started") -> AsyncGenerator[AsyncConnection[Any]]:
         self.span.add(purpose)
         try:
+            if self._keeps:
+                await self.begin()
             if self._state.held is not None:
                 async with self.acting():
                     yield self._state.held.connection
@@ -125,7 +185,7 @@ class SessionConnection:
         """Do several reads at once, with as few round trips to the database as possible."""
         if self._state.batching:
             raise ConfigurationError("a batch cannot contain another one")
-        was_held = self.in_transaction
+        was_held = self.in_transaction or self._keeps
         await self.begin()
         self._state.batching, self._state.keep = True, was_held
         self.span.add("marten.batch.execution.started")
@@ -157,8 +217,12 @@ class SessionConnection:
             return  # The error that led to this ends the batch.
         if self._state.held is not None:
             held, self._state.held = self._state.held, None
+            if self.is_nested:
+                await held.stack.__aexit__(psycopg.Rollback, psycopg.Rollback(), None)
+                return
             try:
-                await held.connection.rollback()
+                if not held.connection.closed:
+                    await held.connection.rollback()
             finally:
                 await held.stack.aclose()
 
@@ -169,3 +233,29 @@ def _cause(results: Sequence[object]) -> BaseException | None:
     skipped = psycopg.ProgrammingError | psycopg.errors.PipelineAborted
     causes = (error for error in errors if not isinstance(error, skipped) or error.sqlstate)
     return next(causes, errors[0] if errors else None)
+
+
+@asynccontextmanager
+async def limited(
+    connect: Connect, options: SessionOptions, longest: timedelta | None, *, reads_only: bool
+) -> AsyncGenerator[AsyncConnection[Any]]:
+    """A connection with these settings, until its transaction ends."""
+    async with connect() as connection:
+        if options.isolation is not None:
+            # This has to come before any query.
+            level = options.isolation.name.replace("_", " ")
+            access = ", read only" if reads_only else ""
+            await connection.execute(sql.SQL(f"set transaction isolation level {level}{access}"))
+        if longest is not None:
+            milliseconds = str(max(int(longest / timedelta(milliseconds=1)), 1))
+            await connection.execute("select set_config('statement_timeout', %s, true)", (milliseconds,))
+        yield connection
+
+
+@asynccontextmanager
+async def joining(connection: AsyncConnection[Any], settings: Collection[str]) -> AsyncGenerator[AsyncConnection[Any]]:
+    """A connection of the application. What fails is undone, but not what the application did before."""
+    async with connection.transaction():
+        before = await current_settings(connection, settings)
+        yield connection
+        await apply_access(connection, before)

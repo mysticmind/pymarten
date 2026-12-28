@@ -44,6 +44,7 @@ from pymarten.errors import ConfigurationError, MultipleDocumentsError, NoDocume
 from pymarten.metadata import Metadata
 from pymarten.naming import json_name
 from pymarten.options import DEFAULT_TENANT, StoreOptions
+from pymarten.retries import repeatable
 
 type Selection = sa.ColumnElement[Any] | Fields | Items | Entries | Cases
 
@@ -86,6 +87,10 @@ class Reader:
     tracker: Tracker | None = None
     """What the session knows already."""
 
+    @property
+    def reads_with(self) -> SessionConnection:
+        return self.connection
+
     def require_one_tenant(self) -> None:
         if self.scope is not None:
             raise ConfigurationError(
@@ -121,6 +126,7 @@ class Reader:
             self.require_one_tenant()
         return table
 
+    @repeatable
     async def load[T: BaseModel](self, model: type[T], ids: Sequence[DocumentId]) -> list[T]:
         """The documents with these ids, in no particular order."""
         table = await self.table_of_tenant(model)
@@ -131,6 +137,7 @@ class Reader:
             await cursor.execute(table.load, {"ids": ids, "tenant": self.tenant_id})
             return [*known, *(self.read(table, row) for row in await cursor.fetchall())]
 
+    @repeatable
     async def load_json(self, model: type[BaseModel], document_id: DocumentId) -> str | None:
         table = await self.table_of_tenant(model)
         async with self.connection() as connection, connection.cursor(row_factory=scalar_row) as cursor:
@@ -138,6 +145,7 @@ class Reader:
             found: str | None = await cursor.fetchone()
             return found
 
+    @repeatable
     async def find_deleted(self, model: type[BaseModel], ids: Sequence[DocumentId]) -> set[DocumentId]:
         """Which of these documents are soft-deleted."""
         table = await self.table_of_tenant(model)
@@ -149,6 +157,7 @@ class Reader:
             await cursor.execute(query, {"ids": list(ids), "tenant": self.tenant_id})
             return set(await cursor.fetchall())
 
+    @repeatable
     async def exists(self, model: type[BaseModel], document_id: DocumentId) -> bool:
         table = await self.table_of_tenant(model)
         query = sql.SQL("select exists({})").format(table.load)
@@ -166,6 +175,7 @@ class Reader:
                 values[name] = process(values[name])
         return sql.SQL(compiled.string), values  # every value is a parameter
 
+    @repeatable
     async def fetch(
         self, statement: sa.ClauseElement, contents: Contents, settings: sa.ClauseElement | None = None
     ) -> list[tuple[Any, ...]]:

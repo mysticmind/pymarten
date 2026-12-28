@@ -515,7 +515,13 @@ class DocumentTable[T: Any]:
 
     @cached_property
     def update(self) -> sql.SQL:
-        where = f"{self._key} and {self._guard}" if self._guard else self._key
+        return self._update(f"{self._key} and {self._guard}" if self._guard else self._key)
+
+    @cached_property
+    def replace(self) -> sql.SQL:
+        return self._update(self._key)
+
+    def _update(self, where: str) -> sql.SQL:
         return _sql(f"update {self.name} set {self._changes(excluded=False)} where {where} {self._returning}")
 
     def refresh(self, serializer: JsonSerializer) -> sql.SQL:

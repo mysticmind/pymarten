@@ -1,7 +1,5 @@
 """Sessions: the unit of work."""
 
-import asyncio
-import random
 from collections.abc import Awaitable, Callable, Iterable, Sequence
 from dataclasses import replace
 from string.templatelib import Template
@@ -31,6 +29,7 @@ from pymarten.documents.indexes import VectorDistance
 from pymarten.documents.mapping import Concurrency
 from pymarten.documents.patching import Patch
 from pymarten.documents.query import DocumentMetadata, Query, Reader, TenantScope
+from pymarten.documents.rows import RowQuery
 from pymarten.documents.storage import DocumentId, DocumentStorage, check_id
 from pymarten.documents.tracking import Tracker, Tracking
 from pymarten.errors import ConfigurationError, StreamId
@@ -46,31 +45,8 @@ from pymarten.events.tombstones import TombstoneWriter
 from pymarten.events.vectors import VectorProjection, VectorTextMatch
 from pymarten.listeners import ChangeLog, ChangeSet, SessionListener, describe_saved
 from pymarten.metadata import SessionMetadata
+from pymarten.retries import SAVE_DELAYS, can_save_again, pause, repeatable
 from pymarten.telemetry import count_events
-
-_RETRY_DELAYS = (0.05, 0.1, 0.2, 0.4)
-
-# The same errors as .NET: Postgres itself reported them, so the save is known to be undone, and trying again can help.
-# Broken connections are not here, because the save may have succeeded. Neither are serialization failures, because the
-# changes were based on data that is no longer true.
-_RETRYABLE = frozenset(
-    {
-        "40000",  # transaction_rollback
-        "40P01",  # deadlock_detected
-        "53000",  # insufficient_resources
-        "53100",  # disk_full
-        "53200",  # out_of_memory
-        "53300",  # too_many_connections
-        "53400",  # configuration_limit_exceeded
-        "55000",  # object_not_in_prerequisite_state
-        "55006",  # object_in_use
-        "55P03",  # lock_not_available
-        "57P03",  # cannot_connect_now
-        "58000",  # system_error
-        "58030",  # io_error
-    }
-)
-
 
 type TransactionParticipant = Callable[[AsyncConnection[Any]], Awaitable[None]]
 """Work of the application that belongs in the transaction of a save."""
@@ -108,6 +84,10 @@ class QuerySession:
     def database(self) -> str | None:
         """Which database this session uses, if the store has several."""
         return self._context.database
+
+    @property
+    def reads_with(self) -> SessionConnection:
+        return self._connection
 
     def _loaded(self, document: BaseModel) -> None:
         for listener in self._listeners:
@@ -208,6 +188,38 @@ class QuerySession:
             await cursor.execute(t"select {columns:q} from {source:q} as d {clauses:q}")
             return [self._reader.read(table, row) for row in await cursor.fetchall()]
 
+    @overload
+    async def query_rows[A](self, types: type[A], query: Template) -> list[A]: ...
+    @overload
+    async def query_rows[A](self, types: tuple[type[A]], query: Template) -> list[tuple[A]]: ...
+    @overload
+    async def query_rows[A, B](self, types: tuple[type[A], type[B]], query: Template) -> list[tuple[A, B]]: ...
+    @overload
+    async def query_rows[A, B, C](
+        self, types: tuple[type[A], type[B], type[C]], query: Template
+    ) -> list[tuple[A, B, C]]: ...
+    @overload
+    async def query_rows(self, types: tuple[Any, ...], query: Template) -> list[tuple[Any, ...]]: ...
+    async def query_rows(self, types: Any, query: Template) -> list[Any]:
+        """Run a whole query of your own, and say what each column of the result is::
+
+            await session.query_rows(
+                (Customer, Order, int),
+                t"select {Customer:c}, {Order:o}, count(*) over () "
+                t"from {Customer} c join {Order} o on o.data ->> 'CustomerId' = c.id::text "
+                t"where o.data ->> 'Carrier' = {carrier}",
+            )
+
+        ``{Order}`` stands for the table of a document type, and ``{Order:o}`` for a document from it, where the query
+        calls the table ``o``. Other models and lists are read from a column with JSON. Other values in braces are sent
+        as parameters. With a single type instead of a tuple, the result has its values themselves.
+
+        The query gets no conditions of its own, so it has to leave out other tenants and deleted documents itself.
+        """
+        return await RowQuery(self._reader, types if isinstance(types, tuple) else (types,), query).fetch(
+            bare=not isinstance(types, tuple)
+        )
+
     async def vector_projection_search(
         self,
         projection: str | type[VectorProjection],
@@ -227,6 +239,7 @@ class QuerySession:
         async with self._connection() as connection:
             return await found.search(connection, schema, self._tenant_id, vector, limit, distance)
 
+    @repeatable
     async def metadata_for(self, document: BaseModel) -> DocumentMetadata | None:
         """What Marten recorded about a document, or `None` if it is not stored."""
         table = await self._reader.table_of_tenant(type(document))
@@ -271,6 +284,7 @@ class DocumentSession(QuerySession):
         listeners: Sequence[SessionListener] = (),
         log: ChangeLog | None = None,
         tracking: Tracking = Tracking.NONE,
+        check_versions: bool = True,
     ) -> None:
         super().__init__(
             context,
@@ -285,7 +299,7 @@ class DocumentSession(QuerySession):
         self.metadata = metadata or SessionMetadata()
         """Recorded with every change this session saves."""
         self._events: EventStore = EventStore(context, self._connection, self._reader.untracked, self)
-        self._changes = DocumentChanges(self._reader, self.metadata)
+        self._changes = DocumentChanges(self._reader, self.metadata, check_versions=check_versions)
         self._messages: list[tuple[object, MessageMetadata]] = []
         self._participants: list[TransactionParticipant] = []
         self._last_appended: EventPosition | None = None
@@ -510,14 +524,13 @@ class DocumentSession(QuerySession):
         for session in self._all:
             await session._events.prepare()
         # A transaction that is already open cannot be repeated.
-        for delay in () if self._connection.in_transaction else _RETRY_DELAYS:
+        for delay in SAVE_DELAYS if self._can_repeat_save else ():
             try:
                 effects = await self._save_once()
             except psycopg.Error as error:
-                if error.sqlstate not in _RETRYABLE:
+                if not can_save_again(error):
                     raise
-                # Not all equally long, or saves that got in each other's way would do so again.
-                await asyncio.sleep(delay * random.uniform(0.5, 1.5))  # noqa: S311
+                await pause(delay)
             else:
                 break
         else:
@@ -593,6 +606,10 @@ class DocumentSession(QuerySession):
     @property
     def _all(self) -> Sequence[DocumentSession]:
         return (self, *self._nested.values())
+
+    @property
+    def _can_repeat_save(self) -> bool:
+        return not self._connection.in_transaction and not self._connection.is_nested
 
     async def _save_once(self) -> SideEffects:
         # Anew for every attempt, because projections have their side effects again.

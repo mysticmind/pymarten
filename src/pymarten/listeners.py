@@ -160,7 +160,7 @@ def describe_saved(span: SessionSpan, log: ChangeLog) -> None:
             span.add(f"marten.{operation}", Type=model.__name__)
 
 
-_OPERATIONS = {Write.INSERT: "insert", Write.UPDATE: "update"}
+_OPERATIONS = {Write.INSERT: "insert", Write.UPDATE: "update", Write.REPLACE: "update"}
 
 
 def _describe(change: Change) -> tuple[str, type[BaseModel]] | None:

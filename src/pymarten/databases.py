@@ -10,6 +10,7 @@ from typing import Self
 
 from psycopg import AsyncConnection
 
+from pymarten.connection import SessionOptions
 from pymarten.database_pool import DatabasePool
 from pymarten.errors import ConfigurationError, UnknownTenantError
 from pymarten.events.daemon import DaemonOptions, ProjectionDaemon
@@ -87,41 +88,41 @@ class MultiDatabaseStore:
 
     @asynccontextmanager
     async def lightweight_session(
-        self, *, tenant: str, listeners: Iterable[SessionListener] = ()
+        self, *, tenant: str, listeners: Iterable[SessionListener] = (), options: SessionOptions | None = None
     ) -> AsyncGenerator[DocumentSession]:
         """A session that reads and writes, in the database of a tenant.
 
         `session.for_tenant` stays in that database, so use it only for tenants that share it.
         """
         store = await self.for_tenant(tenant)
-        async with store.lightweight_session(tenant=tenant, listeners=listeners) as session:
+        async with store.lightweight_session(tenant=tenant, listeners=listeners, options=options) as session:
             yield session
 
     @asynccontextmanager
     async def identity_session(
-        self, *, tenant: str, listeners: Iterable[SessionListener] = ()
+        self, *, tenant: str, listeners: Iterable[SessionListener] = (), options: SessionOptions | None = None
     ) -> AsyncGenerator[DocumentSession]:
         """Like `lightweight_session`, but loading a document again returns the same object."""
         store = await self.for_tenant(tenant)
-        async with store.identity_session(tenant=tenant, listeners=listeners) as session:
+        async with store.identity_session(tenant=tenant, listeners=listeners, options=options) as session:
             yield session
 
     @asynccontextmanager
     async def dirty_tracked_session(
-        self, *, tenant: str, listeners: Iterable[SessionListener] = ()
+        self, *, tenant: str, listeners: Iterable[SessionListener] = (), options: SessionOptions | None = None
     ) -> AsyncGenerator[DocumentSession]:
         """Like `identity_session`, but documents that were changed are saved without `store`."""
         store = await self.for_tenant(tenant)
-        async with store.dirty_tracked_session(tenant=tenant, listeners=listeners) as session:
+        async with store.dirty_tracked_session(tenant=tenant, listeners=listeners, options=options) as session:
             yield session
 
     @asynccontextmanager
     async def query_session(
-        self, *, tenant: str, listeners: Iterable[SessionListener] = ()
+        self, *, tenant: str, listeners: Iterable[SessionListener] = (), options: SessionOptions | None = None
     ) -> AsyncGenerator[QuerySession]:
         """A session that only reads, in the database of a tenant."""
         store = await self.for_tenant(tenant)
-        async with store.query_session(tenant=tenant, listeners=listeners) as session:
+        async with store.query_session(tenant=tenant, listeners=listeners, options=options) as session:
             yield session
 
     async def for_tenant(self, tenant: str) -> DocumentStore:

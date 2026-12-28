@@ -162,7 +162,7 @@ class Subscriptions(BaseModel):
 @pytest.fixture
 async def store(tag_stores: TagStores, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[DocumentStore]:
     # A deadlock that is tried again would go unnoticed.
-    monkeypatch.setattr("pymarten.session._RETRY_DELAYS", ())
+    monkeypatch.setattr("pymarten.session.SAVE_DELAYS", ())
 
     def register(store: DocumentStore) -> None:
         for tag_type in (SeatsTag, WaitlistTag, LoanTag, UsernameTag, SeriesTag, CourseTag, StudentTag):

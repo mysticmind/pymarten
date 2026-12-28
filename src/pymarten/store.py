@@ -4,6 +4,7 @@ from collections.abc import AsyncGenerator, AsyncIterable, Awaitable, Callable, 
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
+from functools import partial
 from types import TracebackType
 from typing import Any, Self
 from weakref import WeakSet
@@ -17,7 +18,7 @@ from pydantic import BaseModel, RootModel
 
 from pymarten.batching import batches
 from pymarten.cleaning import DatabaseCleaner
-from pymarten.connection import SessionConnection
+from pymarten.connection import Connect, SessionConnection, SessionOptions, joining, limited
 from pymarten.documents.bulk import BulkInsert, BulkInsertMode
 from pymarten.documents.changes import DocumentChanges
 from pymarten.documents.expressions import Predicate
@@ -184,7 +185,11 @@ class DocumentStore:
 
     @asynccontextmanager
     async def lightweight_session(
-        self, *, tenant: str | None = None, listeners: Iterable[SessionListener] = ()
+        self,
+        *,
+        tenant: str | None = None,
+        listeners: Iterable[SessionListener] = (),
+        options: SessionOptions | None = None,
     ) -> AsyncGenerator[DocumentSession]:
         """A session that reads and writes. Changes that are not saved are discarded.
 
@@ -193,40 +198,52 @@ class DocumentStore:
 
         Its own listeners come after those of the store.
         """
-        async with self._writing(tenant, listeners, Tracking.NONE) as session:
+        async with self._writing(tenant, listeners, Tracking.NONE, options) as session:
             yield session
 
     @asynccontextmanager
     async def identity_session(
-        self, *, tenant: str | None = None, listeners: Iterable[SessionListener] = ()
+        self,
+        *,
+        tenant: str | None = None,
+        listeners: Iterable[SessionListener] = (),
+        options: SessionOptions | None = None,
     ) -> AsyncGenerator[DocumentSession]:
         """Like `lightweight_session`, but loading or querying a document again returns the same object.
 
         It also finds documents that are not saved yet, if they are loaded by their id. Documents of other tenants, from
         queries that ask for them, are not remembered.
         """
-        async with self._writing(tenant, listeners, Tracking.IDENTITY) as session:
+        async with self._writing(tenant, listeners, Tracking.IDENTITY, options) as session:
             yield session
 
     @asynccontextmanager
     async def dirty_tracked_session(
-        self, *, tenant: str | None = None, listeners: Iterable[SessionListener] = ()
+        self,
+        *,
+        tenant: str | None = None,
+        listeners: Iterable[SessionListener] = (),
+        options: SessionOptions | None = None,
     ) -> AsyncGenerator[DocumentSession]:
         """Like `identity_session`, but `save_changes` also saves the documents that were changed without `store`.
 
         To find them, it serializes each document when it is loaded, and again for each save.
         """
-        async with self._writing(tenant, listeners, Tracking.CHANGES) as session:
+        async with self._writing(tenant, listeners, Tracking.CHANGES, options) as session:
             yield session
 
     @asynccontextmanager
     async def _writing(
-        self, tenant: str | None, listeners: Iterable[SessionListener], tracking: Tracking
+        self,
+        tenant: str | None,
+        listeners: Iterable[SessionListener],
+        tracking: Tracking,
+        options: SessionOptions | None,
     ) -> AsyncGenerator[DocumentSession]:
         context, storage, tombstones = self._require_open()
         own_tenant = self._tenant(tenant)
         correlation_id, causation_id = ambient_ids()
-        with self._connection(own_tenant) as connection:
+        with self._connection(own_tenant, options) as connection:
             session = DocumentSession(
                 context,
                 storage,
@@ -236,6 +253,7 @@ class DocumentStore:
                 metadata=SessionMetadata(correlation_id=correlation_id, causation_id=causation_id),
                 listeners=[*self.options.listeners, *listeners],
                 tracking=tracking,
+                check_versions=options is None or options.check_versions,
             )
             try:
                 yield session
@@ -243,19 +261,38 @@ class DocumentStore:
                 await session.close()
 
     @contextmanager
-    def _connection(self, tenant: str) -> Generator[SessionConnection]:
+    def _connection(
+        self, tenant: str, options: SessionOptions | None = None, *, reads_only: bool = False
+    ) -> Generator[SessionConnection]:
         span = SessionSpan(self.options.telemetry.track_connections, tenant)
+        options = options or SessionOptions()
+        timeout = options.timeout or self.options.command_timeout
+        connect: Connect = self._pool.connection
+        if options.connection is not None:
+            connect = partial(joining, options.connection, self.documents.tenant_settings)
+        elif options.isolation is not None or timeout is not None:
+            connect = partial(limited, connect, options, timeout, reads_only=reads_only)
         try:
-            yield SessionConnection(self._pool.connection, span)
+            yield SessionConnection(
+                connect,
+                span,
+                keeps=options.isolation is not None,
+                is_nested=options.connection is not None,
+                recover=self._pool.check,
+            )
         finally:
             span.end()
 
     @asynccontextmanager
     async def query_session(
-        self, *, tenant: str | None = None, listeners: Iterable[SessionListener] = ()
+        self,
+        *,
+        tenant: str | None = None,
+        listeners: Iterable[SessionListener] = (),
+        options: SessionOptions | None = None,
     ) -> AsyncGenerator[QuerySession]:
         """A session that only reads."""
-        async with self._reading(self._tenant(tenant), listeners) as session:
+        async with self._reading(self._tenant(tenant), listeners, options=options) as session:
             yield session
 
     @asynccontextmanager
@@ -267,12 +304,19 @@ class DocumentStore:
 
     @asynccontextmanager
     async def _reading(
-        self, tenant: str, listeners: Iterable[SessionListener], scope: TenantScope | None = None
+        self,
+        tenant: str,
+        listeners: Iterable[SessionListener],
+        scope: TenantScope | None = None,
+        options: SessionOptions | None = None,
     ) -> AsyncGenerator[QuerySession]:
         context, storage, _ = self._require_open()
-        with self._connection(tenant) as connection:
+        with self._connection(tenant, options, reads_only=True) as connection:
             own = [*self.options.listeners, *listeners]
-            yield QuerySession(context, storage, connection, tenant, listeners=own, scope=scope)
+            try:
+                yield QuerySession(context, storage, connection, tenant, listeners=own, scope=scope)
+            finally:
+                await connection.rollback()
 
     def projection_daemon(self, options: DaemonOptions | None = None) -> ProjectionDaemon:
         """Runs the async projections and subscriptions that are registered by now."""

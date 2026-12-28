@@ -50,6 +50,7 @@ from pymarten.events.write_cache import AggregateKey, CachedAggregate
 from pymarten.listeners import ChangeLog
 from pymarten.naming import type_alias
 from pymarten.options import DEFAULT_TENANT, StreamIdentity, TagStorage
+from pymarten.retries import repeatable
 from pymarten.schema.tags import HSTORE_PARAMETER
 from pymarten.schema.validation import APPEND_FUNCTION
 from pymarten.telemetry import measure_fetch
@@ -97,6 +98,10 @@ class QueryEventStore:
     @property
     def _tags(self) -> TagStore:
         return TagStore(self._context, self._tenant_id)
+
+    @property
+    def reads_with(self) -> SessionConnection:
+        return self._connection
 
     async def fetch_stream(
         self,
@@ -170,6 +175,7 @@ class QueryEventStore:
         aggregator = self._context.projections.aggregator_of(aggregate_type)
         return await aggregator.fold_query(self._session, await self._read_tagged(query, self._relevant(aggregator)))
 
+    @repeatable
     async def events_exist(self, query: TagQuery) -> bool:
         """Whether any event has one of these tags."""
         await self._context.prepare()
@@ -183,6 +189,7 @@ class QueryEventStore:
             return []
         return self._context.registry.aliases_of(tuple(kinds))
 
+    @repeatable
     async def _read_tagged(
         self, query: TagQuery, event_types: Sequence[str], *, include_tags: bool = False
     ) -> list[Event[Any]]:
@@ -351,6 +358,7 @@ class QueryEventStore:
         found = await self._find_stream(aggregate_type, stream_id)
         return await self._current(aggregate_type, found, None) if found is not None else None
 
+    @repeatable
     async def _find_stream(self, aggregate_type: type[BaseModel], reference: StreamReference) -> StreamId | None:
         """The stream with a natural key, if there is one. An id stands for itself."""
         # First, because this checks the type.
@@ -395,6 +403,7 @@ class QueryEventStore:
     def _source[T: BaseModel](self, aggregate_type: type[T]) -> AggregateSource[T]:
         return self._context.projections.source_of(aggregate_type)
 
+    @repeatable
     async def _fetch_stream_row(self, stream_id: StreamId, *, lock: bool = False) -> DictRow | None:
         query = sql.SQL("select * from {table} where id = %(id)s{tenant} order by is_archived limit 1{lock}").format(
             table=self._context.table("mt_streams"),
@@ -406,6 +415,7 @@ class QueryEventStore:
             await cursor.execute(query, {"id": stream_id, "tenant": self._tenant_id})
             return await cursor.fetchone()
 
+    @repeatable
     async def _fetch_events(
         self,
         conditions: list[sql.SQL],

@@ -27,6 +27,7 @@ from pymarten.schema.migration import Migration, SchemaPart, apply, bring_up_to_
 from pymarten.schema.natural_keys import key_table
 from pymarten.schema.partitions import EVENT_TABLES, tenant_sequence
 from pymarten.schema.slice_index import slice_index_table
+from pymarten.schema.snapshot import TEMPORARY
 from pymarten.schema.tenants import (
     check_can_partition,
     check_reserved,
@@ -315,6 +316,11 @@ class MartenStorage:
         schemas = {options.schema: parts}
         for schema, part in tenant_registry(options).items():
             schemas.setdefault(schema, []).append(part)
+        for found in options.schema_objects:
+            if isinstance(found, str):
+                parts.append(SchemaPart((found.replace("{schema}", TEMPORARY),)))
+            else:
+                schemas.setdefault(found.schema or options.schema, []).append(flat_table(found))
         for runnable in (*self._projections.inline, *self._projections.asynchronous):
             if isinstance(runnable, Subscription):
                 continue

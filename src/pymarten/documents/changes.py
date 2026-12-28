@@ -48,7 +48,9 @@ class Write(Enum):
     INSERT = auto()
     UPDATE = auto()
     OVERWRITE = auto()
-    """Save whatever the stored version is. Only for a caller that keeps others from writing."""
+    """Save whatever the stored version is."""
+    REPLACE = auto()
+    """Update whatever the stored version is."""
 
 
 class Deletion(Enum):
@@ -122,7 +124,15 @@ type Change = DocumentChange | RunSql
 class DocumentChanges:
     """The pending changes of one session, in the order they were made."""
 
-    def __init__(self, reader: Reader, metadata: SessionMetadata, shared: DocumentChanges | None = None) -> None:
+    def __init__(
+        self,
+        reader: Reader,
+        metadata: SessionMetadata,
+        shared: DocumentChanges | None = None,
+        *,
+        check_versions: bool = True,
+    ) -> None:
+        self._check_versions: bool = shared._check_versions if shared else check_versions
         self._reader = reader
         self._metadata = metadata
         self._pending: list[Change] = shared._pending if shared else []
@@ -145,6 +155,8 @@ class DocumentChanges:
         for change in changes:
             if isinstance(change, WriteDocument):
                 self.assign_id(change.document)
+                if not self._check_versions and change.expected is None:
+                    change.write = self._unchecked(change)
             if not isinstance(change, RunSql):
                 change.tenant = self._reader.tenant_id
             if isinstance(change, WriteDocument):
@@ -153,6 +165,13 @@ class DocumentChanges:
                     self._replace(earlier)
                 self._written[key] = change
             self._pending.append(change)
+
+    def _unchecked(self, change: WriteDocument) -> Write:
+        # As in .NET, updates still check revisions.
+        is_optimistic = self.mapping_for(type(change.document)).concurrency is Concurrency.OPTIMISTIC
+        return {Write.STORE: Write.OVERWRITE, **({Write.UPDATE: Write.REPLACE} if is_optimistic else {})}.get(
+            change.write, change.write
+        )
 
     def _replace(self, earlier: WriteDocument) -> None:
         """Forget a write that a later one of the same document makes useless, unless something may depend on it."""
@@ -310,6 +329,7 @@ class DocumentChanges:
             Write.INSERT: table.insert,
             Write.UPDATE: table.update,
             Write.OVERWRITE: table.overwrite,
+            Write.REPLACE: table.replace,
         }[write]
         move = {Write.STORE: table.move, Write.OVERWRITE: table.move_always}.get(write)
         ids = {(change.tenant, mapping.id_of(change.document)) for change in changes}
@@ -326,7 +346,7 @@ class DocumentChanges:
                 change.saved = version if mapping.concurrency is not Concurrency.NONE else None
             elif write is Write.INSERT:
                 raise DocumentAlreadyExistsError(mapping.model, document_id)
-            elif mapping.concurrency is not Concurrency.NONE:
+            elif mapping.concurrency is not Concurrency.NONE and write is not Write.REPLACE:
                 if not change.ignore_conflict:
                     raise DocumentVersionError(mapping.model, document_id)
             else:

@@ -1,0 +1,82 @@
+"""Queries that are entirely SQL of the user."""
+
+from collections.abc import Callable
+from string.templatelib import Interpolation, Template
+from typing import Any
+
+from psycopg import sql
+from psycopg.rows import tuple_row
+from psycopg.types.string import TextLoader
+from pydantic import BaseModel, RootModel
+
+from pymarten.documents.query import Reader
+from pymarten.errors import ConfigurationError
+
+type _Read = Callable[[tuple[Any, ...]], Any]
+
+
+class RowQuery:
+    """See `QuerySession.query_rows`."""
+
+    def __init__(self, reader: Reader, types: tuple[Any, ...], query: Template) -> None:
+        self._reader = reader
+        self._types = types
+        self._query = query
+        self._documents: list[tuple[type[BaseModel], int, _Read]] = []
+        """The documents that the query selects, with the number of columns each has."""
+
+    async def fetch(self, *, bare: bool) -> list[Any]:
+        parts = [await self._translate(part) if isinstance(part, Interpolation) else part for part in self._query]
+        readers = self._readers()
+        width = sum(count for count, _ in readers)
+        results = []
+        async with self._reader.connection() as connection, connection.cursor(row_factory=tuple_row) as cursor:
+            for name in ("json", "jsonb"):
+                cursor.adapters.register_loader(name, TextLoader)
+            await cursor.execute(Template(*parts))
+            if (found := len(cursor.description or ())) != width:
+                raise ConfigurationError(f"the query returns {found} columns, but its types need {width}")
+            for row in await cursor.fetchall():
+                values, start = [], 0
+                for count, read in readers:
+                    values.append(read(row[start : start + count]))
+                    start += count
+                results.append(values[0] if bare else tuple(values))
+        return results
+
+    async def _translate(self, part: Interpolation[Any]) -> Interpolation[Any]:
+        """Replace a document type by its table, or by the columns of a document."""
+        model, alias = part.value, part.format_spec
+        if not (isinstance(model, type) and issubclass(model, BaseModel)):
+            return part
+        table = await self._reader.table(model)
+        if not alias:
+            name = sql.Identifier(table.schema, table.mapping.table)
+            return Interpolation(name, part.expression, None, "i")
+        columns = [sql.SQL("{}::text").format(sql.Identifier(alias, "data"))]
+        columns += [sql.SQL("{}").format(sql.Identifier(alias, column)) for column in table.selected]
+
+        def read(row: tuple[Any, ...]) -> Any:  # noqa: ANN401
+            return None if row[0] is None else self._reader.read(table, row)
+
+        self._documents.append((model, len(columns), read))
+        return Interpolation(sql.SQL(", ").join(columns), part.expression, None, "q")
+
+    def _readers(self) -> list[tuple[int, _Read]]:
+        documents, readers = [*self._documents], list[tuple[int, _Read]]()
+        for each in self._types:
+            if documents and documents[0][0] is each:
+                _, count, read = documents.pop(0)
+                readers.append((count, read))
+            else:
+                readers.append((1, self._value_of(each)))
+        if documents:
+            raise ConfigurationError(f"{documents[0][0].__name__} is selected, but not at its place among the types")
+        return readers
+
+    def _value_of(self, annotation: Any) -> _Read:  # noqa: ANN401
+        serializer = self._reader.storage.serializer
+        is_class = isinstance(annotation, type)
+        if not is_class or (issubclass(annotation, BaseModel) and not issubclass(annotation, RootModel)):
+            return lambda row: None if row[0] is None else serializer.load_value(annotation, row[0])
+        return lambda row: None if row[0] is None else serializer.read_column(annotation, row[0])

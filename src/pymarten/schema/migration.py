@@ -11,7 +11,7 @@ from typing import Any
 import psycopg
 from psycopg import AsyncConnection, sql
 
-from pymarten.errors import SchemaMigrationError, SchemaMismatchError
+from pymarten.errors import ConfigurationError, SchemaMigrationError, SchemaMismatchError
 from pymarten.options import AutoCreate
 from pymarten.partitioning import Hypertable, PartitionOwner
 from pymarten.row_security import POLICY
@@ -137,6 +137,7 @@ async def plan(
             parts, extensions = await _with_extensions(connection, parts, from_nothing=from_nothing)
             await _execute(connection, [statement for part in parts for statement in part.statements])
             await connection.execute("set local search_path to pg_catalog")
+            await _check_kinds(connection)
             [[quoted, oid, temporary]] = await (
                 await connection.execute(
                     "select quote_ident(%(name)s), (select oid from pg_namespace where nspname = %(name)s),"
@@ -208,6 +209,17 @@ async def plan(
             for reason in reasons
         ),
     )
+
+
+async def _check_kinds(connection: AsyncConnection[Any]) -> None:
+    """Refuse what would be left out silently."""
+    query = """
+        select relname from pg_class where relnamespace = pg_my_temp_schema() and relkind in ('v', 'm', 'f')
+        union all select typname from pg_type
+        where typnamespace = pg_my_temp_schema() and typtype in ('e', 'd', 'r') order by 1
+    """
+    if found := [name for (name,) in await (await connection.execute(query)).fetchall()]:
+        raise ConfigurationError(f"only tables, functions and sequences can be updated, not {', '.join(found)}")
 
 
 @dataclass(frozen=True, slots=True)
@@ -507,7 +519,7 @@ class _Changes:
         return [
             *(statement for name in same for statement in self._lift_policy(name, name in moving)),
             *self._drop_foreign_keys(),
-            *self._write_functions(),
+            *self._write_functions(late=False),
             *(
                 f"create sequence {self._schema}.{name}" + (f" start {start}" if start != 1 else "")
                 for key, (name, start) in self._new.sequences.items()
@@ -517,6 +529,7 @@ class _Changes:
             *(statement for name in made for statement in self._create(self._new.tables[name])),
             *(statement for statements in altered.values() for statement in statements),
             *(statement for name in self._rebuilt for statement in self._rebuild(name)),
+            *self._write_functions(late=True),
             *(
                 f"drop function {signature}"
                 for signature in self._old.functions
@@ -588,11 +601,17 @@ class _Changes:
             if constraint.kind == "f" and not (name in self._altered and self._keeps(name, key, constraint))
         ]
 
-    def _write_functions(self) -> list[str]:
+    def _write_functions(self, *, late: bool) -> list[str]:
         statements = []
+        names = [table.name for table in self._new.tables.values()]
+        names += [name for name, _ in self._new.sequences.values()]
         for signature, function in self._new.functions.items():
             old = self._old.functions.get(signature)
-            if old == function:
+            # PostgreSQL looks for what a function in SQL uses when it is created. Tables can need the others.
+            uses = "LANGUAGE sql" in function.definition and any(
+                f"{self._schema}.{name}" in function.definition for name in names
+            )
+            if old == function or uses is not late:
                 continue
             if old and old.interface != function.interface:
                 statements.append(f"drop function {signature}")

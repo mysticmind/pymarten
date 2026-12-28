@@ -6,6 +6,8 @@ from datetime import timedelta
 from enum import Enum, auto
 from typing import TYPE_CHECKING
 
+import sqlalchemy as sa
+
 from pymarten.errors import ConfigurationError
 from pymarten.events.write_cache import AggregateWriteCache, RecentlyUsedAggregates
 from pymarten.metadata import Metadata
@@ -177,6 +179,17 @@ class StoreOptions:
 
     That includes `vector` even without this if there is a `VectorIndex`, and `postgis` with a `SpatialIndex`.
     """
+    schema_objects: tuple[sa.Table | str, ...] = ()
+    """Your own tables, functions and sequences, to be created and updated with those of the store::
+
+        schema_objects=(
+            sa.Table("rates", sa.MetaData(), sa.Column("currency", sa.String, primary_key=True)),
+            "create sequence {schema}.invoice_numbers",
+        )
+
+    In SQL, ``{schema}`` is the schema of the store, and everything has to be in there. This is done by
+    `apply_all_configured_changes_to_database` only. What you remove from here stays in the database.
+    """
     ngrams_without_accents: bool = False
     """Let `ngram_search` and `NgramIndex` take é for e, with the extension `unaccent`, which must be in `public`.
 
@@ -233,6 +246,11 @@ class StoreOptions:
         default_factory=RecentlyUsedAggregates, compare=False, repr=False
     )
     """Where `store.events.cache_for_writing` keeps aggregates. By default, these are the 1000 last used ones."""
+    command_timeout: timedelta | None = None
+    """How long each statement of a session may take. Without this, what the server says holds, and usually nothing.
+
+    In .NET, this is 5 seconds unless told otherwise.
+    """
     hilo: Hilo = field(default_factory=Hilo)
     """How numeric ids are assigned, for document types that do not say otherwise."""
     telemetry: TelemetryOptions = field(default_factory=TelemetryOptions)

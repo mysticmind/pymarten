@@ -1,5 +1,6 @@
 """Marten for Python: a document database and event store on PostgreSQL."""
 
+from pymarten.connection import SessionOptions
 from pymarten.database_pool import (
     DatabasePool,
     ExplicitAssignment,
@@ -291,6 +292,7 @@ __all__ = [
     "SchemaMismatchError",
     "SerializationError",
     "SessionListener",
+    "SessionOptions",
     "ShardState",
     "SingleServer",
     "SingleStreamProjection",
