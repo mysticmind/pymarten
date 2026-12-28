@@ -7,6 +7,7 @@ from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import timedelta
 from typing import Any
+from unittest.mock import AsyncMock
 from uuid import UUID, uuid4
 
 import psycopg
@@ -23,6 +24,7 @@ from pymarten import (
     MultiStreamProjection,
     NewStream,
     OpenSkipError,
+    ProjectionDaemon,
     ProjectionLifecycle,
     SnapshotLifecycle,
     StoreOptions,
@@ -353,3 +355,45 @@ async def test_compacting_waits(marten_databases: MartenDatabases, options: Stor
             assert await session.events.compact_stream(shop.counter, stream)
             await session.save_changes()
             assert len(await session.events.fetch_stream(stream)) == 1
+
+
+@pytest.mark.baseline(
+    f"{SKIPS}.only_the_node_running_the_lead_shard_records_late_events",
+    f"{SKIPS}.nothing_is_recorded_when_no_range_was_skipped",
+    f"{RETENTION}.the_node_running_the_lead_shard_purges_on_its_high_water_poll",
+    f"{RETENTION}.a_detector_without_a_daemon_never_purges_from_the_poll",
+    f"{RETENTION}.the_first_owner_poll_purges_after_startup_polls_ran_before_any_shard_was_running",
+    f"{RETENTION}.purge_runs_as_soon_as_ownership_is_acquired_rather_than_waiting_the_purge_interval",
+)
+async def test_daemons_that_share_the_work(shop: Shop, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Only the one that runs the first projection looks for late events, and forgets what is old."""
+
+    def daemon_for(projection: str) -> tuple[ProjectionDaemon, AsyncMock, AsyncMock]:
+        one = shop.store.projection_daemon(replace(QUICK, only=frozenset({projection})))
+        log = one._late_events
+        find, purge = AsyncMock(wraps=log.find), AsyncMock(wraps=log.purge)
+        monkeypatch.setattr(log, "find", find)
+        monkeypatch.setattr(log, "purge", purge)
+        return one, find, purge
+
+    def is_noted() -> bool:
+        return bool(shop.rows("select seq_id from mt_high_water_late_events"))
+
+    await shop.append(shop.new_id(), 1)
+    shop.rows(
+        "insert into mt_high_water_late_events (seq_id, tenant_id, stream_id, event_type, skip_starting_sequence,"
+        " skip_ending_sequence, repaired_projections, detected_at) values"
+        " (900, '*DEFAULT*', gen_random_uuid()::text, 'counted', 1, 2, %(names)s, now() - interval '9 days')",
+        names=[shop.counter.__name__],
+    )
+    first, first_finds, first_purges = daemon_for(shop.counter.__name__)
+    second, second_finds, second_purges = daemon_for("Tallies")
+    async with second:
+        await asyncio.sleep(0.5)
+        assert is_noted()
+        async with first:
+            await until(lambda: not is_noted())
+            await asyncio.sleep(0.3)
+    assert first_finds.await_count > 1
+    assert first_purges.await_count == 1
+    assert second_finds.await_count == second_purges.await_count == 0

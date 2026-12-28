@@ -9,6 +9,7 @@ from typing import Any, override
 from psycopg import AsyncConnection, sql
 
 from pymarten.errors import ConfigurationError, DisabledTenantError, UnknownTenantError
+from pymarten.liveness import OwnConnection
 from pymarten.npgsql import from_npgsql, to_npgsql
 from pymarten.options import check_schema
 from pymarten.tenancy import Tenancy, TenantDatabase
@@ -247,6 +248,10 @@ class DatabasePool(Tenancy):
         return result
 
     @override
+    def holds(self, identifier: str, tenant: str) -> bool:
+        return tenant in self._known and self._known[tenant].identifier == identifier
+
+    @override
     async def provide(self, tenant: str) -> TenantDatabase:
         if (found := await self.find(tenant)) is None:
             await self.assign(tenant)
@@ -285,10 +290,10 @@ class DatabasePool(Tenancy):
                 if not self._is_ready:
                     await self._prepare()
                     self._is_ready = True
-        return await AsyncConnection.connect(self._conninfo)
+        return await OwnConnection.connect(self._conninfo)
 
     async def _prepare(self) -> None:
-        async with await AsyncConnection.connect(self._conninfo) as connection:
+        async with await OwnConnection.connect(self._conninfo) as connection:
             if self._create:
                 # Two processes that create the same table at once would get in each other's way.
                 await connection.execute("select pg_advisory_xact_lock(%s)", (_ASSIGNING,))

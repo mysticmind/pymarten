@@ -24,7 +24,7 @@ from pydantic import BaseModel, RootModel
 from pymarten.connection import SessionConnection
 from pymarten.documents.expressions import Predicate
 from pymarten.documents.mapping import plain
-from pymarten.documents.query import Reader
+from pymarten.documents.query import Reader, only_one
 from pymarten.documents.storage import DocumentId
 from pymarten.errors import (
     NO_PARTITION,
@@ -135,8 +135,11 @@ class QueryEventStore:
             *([sql.SQL("version >= %(from_version)s")] if from_version is not None else []),
         ]
         rows = await self._fetch_events(
-            conditions, {"id": stream_id, "version": version, "timestamp": timestamp, "from_version": from_version}
+            conditions,
+            {"id": stream_id, "version": version, "timestamp": timestamp, "from_version": from_version},
+            across=True,
         )
+        only_one(list({row["tenant_id"] for row in rows}), "stream", stream_id)
         _replayed.set(_replayed.get() + len(rows))
         return [await self._context.read_event(row) for row in rows]
 
@@ -479,9 +482,15 @@ class QueryEventStore:
         *,
         order: LiteralString = "version",
         limit: int | None = None,
+        across: bool = False,
     ) -> list[DictRow]:
+        """The rows of events. With `across`, a session for several tenants finds those of each."""
         if self._context.conjoined:
-            conditions = [*conditions, sql.SQL("tenant_id = %(tenant)s")]
+            scope = self._reader.scope if across else None
+            tenants = [self._tenant_id] if scope is None else scope.tenants
+            if tenants is not None:
+                conditions = [*conditions, sql.SQL("tenant_id = any(%(tenants)s)")]
+                values = {**values, "tenants": list(tenants)}
         # The JSON is read as text, to keep numbers exact.
         query = sql.SQL(
             "select e.*, data::text as json from {table} e where {conditions} order by {order} limit %(limit)s"
@@ -492,7 +501,7 @@ class QueryEventStore:
         )
         await self._context.prepare()
         async with self._connection() as connection, connection.cursor(row_factory=dict_row) as cursor:
-            await cursor.execute(query, {**values, "tenant": self._tenant_id, "limit": limit})
+            await cursor.execute(query, {**values, "limit": limit})
             return await cursor.fetchall()
 
     def _check_identity(self, stream_id: StreamReference) -> StreamId:

@@ -235,7 +235,7 @@ class DocumentChanges:
             if isinstance(change, RunSql):
                 continue
             table = await self._reader.storage.table(_model(change))
-            check_tenant(self._reader.storage.options, table.mapping, change.tenant)
+            check_tenant(table.mapping, change.tenant)
             # A projection knows the ids of its documents, and 0 is one like any other.
             if isinstance(change, WriteDocument) and change.write is not Write.OVERWRITE:
                 await assign_number(self._reader.storage, table.mapping, change.document)

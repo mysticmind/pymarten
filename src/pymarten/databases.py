@@ -8,14 +8,13 @@ from datetime import timedelta
 from types import TracebackType
 from typing import Self
 
-from psycopg import AsyncConnection
-
 from pymarten.connection import SessionOptions
 from pymarten.database_pool import DatabasePool
 from pymarten.errors import ConfigurationError, UnknownTenantError
 from pymarten.events.daemon import DaemonOptions, ProjectionDaemon
 from pymarten.events.progress import EventPosition, ProjectionWait
 from pymarten.listeners import SessionListener
+from pymarten.liveness import OwnConnection
 from pymarten.options import AutoCreate, StoreOptions, TenancyStyle
 from pymarten.partitioning import ManagedTenantPartitions
 from pymarten.schema.migration import Migration, lock_schema
@@ -92,7 +91,7 @@ class MultiDatabaseStore:
     ) -> AsyncGenerator[DocumentSession]:
         """A session that reads and writes, in the database of a tenant.
 
-        `session.for_tenant` stays in that database, so use it only for tenants that share it.
+        `session.for_tenant` stays in that database, and fails with `WrongDatabaseError` for tenants of others.
         """
         store = await self.for_tenant(tenant)
         async with store.lightweight_session(tenant=tenant, listeners=listeners, options=options) as session:
@@ -161,7 +160,7 @@ class MultiDatabaseStore:
         """
         pool, tenant = self._pool, self.documents.session_tenant(tenant)
         if (found := await pool.locate(tenant)) is not None:
-            async with await AsyncConnection.connect(found.conninfo) as connection:
+            async with await OwnConnection.connect(found.conninfo) as connection:
                 await lock_schema(connection)
                 await delete_tenant(connection, self.options, tenant)
             self._provided.discard((found.identifier, tenant))
@@ -178,9 +177,12 @@ class MultiDatabaseStore:
         found = await self.tenancy.find(self.documents.session_tenant(tenant))
         return None if found is None else await self._open(found)
 
-    async def databases(self) -> list[DocumentStore]:
-        """A store for each database, which are closed together with this one."""
-        return list(await asyncio.gather(*map(self._open, await self.tenancy.databases())))
+    async def databases(self, *, create: bool = True) -> list[DocumentStore]:
+        """A store for each database, which are closed together with this one.
+
+        `SingleServer` creates those that are missing. Without `create`, they are left out.
+        """
+        return list(await asyncio.gather(*map(self._open, await self._existing(create=create))))
 
     async def apply_all_configured_changes_to_databases(
         self, auto_create: AutoCreate | None = None
@@ -195,11 +197,16 @@ class MultiDatabaseStore:
             for store in await self.unopened()
         }
 
-    async def unopened(self) -> list[DocumentStore]:
+    async def _existing(self, *, create: bool) -> Sequence[TenantDatabase]:
+        if create:
+            return await self.tenancy.databases()
+        return [each for each in await self.tenancy.planned() if each.exists]
+
+    async def unopened(self, *, create: bool = True) -> list[DocumentStore]:
         """Like `databases`, for `storage` and `clean`. Before the first update, it can be impossible to open them."""
         return [
             self._stores[each.identifier][1] if each.identifier in self._stores else self._store_for(each)
-            for each in await self.tenancy.databases()
+            for each in await self._existing(create=create)
         ]
 
     async def query_across_databases[T](
@@ -217,6 +224,9 @@ class MultiDatabaseStore:
 
         The queries are for all tenants, or for those that you name. Sorting and limits apply to each database, whose
         results stay together. `session.database` tells which one it is. If one query fails, this does too.
+
+        The session can also load documents and streams by their ids. If several tenants of a database have the same id,
+        `load` and `fetch_stream` fail, and `load_many` returns the documents of all.
         """
         if at_once < 1:
             raise ValueError("at_once must be at least 1")
@@ -286,7 +296,10 @@ class MultiDatabaseStore:
             return opened
 
     def _store_for(self, database: TenantDatabase) -> DocumentStore:
-        return DocumentStore.part_of(self._model, database.identifier, database.conninfo)
+        identifier = database.identifier
+        return DocumentStore.part_of(
+            self._model, identifier, database.conninfo, lambda tenant: self.tenancy.holds(identifier, tenant)
+        )
 
     def _require_open(self) -> None:
         if not self._is_open:

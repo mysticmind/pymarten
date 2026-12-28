@@ -14,6 +14,7 @@ from pymarten.errors import ConfigurationError, EventMigrationError
 from pymarten.events.high_water import HIGH_WATER_MARK
 from pymarten.events.model import Event, StreamState
 from pymarten.expressions import fields
+from pymarten.liveness import OwnConnection
 from pymarten.options import TenancyStyle
 from pymarten.schema.creation import table_exists
 
@@ -211,7 +212,7 @@ class ConjoinedToPartitionedMigration:
 
     @staticmethod
     async def _connect(store: DocumentStore) -> AsyncConnection[Any]:
-        return await AsyncConnection.connect(store._conninfo)
+        return await OwnConnection.connect(store._conninfo)
 
 
 def _place(store: DocumentStore) -> tuple[object, ...]:

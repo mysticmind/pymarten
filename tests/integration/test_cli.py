@@ -23,6 +23,7 @@ from pymarten import (
     Event,
     MultiDatabaseStore,
     NewEvent,
+    SingleServer,
     SnapshotLifecycle,
     StaticDatabases,
     StoreOptions,
@@ -452,6 +453,81 @@ async def test_several_databases(marten_databases: MartenDatabases, capsys: pyte
         code, output, _ = await execute("projections", "rebuild", "-p", "Cargo", *choice)
         assert (code, output.startswith("west: rebuilt Cargo"), output.count("\n")) == (0, True, 1)
     assert (await execute("projections", "rebuild"))[1].count("rebuilt") == 6
+
+
+CREATION = "MultiTenancyTests.single_server_command_line_database_creation"
+
+
+@pytest.mark.baseline(
+    f"{CREATION}.the_read_only_commands_never_create_a_tenant_database",
+    f"{CREATION}.db_list_names_the_missing_databases_and_lists_the_existing_one",
+    f"{CREATION}.db_assert_fails_naming_the_missing_database",
+    f"{CREATION}.db_patch_fails_naming_the_missing_database_and_writes_no_patch",
+    f"{CREATION}.the_mutating_commands_create_the_tenant_database",
+    f"{CREATION}.db_apply_creates_every_configured_database",
+    f"{CREATION}.a_session_still_creates_its_database_after_read_only_discovery",
+)
+async def test_only_some_commands_create_databases(
+    marten_databases: MartenDatabases, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    server = marten_databases.empty()
+    command = Commands(server, capsys)
+    prefix = f"cli_{uuid4().hex[:8]}"
+    shared, solo, later = (f"{prefix}_{name}" for name in ("shared", "solo", "later"))
+
+    def store() -> MultiDatabaseStore:
+        tenancy = SingleServer(server, {shared: ["acme", "globex"]}, tenants=[solo])
+        options = StoreOptions(schema=command.schema, auto_create=AutoCreate.CREATE_OR_UPDATE)
+        return configure(MultiDatabaseStore(tenancy, options))
+
+    async def execute(*arguments: str) -> tuple[int, str, str]:
+        return await command(*arguments, store=store)
+
+    def existing() -> set[str]:
+        with psycopg.connect(server) as connection:
+            rows = connection.execute("select datname from pg_database where datname like %s", (f"{prefix}%",))
+            return {name for (name,) in rows}
+
+    missing = f"database '{shared}' for tenants 'acme', 'globex' does not exist"
+    patch = tmp_path / "patch.sql"
+    try:
+        for arguments in (
+            ("db-assert",),
+            ("db-dump", "--database", shared),
+            ("db-patch", str(patch), "--database", shared),
+            ("projections", "rebuild"),
+            ("event-query", "--database", shared),
+        ):
+            code, output, error = await execute(*arguments)
+            assert (code, missing in output + error) == (1, True), arguments
+        for tenant in ("acme", solo, later):
+            code, output, _ = await execute("event-query", "--tenant", tenant)
+            assert (code, f"there is no database for tenant '{tenant}'" in output) == (1, True)
+        assert not patch.exists()
+        assert existing() == set()
+
+        async with store() as opened, opened.lightweight_session(tenant=later) as session:
+            session.events.start_stream(ONE, Loaded(cargo="grain"))
+            await session.save_changes()
+        assert json.loads((await execute("event-query", "--tenant", later))[1])["totalCount"] == 1
+        assert (await execute("db-apply", "--database", solo))[0] == 0
+        assert existing() == {solo, later}
+        async with store() as opened:
+            async with opened.lightweight_session(tenant=solo):
+                pass
+            assert [each.database for each in await opened.databases(create=False)] == [solo]
+        code, output, _ = await execute("db-list")
+        assert (code, missing in output, f"database '{solo}'" in output) == (0, True, False)
+
+        code, output, _ = await execute("db-apply")
+        assert (code, output.count("\n")) == (0, 2)
+        assert existing() == {shared, solo, later}
+        assert (await execute("db-assert"))[0] == 0
+        assert "does not exist" not in (await execute("db-list"))[1]
+    finally:
+        with psycopg.connect(server, autocommit=True) as connection:
+            for name in existing():
+                connection.execute(sql.SQL("drop database {} with (force)").format(sql.Identifier(name)))
 
 
 APPLICATION = """

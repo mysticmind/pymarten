@@ -30,6 +30,15 @@ if TYPE_CHECKING:
 DEFAULT_TENANT = "*DEFAULT*"
 """The tenant Marten uses when there is no other."""
 
+
+class UnnamedTenant(str):
+    """The default tenant of a session that was asked for without one, which may be a mistake."""
+
+    __slots__ = ()
+
+
+UNNAMED_TENANT = UnnamedTenant(DEFAULT_TENANT)
+
 _IDENTIFIER = re.compile(r"[a-z_][a-z0-9_]{0,62}")
 
 

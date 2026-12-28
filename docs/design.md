@@ -313,6 +313,10 @@ What .NET does with a database per tenant, and so does PyMarten:
 - `mt_tenant_databases` contains connection strings for Npgsql. PyMarten translates them, leaves out settings that only
   Npgsql has, and refuses to write settings that only libpq has.
 - There is no default tenant. A disabled tenant is refused with an error of its own.
+- As in .NET, a session refuses tenants of other databases, by what is known without asking the server. Each `Tenancy`
+  tells this with `holds`. Streams that belong to all tenants are in every database.
+- The sessions of `query_across_databases` can load by id, too. If several tenants of a database have the same id, `load`
+  and `fetch_stream` fail. .NET returns the document that it finds first, and mixes the events.
 
 Row level security (`row_level_security`) uses the policy, setting and names of .NET, so both sides can share it. What
 differs is how sessions use it:

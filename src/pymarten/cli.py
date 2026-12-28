@@ -48,6 +48,7 @@ from pymarten.schema.storage import MartenStorage
 from pymarten.serialization import JsonSerializer
 from pymarten.session import QuerySession
 from pymarten.store import DocumentStore
+from pymarten.tenancy import SingleServer, TenantDatabase
 
 type Store = DocumentStore | MultiDatabaseStore
 type _Conditions = list[tuple[object, Callable[[], Predicate]]]
@@ -123,14 +124,33 @@ def _find_store(name: str) -> Store:
 # Which database
 
 
-async def _storages(store: Store, options: Namespace) -> list[tuple[str, MartenStorage]]:
-    """What can change the schemas of the chosen databases, which may not fit the store yet."""
+async def _storages(store: Store, options: Namespace, *, create: bool = False) -> list[tuple[str, MartenStorage]]:
+    """What can change the schemas of the chosen databases, which may not fit the store yet.
+
+    Only `create` makes databases that are missing. Otherwise, this fails if one of the chosen ones is.
+    """
     if isinstance(store, DocumentStore):
         _require_same(options.database)
         return [("Main", store.storage)]
-    stores = await store.unopened()
+    missing = await _missing(store, options.database)
+    if missing and not create:
+        raise CommandError(f"{_describe_missing(missing)}. Only db-apply and sessions create databases")
+    for each in missing:
+        await store.tenancy.provide(min(each.tenants))
+    stores = await store.unopened(create=False)
     return [(each.database or "", each.storage) for each in stores if options.database in (None, each.database)] or (
         _no_database(options.database, [each.database or "" for each in stores])
+    )
+
+
+async def _missing(store: MultiDatabaseStore, name: str | None) -> list[TenantDatabase]:
+    return [each for each in await store.tenancy.planned() if not each.exists and name in (None, each.identifier)]
+
+
+def _describe_missing(databases: Sequence[TenantDatabase]) -> str:
+    return "\n".join(
+        f"database {each.identifier!r} for tenants {', '.join(map(repr, sorted(each.tenants)))} does not exist"
+        for each in databases
     )
 
 
@@ -154,16 +174,31 @@ async def _open(store: Store, options: Namespace) -> AsyncGenerator[list[tuple[s
             yield [("Main", store)]
         return
     async with store:
-        found = [await store.for_tenant(options.tenant)] if options.tenant else await store.databases()
+        if options.tenant:
+            found = [await _of_tenant(store, options.tenant)]
+        elif missing := await _missing(store, options.database):
+            raise CommandError(_describe_missing(missing))
+        else:
+            found = await store.databases(create=False)
         chosen = [(each.database or "", each) for each in found if options.database in (None, each.database)]
         yield chosen or _no_database(options.database, [each.database or "" for each in found])
+
+
+async def _of_tenant(store: MultiDatabaseStore, tenant: str) -> DocumentStore:
+    """A name with a typo must not create a database, or take a place in a pool."""
+    if (found := await store.find_for_tenant(tenant)) is not None:
+        return found
+    if isinstance(store.tenancy, SingleServer) and await store.tenancy.has_database(tenant):
+        # The store need not know a tenant that came later.
+        return await store.for_tenant(tenant)
+    raise CommandError(f"there is no database for tenant {tenant!r}")
 
 
 # The schema
 
 
 async def _apply(store: Store, options: Namespace) -> bool:
-    for name, storage in await _storages(store, options):
+    for name, storage in await _storages(store, options, create=True):
         migration = await storage.apply_all_configured_changes_to_database()
         changes = len(migration.updates) + len(migration.indexes)
         print(f"{name}: {f'made {changes} changes' if changes else 'nothing to change'}")
@@ -211,8 +246,10 @@ async def _patch(store: Store, options: Namespace) -> bool:
 
 
 async def _list_databases(store: Store, _: Namespace) -> bool:
-    stores = [store] if isinstance(store, DocumentStore) else await store.unopened()
+    stores = [store] if isinstance(store, DocumentStore) else await store.unopened(create=False)
     _table(["Database", "Uri"], [[each.database or "Main", each.uri] for each in stores])
+    if isinstance(store, MultiDatabaseStore) and (missing := await _missing(store, None)):
+        print(_describe_missing(missing))
     return True
 
 

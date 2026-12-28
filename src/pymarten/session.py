@@ -30,7 +30,7 @@ from pymarten.documents.expressions import Predicate
 from pymarten.documents.indexes import VectorDistance
 from pymarten.documents.mapping import Concurrency
 from pymarten.documents.patching import Patch
-from pymarten.documents.query import DocumentMetadata, Query, Reader, TenantScope
+from pymarten.documents.query import DocumentMetadata, Query, Reader, TenantScope, only_one
 from pymarten.documents.rows import RowQuery
 from pymarten.documents.storage import DocumentId, DocumentStorage, check_id, known_version, show_deleted
 from pymarten.documents.tracking import Tracker, Tracking
@@ -115,7 +115,10 @@ class QuerySession:
 
     def for_tenant(self, tenant: str) -> QuerySession:
         """Read the data of another tenant, over the same connection."""
-        tenant = self._reader.storage.registry.session_tenant(tenant)
+        return self.for_stored_tenant(self._context.session_tenant(tenant))
+
+    def for_stored_tenant(self, tenant: str) -> QuerySession:
+        """The same for a tenant that has data in this database, so that this needs no check."""
         return QuerySession(self._context, self._reader.storage, self._connection, tenant, listeners=self._listeners)
 
     async def load[T: BaseModel](self, model: type[T], document_id: DocumentId) -> T | None:
@@ -123,14 +126,13 @@ class QuerySession:
 
         As in .NET, this also finds documents that are soft-deleted. Queries do not.
         """
-        documents = await self.load_many(model, [document_id])
-        return documents[0] if documents else None
+        return only_one(await self.load_many(model, [document_id]), model.__name__, document_id)
 
     async def load_many[T: BaseModel](self, model: type[T], document_ids: Iterable[DocumentId]) -> list[T]:
         """The documents with these ids, in no particular order. Ids that do not exist are left out."""
         mapping = self._reader.storage.registry.mapping_for(model)
         ids = [check_id(mapping, document_id) for document_id in document_ids]
-        return await self._reader.load(model, ids)
+        return await self._reader.load(model, ids, across=True)
 
     async def load_json(self, model: type[BaseModel], document_id: DocumentId) -> str | None:
         """The stored JSON of a document, or `None` if there is none. As in `load`, it can be soft-deleted."""
@@ -366,7 +368,10 @@ class DocumentSession(QuerySession):
         session.for_tenant("acme").store(order)
         await session.save_changes()
         """
-        tenant = self._reader.storage.registry.session_tenant(tenant)
+        return self.for_stored_tenant(self._context.session_tenant(tenant))
+
+    @override
+    def for_stored_tenant(self, tenant: str) -> DocumentSession:
         if tenant == self._tenant_id:
             return self
         if tenant not in self._nested:
@@ -804,6 +809,10 @@ class _TenantSession(DocumentSession):
     @override
     def for_tenant(self, tenant: str) -> DocumentSession:
         return self._parent.for_tenant(tenant)
+
+    @override
+    def for_stored_tenant(self, tenant: str) -> DocumentSession:
+        return self._parent.for_stored_tenant(tenant)
 
     @override
     def publish_message(self, message: object, metadata: MessageMetadata | None = None) -> None:

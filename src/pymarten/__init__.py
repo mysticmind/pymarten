@@ -63,6 +63,7 @@ from pymarten.errors import (
     TagConcurrencyError,
     UnknownEventTypeError,
     UnknownTenantError,
+    WrongDatabaseError,
 )
 from pymarten.events.aggregation import applies
 from pymarten.events.binary import EventBinarySerializer, binary_event
@@ -353,6 +354,7 @@ __all__ = [
     "VectorProjection",
     "VectorTextMatch",
     "WaitOutcome",
+    "WrongDatabaseError",
     "applies",
     "binary_event",
     "each",

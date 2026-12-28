@@ -11,6 +11,7 @@ import pytest
 from pydantic import BaseModel
 
 from pymarten import (
+    DEFAULT_TENANT,
     AutoCreate,
     ConfigurationError,
     DatabasePool,
@@ -50,7 +51,7 @@ async def streams(session: QuerySession) -> list[UUID | str]:
 
 
 async def all_streams(store: DocumentStore) -> list[tuple[str, UUID | str]]:
-    async with store.query_session(tenant="any") as session:
+    async with store.query_session(tenant=DEFAULT_TENANT) as session:
         found = await session.events.query_stream_states().for_all_tenants().order_by(s.tenant_id, s.id).to_list()
         return [(each.tenant_id, each.id) for each in found]
 

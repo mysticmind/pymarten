@@ -8,6 +8,7 @@ from pydantic import BaseModel
 
 from pymarten.documents.mapping import DocumentRegistry
 from pymarten.errors import ConfigurationError
+from pymarten.liveness import OwnConnection
 from pymarten.options import StoreOptions
 from pymarten.schema.migration import lock_schema
 from pymarten.schema.partitions import tenant_sequence
@@ -70,14 +71,14 @@ class DatabaseCleaner:
     async def delete_all_documents(self) -> None:
         """Delete the documents of all types, also those that are not registered."""
         await self._prepare()
-        async with await AsyncConnection.connect(self._conninfo) as connection:
+        async with await OwnConnection.connect(self._conninfo) as connection:
             await self._truncate(connection, await self._find_tables(connection))
 
     async def delete_documents(self, *models: type[BaseModel]) -> None:
         """Delete all documents of these types, with those of their subclasses, and any that refer to them."""
         await self._prepare()
         names = {self._table_of(model) for model in models}
-        async with await AsyncConnection.connect(self._conninfo) as connection:
+        async with await OwnConnection.connect(self._conninfo) as connection:
             await self._truncate(connection, [name for name in await self._find_tables(connection) if name in names])
 
     async def delete_documents_except(self, *models: type[BaseModel]) -> None:
@@ -85,7 +86,7 @@ class DatabaseCleaner:
         await self._prepare()
         kept = {self._table_of(model) for model in models}
         names = {self._table_of(model) for model in self._documents.models} - kept
-        async with await AsyncConnection.connect(self._conninfo) as connection:
+        async with await OwnConnection.connect(self._conninfo) as connection:
             await self._truncate(connection, [name for name in await self._find_tables(connection) if name in names])
 
     async def delete_all_event_data(self) -> None:
@@ -94,7 +95,7 @@ class DatabaseCleaner:
         Sequence numbers start from 1 again. Documents that were built from events stay, so delete them too.
         """
         await self._prepare()
-        async with await AsyncConnection.connect(self._conninfo) as connection:
+        async with await OwnConnection.connect(self._conninfo) as connection:
             tables = await self._find_tables(connection, r"mt\_%")
             await self._truncate(connection, [name for name in tables if name in _EVENTS or name.startswith(_INDEXES)])
             if _MARKS in tables:
@@ -116,7 +117,7 @@ class DatabaseCleaner:
         """
         await self._prepare()
         tenant = self._options.tenant_id_style.correct(tenant)
-        async with await AsyncConnection.connect(self._conninfo) as connection:
+        async with await OwnConnection.connect(self._conninfo) as connection:
             await lock_schema(connection)
             if not await delete_tenant(connection, self._options, tenant):
                 raise ConfigurationError(f"schema {self._options.schema!r} has no tables with tenants")
@@ -124,7 +125,7 @@ class DatabaseCleaner:
     async def completely_remove(self, *models: type[BaseModel]) -> None:
         """Drop the tables of these types. They are created again when needed, if the options allow."""
         await self._prepare()
-        async with await AsyncConnection.connect(self._conninfo) as connection:
+        async with await OwnConnection.connect(self._conninfo) as connection:
             for name in {self._table_of(model) for model in models}:
                 table = sql.Identifier(self._options.schema, name)
                 await connection.execute(sql.SQL("drop table if exists {} cascade").format(table))
@@ -136,7 +137,7 @@ class DatabaseCleaner:
         These are the ones whose names start with ``mt_``.
         """
         await self._prepare()
-        async with await AsyncConnection.connect(self._conninfo) as connection:
+        async with await OwnConnection.connect(self._conninfo) as connection:
             for (statement,) in await (
                 await connection.execute(_DROP_ALL, {"schema": self._options.schema})
             ).fetchall():

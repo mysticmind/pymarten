@@ -561,7 +561,20 @@ class DocumentTable[T: Any]:
     @cached_property
     def load(self) -> sql.SQL:
         """Documents by id."""
-        tenant = f"{DOCUMENT}.tenant_id = %(tenant)s and " if self.mapping.conjoined else ""
+        return self._load_of(f"{DOCUMENT}.tenant_id = %(tenant)s and ")
+
+    @cached_property
+    def load_of_some(self) -> sql.SQL:
+        """Those of several tenants."""
+        return self._load_of(f"{DOCUMENT}.tenant_id = any(%(tenants)s) and ")
+
+    @cached_property
+    def load_of_all(self) -> sql.SQL:
+        """Those of all tenants."""
+        return self._load_of("")
+
+    def _load_of(self, tenant: str) -> sql.SQL:
+        tenant = tenant if self.mapping.conjoined else ""
         columns = ", ".join([f"{DOCUMENT}.data::text", *(f"{DOCUMENT}.{column}" for column in self.selected)])
         return _sql(
             f"select {columns} from {self.name} as {DOCUMENT} where {tenant}{DOCUMENT}.id = any(%(ids)s)"

@@ -27,7 +27,7 @@ from pymarten.documents.mapping import DocumentRegistry
 from pymarten.documents.query import Reader, TenantScope
 from pymarten.documents.storage import DocumentStorage
 from pymarten.documents.tracking import Tracking
-from pymarten.errors import ConfigurationError, SchemaMismatchError, StreamId
+from pymarten.errors import ConfigurationError, SchemaMismatchError, StreamId, WrongDatabaseError
 from pymarten.events.base import shard_name
 from pymarten.events.boundaries import EventBoundary
 from pymarten.events.bulk import BulkEvents, NewStream
@@ -68,7 +68,7 @@ from pymarten.events.tag_storage import TagPage, TagStore
 from pymarten.events.tags import TagQuery
 from pymarten.events.tombstones import TombstoneWriter
 from pymarten.listeners import SessionListener
-from pymarten.liveness import Lifeline
+from pymarten.liveness import Lifeline, OwnConnection
 from pymarten.metadata import SessionMetadata
 from pymarten.naming import event_alias
 from pymarten.options import DEFAULT_TENANT, AutoCreate, StoreOptions, TargetServer, TenancyStyle
@@ -131,6 +131,7 @@ class DocumentStore:
         if self.options.read_from is not TargetServer.ANY:
             # Everything else needs the primary server, whichever is named first.
             conninfo = make_conninfo(conninfo, target_session_attrs=TargetServer.PRIMARY.value)
+        self._holds: Callable[[str], bool] = lambda _: True
         self.database = database
         """Which one of a `MultiDatabaseStore` this is."""
         self.storage = MartenStorage(
@@ -160,10 +161,11 @@ class DocumentStore:
         )
 
     @classmethod
-    def part_of(cls, model: StoreModel, database: str, conninfo: str) -> Self:
-        """The store for one database of a `MultiDatabaseStore`."""
+    def part_of(cls, model: StoreModel, database: str, conninfo: str, holds: Callable[[str], bool]) -> Self:
+        """The store for one database of a `MultiDatabaseStore`, which holds these tenants."""
         store = cls.__new__(cls)
         store._set_up(conninfo, model, database)
+        store._holds = holds
         return store
 
     @property
@@ -174,7 +176,7 @@ class DocumentStore:
     async def __aenter__(self) -> Self:
         if self.database is not None:
             # The pool would go on trying for a while, and not tell what is wrong.
-            await (await AsyncConnection.connect(self._conninfo)).close()
+            await (await OwnConnection.connect(self._conninfo)).close()
         await self._pool.open(wait=True)
         if self._reading_pool is not self._pool:
             await self._reading_pool.open()
@@ -192,6 +194,7 @@ class DocumentStore:
             serializer=(serializer := JsonSerializer(self.options.json)),
             connect=self._pool.connection,
             open_schema=self._open_event_store,
+            session_tenant=self._tenant,
             found=found,
             name=_name(self._conninfo, self.options.schema),
             database=self.database,
@@ -938,7 +941,11 @@ class DocumentStore:
         return self._context, self._storage, self._tombstones
 
     def _tenant(self, tenant: str | None) -> str:
-        return self.documents.session_tenant(tenant)
+        own = self.documents.session_tenant(tenant)
+        # Every database has the streams that belong to all tenants.
+        if self.database is not None and own != DEFAULT_TENANT and not self._holds(own):
+            raise WrongDatabaseError(own, self.database)
+        return own
 
 
 def _name(conninfo: str, schema: str) -> str:

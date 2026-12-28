@@ -11,6 +11,7 @@ import socket
 from contextlib import suppress
 from datetime import timedelta
 from math import ceil
+from types import TracebackType
 from typing import Any, override
 from weakref import WeakSet
 
@@ -36,7 +37,22 @@ _IS_WORKING = f"select coalesce(state, '') not like 'idle%%' from pg_stat_activi
 _END = f"select pg_terminate_backend(pid) from pg_stat_activity where {_KEY} = any(%s)"  # noqa: S608
 
 
-class CheckedConnection(AsyncConnection[Any]):
+class OwnConnection(AsyncConnection[Any]):
+    """Is always closed at the end of `async with`, also if the task is cancelled while this commits."""
+
+    @override
+    async def __aexit__(
+        self, exc_type: type[BaseException] | None, exc: BaseException | None, traceback: TracebackType | None
+    ) -> None:
+        try:
+            await super().__aexit__(exc_type, exc, traceback)
+        except asyncio.CancelledError:
+            if getattr(self, "_pool", None) is None:
+                await self.close()
+            raise
+
+
+class CheckedConnection(OwnConnection):
     """Fails like a connection that breaks if the database is done, but its answer never arrives."""
 
     lifeline: Lifeline | None = None
@@ -159,7 +175,7 @@ class Lifeline:
         try:
             async with (
                 asyncio.timeout(self.check_after),
-                await AsyncConnection.connect(self._same_server(lost), autocommit=True) as connection,
+                await OwnConnection.connect(self._same_server(lost), autocommit=True) as connection,
             ):
                 row = await (await connection.execute(_IS_WORKING, (lost.key,))).fetchone()
                 if row is not None and row[0]:

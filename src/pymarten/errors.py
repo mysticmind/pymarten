@@ -41,6 +41,18 @@ class DisabledTenantError(MartenError):
         self.tenant = tenant
 
 
+class WrongDatabaseError(MartenError):
+    """A tenant is not in the database that a session or store is for, as far as this process knows."""
+
+    def __init__(self, tenant: str, database: str) -> None:
+        super().__init__(
+            f"Tenant {tenant!r} is not known to be in database {database!r}. Open a session of the MultiDatabaseStore"
+            " for it."
+        )
+        self.tenant = tenant
+        self.database = database
+
+
 class SchemaMismatchError(MartenError):
     """The database does not have the schema these store options need."""
 

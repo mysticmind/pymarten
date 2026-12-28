@@ -4,15 +4,16 @@ import asyncio
 from abc import ABC, abstractmethod
 from collections.abc import Collection, Mapping, Sequence
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, override
 
-from psycopg import AsyncConnection, sql
+from psycopg import sql
 from psycopg.conninfo import make_conninfo
 from psycopg.errors import DuplicateDatabase, UniqueViolation
 from psycopg.rows import scalar_row
 
 from pymarten.errors import ConfigurationError, DisabledTenantError, UnknownTenantError
+from pymarten.liveness import OwnConnection
 from pymarten.npgsql import from_npgsql, to_npgsql
 from pymarten.options import check_schema
 
@@ -26,6 +27,8 @@ class TenantDatabase:
     conninfo: str
     tenants: frozenset[str]
     """Those that are known by now."""
+    exists: bool = True
+    """Whether it is there already. See `Tenancy.planned`."""
 
 
 class Tenancy(ABC):
@@ -38,6 +41,17 @@ class Tenancy(ABC):
     @abstractmethod
     async def databases(self) -> Sequence[TenantDatabase]:
         """All databases, as they are now. Daemons ask for this again and again, to notice new ones."""
+
+    async def planned(self) -> Sequence[TenantDatabase]:
+        """The same, if `databases` creates those that are missing. This must not, and tells which ones they are."""
+        return await self.databases()
+
+    @abstractmethod
+    def holds(self, identifier: str, tenant: str) -> bool:
+        """Whether a tenant is in this database, by what is known already.
+
+        A session for a tenant of another database is refused, as it would mix up their data.
+        """
 
     async def provide(self, tenant: str) -> TenantDatabase:
         """The database for a session of a tenant."""
@@ -72,6 +86,10 @@ class StaticDatabases(Tenancy):
     async def databases(self) -> Sequence[TenantDatabase]:
         return self._databases
 
+    @override
+    def holds(self, identifier: str, tenant: str) -> bool:
+        return tenant in self._by_tenant and self._by_tenant[tenant].identifier == identifier
+
 
 class SingleServer(Tenancy):
     """A database for each tenant on one server, which is created when the tenant first has a session.
@@ -100,7 +118,7 @@ class SingleServer(Tenancy):
     @override
     async def find(self, tenant: str) -> TenantDatabase | None:
         name = self._names.get(tenant)
-        return self._describe(name) if name is not None and await self._exists(name) else None
+        return self._describe(name) if name is not None and await self.has_database(name) else None
 
     @override
     async def databases(self) -> Sequence[TenantDatabase]:
@@ -109,6 +127,15 @@ class SingleServer(Tenancy):
         for name in names:
             await self._create(name)
         return [self._describe(name) for name in names]
+
+    @override
+    async def planned(self) -> Sequence[TenantDatabase]:
+        names = dict.fromkeys(self._names.values())
+        return [replace(self._describe(name), exists=await self.has_database(name)) for name in names]
+
+    @override
+    def holds(self, identifier: str, tenant: str) -> bool:
+        return self._names.get(tenant, tenant) == identifier
 
     @override
     async def provide(self, tenant: str) -> TenantDatabase:
@@ -121,9 +148,10 @@ class SingleServer(Tenancy):
         tenants = frozenset(tenant for tenant, database in self._names.items() if database == name)
         return TenantDatabase(name, make_conninfo(self._conninfo, dbname=name), tenants)
 
-    async def _exists(self, name: str) -> bool:
+    async def has_database(self, name: str) -> bool:
+        """Whether the server has a database with this name, whatever is in it."""
         if name not in self._existing:
-            async with await AsyncConnection.connect(self._conninfo, autocommit=True) as connection:
+            async with await OwnConnection.connect(self._conninfo, autocommit=True) as connection:
                 found = await connection.execute("select from pg_database where datname = %s", (name,))
                 if not found.rowcount:
                     return False
@@ -132,9 +160,9 @@ class SingleServer(Tenancy):
 
     async def _create(self, name: str) -> None:
         async with self._lock:
-            if await self._exists(name):
+            if await self.has_database(name):
                 return
-            async with await AsyncConnection.connect(self._conninfo, autocommit=True) as connection:
+            async with await OwnConnection.connect(self._conninfo, autocommit=True) as connection:
                 with suppress(DuplicateDatabase, UniqueViolation):  # Another process was faster.
                     await connection.execute(sql.SQL("create database {}").format(sql.Identifier(name)))
             self._existing.add(name)
@@ -221,9 +249,13 @@ class DatabaseTable(Tenancy):
         self._known = {tenant: _describe(tenant, conninfo) for tenant, conninfo in rows}
         return list(self._known.values())
 
+    @override
+    def holds(self, identifier: str, tenant: str) -> bool:
+        return identifier == tenant
+
     async def _run(self, query: str, *values: str) -> list[tuple[Any, ...]]:
         table = sql.Identifier(self._schema, "mt_tenant_databases")
-        async with await AsyncConnection.connect(self._conninfo) as connection:
+        async with await OwnConnection.connect(self._conninfo) as connection:
             if not self._is_ready:
                 async with connection.cursor(row_factory=scalar_row) as cursor:
                     # Two processes that create the same table at once would get in each other's way.

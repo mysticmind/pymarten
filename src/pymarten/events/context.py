@@ -67,6 +67,8 @@ class EventStoreContext:
     connect: Connect
     open_schema: Callable[[], Awaitable[EventSchema]]
     """Finds the event store, or creates it if the options allow."""
+    session_tenant: Callable[[str | None], str]
+    """The tenant of a session that was asked for with this one. Refuses those of other databases."""
     found: EventSchema | None = None
     name: str = ""
     """Tells the database and schema from those of other stores that use the same cache."""

@@ -16,7 +16,7 @@ from pymarten.documents.indexes import DocumentIndex, FullTextIndex, Index
 from pymarten.errors import ConfigurationError, SchemaMismatchError
 from pymarten.metadata import INFORMATIONAL, OPTIONAL_METADATA, Metadata
 from pymarten.naming import MAX_IDENTIFIER, type_alias
-from pymarten.options import DEFAULT_TENANT, Hilo, StoreOptions, TenancyStyle
+from pymarten.options import UNNAMED_TENANT, Hilo, StoreOptions, TenancyStyle
 from pymarten.partitioning import BY_DELETION, Hypertable, ManagedTenantPartitions, Partitions, RollingPartitions
 from pymarten.row_security import tenant_setting
 from pymarten.schema import parameters
@@ -509,7 +509,7 @@ class DocumentRegistry:
         if self._options.tenancy is TenancyStyle.SINGLE and not self.has_databases:
             if tenant is not None and not self.has_tenants:
                 raise ConfigurationError("this store has no tenants")
-            return self._options.tenant_id_style.correct(tenant) if tenant else DEFAULT_TENANT
+            return self._options.tenant_id_style.correct(tenant) if tenant else UNNAMED_TENANT
         if not tenant:
             raise ConfigurationError("this store is multi-tenant, so a session needs a tenant")
         return self._options.tenant_id_style.correct(tenant)

@@ -49,7 +49,7 @@ from pymarten.documents.vectors import HybridMatch, VectorMatch, distance_to, fu
 from pymarten.errors import ConfigurationError, MultipleDocumentsError, NoDocumentError
 from pymarten.metadata import Metadata
 from pymarten.naming import json_name
-from pymarten.options import DEFAULT_TENANT, StoreOptions
+from pymarten.options import UnnamedTenant
 from pymarten.retries import repeatable
 
 type Selection = sa.ColumnElement[Any] | Fields | Items | Entries | Cases
@@ -105,6 +105,15 @@ class TenantScope:
     """All of them without this."""
 
 
+def only_one[T](found: Sequence[T], kind: str, identity: object) -> T | None:
+    """What was found by an id. Only sessions for several tenants can find more, and must not mix them up."""
+    if len(found) > 1:
+        raise ConfigurationError(
+            f"several tenants have a {kind} with the id {identity!r}; use a query, load_many() or session.for_tenant()"
+        )
+    return found[0] if found else None
+
+
 @dataclass(frozen=True, slots=True)
 class Reader:
     """What a query needs from its session."""
@@ -126,7 +135,7 @@ class Reader:
     def require_one_tenant(self) -> None:
         if self.scope is not None:
             raise ConfigurationError(
-                "this session is for several tenants, and can only do queries; use session.for_tenant() for this"
+                "this session is for several tenants, and can only load and query; use session.for_tenant() for this"
             )
 
     def read[T: BaseModel](self, table: DocumentTable[T], row: tuple[Any, ...]) -> T:
@@ -149,7 +158,7 @@ class Reader:
     async def table[T: BaseModel](self, model: type[T]) -> DocumentTable[T]:
         table = await self.storage.table(model)
         if self.scope is None:
-            check_tenant(self.storage.options, table.mapping, self.tenant_id)
+            check_tenant(table.mapping, self.tenant_id)
         return table
 
     async def table_of_tenant[T: BaseModel](self, model: type[T]) -> DocumentTable[T]:
@@ -159,23 +168,32 @@ class Reader:
         return table
 
     @repeatable
-    async def load[T: BaseModel](self, model: type[T], ids: Sequence[DocumentId]) -> list[T]:
-        """The documents with these ids, in no particular order."""
-        table = await self.table_of_tenant(model)
+    async def load[T: BaseModel](self, model: type[T], ids: Sequence[DocumentId], *, across: bool = False) -> list[T]:
+        """The documents with these ids, in no particular order.
+
+        With `across`, a session for several tenants finds those of each. They can have the same id.
+        """
+        table = await (self.table(model) if across else self.table_of_tenant(model))
         known, ids = self.tracker.find(table.mapping, ids) if self.tracker else ([], ids)
         if not ids:
             return known
         async with self.connection() as connection, connection.cursor(row_factory=tuple_row) as cursor:
-            await cursor.execute(table.load, {"ids": ids, "tenant": self.tenant_id})
+            await cursor.execute(*self._loading(table, ids))
             return [*known, *(self.read(table, row) for row in await cursor.fetchall())]
 
     @repeatable
     async def load_json(self, model: type[BaseModel], document_id: DocumentId) -> str | None:
-        table = await self.table_of_tenant(model)
+        table = await self.table(model)
         async with self.connection() as connection, connection.cursor(row_factory=scalar_row) as cursor:
-            await cursor.execute(table.load, {"ids": [document_id], "tenant": self.tenant_id})
-            found: str | None = await cursor.fetchone()
-            return found
+            await cursor.execute(*self._loading(table, [document_id]))
+            return only_one(await cursor.fetchall(), model.__name__, document_id)
+
+    def _loading(self, table: DocumentTable[Any], ids: Sequence[DocumentId]) -> tuple[sql.SQL, dict[str, Any]]:
+        if self.scope is None:
+            return table.load, {"ids": ids, "tenant": self.tenant_id}
+        if self.scope.tenants is None:
+            return table.load_of_all, {"ids": ids}
+        return table.load_of_some, {"ids": ids, "tenants": list(self.scope.tenants)}
 
     @repeatable
     async def find_deleted(self, model: type[BaseModel], ids: Sequence[DocumentId]) -> set[DocumentId]:
@@ -191,10 +209,9 @@ class Reader:
 
     @repeatable
     async def exists(self, model: type[BaseModel], document_id: DocumentId) -> bool:
-        table = await self.table_of_tenant(model)
-        query = sql.SQL("select exists({})").format(table.load)
+        load, values = self._loading(await self.table(model), [document_id])
         async with self.connection() as connection, connection.cursor(row_factory=scalar_row) as cursor:
-            await cursor.execute(query, {"ids": [document_id], "tenant": self.tenant_id})
+            await cursor.execute(sql.SQL("select exists({})").format(load), values)
             return bool(await cursor.fetchone())
 
     def compile(self, statement: sa.ClauseElement, contents: Contents) -> tuple[sql.SQL, dict[str, Any]]:
@@ -249,8 +266,9 @@ class Reader:
             return "\n".join(await cursor.fetchall())
 
 
-def check_tenant(options: StoreOptions, mapping: DocumentMapping[Any], tenant_id: str) -> None:
-    if mapping.conjoined and mapping.tenancy is not options.tenancy and tenant_id == DEFAULT_TENANT:
+def check_tenant(mapping: DocumentMapping[Any], tenant_id: str) -> None:
+    """Refuse a session that was asked for without a tenant. `DEFAULT_TENANT` has to be named, too."""
+    if mapping.conjoined and isinstance(tenant_id, UnnamedTenant):
         raise ConfigurationError(f"{mapping.model.__name__} is multi-tenant, so the session needs a tenant")
 
 

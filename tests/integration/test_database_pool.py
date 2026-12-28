@@ -21,6 +21,7 @@ from pymarten import (
     ManagedTenantPartitions,
     MultiDatabaseStore,
     PooledDatabase,
+    QuerySession,
     SmallestDatabase,
     SnapshotLifecycle,
     StoreOptions,
@@ -449,3 +450,85 @@ def test_wrong_settings(pool: Pool) -> None:
     for attempt in wrong:
         with pytest.raises(ConfigurationError, match="ManagedTenantPartitions"):
             attempt()
+
+
+ACROSS = "MultiTenancyTests.query_across_all_sharded_databases"
+
+
+@pytest.mark.baseline(
+    f"{ACROSS}.a_plain_query_reads_every_tenant_on_every_shard",
+    f"{ACROSS}.any_tenant_finds_every_tenants_rows_on_every_shard",
+    f"{ACROSS}.tenant_is_one_of_in_the_query_still_applies",
+    f"{ACROSS}.load_by_id_reads_every_tenant",
+    f"{ACROSS}.event_queries_read_every_tenant",
+    f"{ACROSS}.tenant_ids_visit_only_the_shards_that_hold_them",
+    f"{ACROSS}.tenant_ids_read_only_those_tenants",
+    f"{ACROSS}.an_unknown_tenant_id_is_refused_before_any_database_is_queried",
+    f"{ACROSS}.no_tenant_ids_is_an_empty_result",
+)
+async def test_queries_of_all_tenants(pool: Pool) -> None:
+    places = {"alpha": "shard_01", "beta": "shard_01", "gamma": "shard_02", "delta": "shard_03"}
+    streams = {tenant: uuid4() for tenant in places}
+    async with pool.store(ExplicitAssignment()) as store:
+        for tenant, shard in places.items():
+            await store.add_tenant(tenant, shard)
+            async with store.lightweight_session(tenant=tenant) as session:
+                session.store(Note(id=tenant, text=tenant))
+                session.events.append(streams[tenant], Added(amount=len(tenant)))
+                await session.save_changes()
+
+        async def texts(session: QuerySession) -> list[str]:
+            return [note.text for note in await session.query(Note).to_list()]
+
+        async def texts_of_all(session: QuerySession) -> list[str]:
+            return [note.text for note in await session.query(Note).for_all_tenants().to_list()]
+
+        async def texts_of_two(session: QuerySession) -> list[str]:
+            return [note.text for note in await session.query(Note).for_tenants("beta", "delta").to_list()]
+
+        async def one(session: QuerySession) -> list[str]:
+            note = await session.load(Note, "gamma")
+            return [note.text] if note else []
+
+        async def many(session: QuerySession) -> list[str]:
+            return [note.text for note in await session.load_many(Note, list(places))]
+
+        async def events(session: QuerySession) -> list[str]:
+            return [event.tenant_id for event in await session.events.query_all_raw_events().to_list()]
+
+        async def data(session: QuerySession) -> list[str]:
+            found = await session.events.query_raw_event_data_only(Added).to_list()
+            return [str(event.amount) for event in found]
+
+        async def stream_of_beta(session: QuerySession) -> list[str]:
+            return [event.tenant_id for event in await session.events.fetch_stream(streams["beta"])]
+
+        async def visited(session: QuerySession) -> list[str]:
+            return [session.database or ""]
+
+        every, some = sorted(places), ["alpha", "gamma"]
+        for query, of_all, of_some in (
+            (texts, every, some),
+            (texts_of_all, every, None),
+            (texts_of_two, ["beta", "delta"], None),
+            (one, ["gamma"], ["gamma"]),
+            (many, every, some),
+            (events, every, some),
+            (data, ["4", "5", "5", "5"], ["5", "5"]),
+            (stream_of_beta, ["beta"], []),
+            (visited, ["shard_01", "shard_02", "shard_03"], ["shard_01", "shard_02"]),
+        ):
+            assert sorted(await store.query_across_databases(query)) == of_all
+            if of_some is not None:
+                assert sorted(await store.query_across_databases(query, tenants=some)) == of_some
+            assert await store.query_across_databases(query, tenants=[]) == []
+
+        queried = list[QuerySession]()
+
+        async def never(session: QuerySession) -> list[str]:
+            queried.append(session)
+            return []
+
+        with pytest.raises(UnknownTenantError, match="nobody"):
+            await store.query_across_databases(never, tenants=["alpha", "nobody"])
+        assert queried == []

@@ -19,6 +19,7 @@ from pymarten.events.registry import EventRegistry
 from pymarten.events.slice_index import slice_index_name
 from pymarten.events.subscriptions import DeadLetterEvent, Subscription
 from pymarten.events.tags import TagTypes
+from pymarten.liveness import OwnConnection
 from pymarten.options import AutoCreate, StoreOptions
 from pymarten.partitioning import ManagedTenantPartitions, RollingPartitions, TenantTable
 from pymarten.schema.concurrent import build
@@ -133,7 +134,7 @@ class MartenStorage:
                 )
             await apply(connection, migration)
         if migration.indexes:
-            async with await AsyncConnection.connect(self._conninfo, autocommit=True) as connection:
+            async with await OwnConnection.connect(self._conninfo, autocommit=True) as connection:
                 await build(connection, migration.indexes, migration.role)
         if migration:
             await self._changed()
@@ -296,7 +297,7 @@ class MartenStorage:
     @asynccontextmanager
     async def _connect(self) -> AsyncGenerator[AsyncConnection[Any]]:
         # Not from the pool, which is only there while the store is open.
-        async with await AsyncConnection.connect(self._conninfo) as connection:
+        async with await OwnConnection.connect(self._conninfo) as connection:
             yield connection
 
     async def _plan(

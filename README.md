@@ -258,6 +258,7 @@ async with store.dirty_tracked_session() as session:
 `session.eject(order)` makes a session forget a document, and `session.pending_changes` tells what it would save.
 
 One session can change the data of several tenants, all in one transaction: `session.for_tenant("acme").store(order)`.
+With several databases, they must share one.
 
 Tenants can also have databases of their own. All of them have the same documents, events and projections:
 

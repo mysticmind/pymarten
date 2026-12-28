@@ -586,3 +586,28 @@ reason = "The Polly pipeline for the batches of the .NET daemon. Here there is n
 tests = [
     "DaemonTests.daemon_batch_pipeline_defaults",
 ]
+
+[[baseline.not_applicable]]
+reason = "Finding tenants without async, which can block all threads of a .NET application. Here everything is async"
+tests = [
+    "MultiTenancyTests.sharded_sync_tenant_resolution_tests",
+    "MultiTenancyTests.sync_master_table_tenant_resolution",
+    "MultiTenancyTests.sync_tenant_resolution_thread_pool_tests",
+    "MultiTenancyTests.SingleServerMultiTenancyTests.build_mapped_tenants_synchronously",
+    "MultiTenancyTests.SingleServerMultiTenancyTests.build_tenant_where_database_does_not_already_exist",
+    "MultiTenancyTests.SingleServerMultiTenancyTests.build_tenant_where_database_is_already_built",
+    "MultiTenancyTests.using_master_table_multi_tenancy.get_tenant_hit",
+    "MultiTenancyTests.using_master_table_multi_tenancy.get_tenant_miss",
+    "MultiTenancyTests.using_master_table_multi_tenancy.get_tenant_miss_dynamic_hit",
+]
+
+[[baseline.not_applicable]]
+reason = "Registering things in the service container of a .NET application, or an NpgsqlDataSource in place of a connection string"
+tests = [
+    "MultiTenancyTests.dynamic_tenant_source_registration",
+    "MultiTenancyTests.master_table_multi_tenancy_independent_auto_create_with_datasource",
+    "MultiTenancyTests.master_table_multi_tenancy_seeding_with_datasource",
+    "MultiTenancyTests.master_table_tenancy_migration_logger",
+    "MultiTenancyTests.using_master_table_multi_tenancy.can_start_up_without_error",
+    "MultiTenancyTests.using_master_table_multi_tenancy_with_datasource",
+]

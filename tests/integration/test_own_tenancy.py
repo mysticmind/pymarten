@@ -48,6 +48,10 @@ class Buckets(Tenancy):
     async def databases(self) -> Sequence[TenantDatabase]:
         return self._databases
 
+    @override
+    def holds(self, identifier: str, tenant: str) -> bool:
+        return self.database_of(tenant).identifier == identifier
+
 
 class Sold(BaseModel):
     price: int

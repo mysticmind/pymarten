@@ -107,7 +107,7 @@ async def _refer(session: QuerySession, lookups: Sequence[_Lookup], events: Sequ
                 missing[event.tenant_id, lookup.model].update(ids)
     found = dict[tuple[str, type[BaseModel], DocumentId], BaseModel]()
     for (tenant, model), ids_of_all in missing.items():
-        reader = session if tenant == session.tenant_id else session.for_tenant(tenant)
+        reader = session if tenant == session.tenant_id else session.for_stored_tenant(tenant)
         for document in await reader.load_many(model, ids_of_all):
             found[tenant, model, plain(document.id)] = document  # type: ignore[attr-defined]
     references = defaultdict[UUID, list[References[Any]]](list)
