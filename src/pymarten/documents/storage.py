@@ -16,6 +16,7 @@ from pymarten.documents.expressions import MartenDialect
 from pymarten.documents.mapping import BINARY_COLUMN, DocumentMapping, DocumentRegistry, as_declared, field_type, plain
 from pymarten.documents.table import DocumentTable, open_table
 from pymarten.errors import ConfigurationError
+from pymarten.metadata import Metadata
 from pymarten.options import StoreOptions
 from pymarten.partitioning import Hypertable
 from pymarten.schema.flat_tables import open_flat_table
@@ -181,6 +182,16 @@ def show_metadata(mapping: DocumentMapping[Any], document: BaseModel, columns: M
         elif value is None and not field.is_required():
             value = field.get_default(call_default_factory=True)
         _set_field(document, name, value)
+
+
+def show_deleted(mapping: DocumentMapping[Any], document: BaseModel) -> None:
+    """Note in a document that it was deleted just now, unless it says already that it is deleted."""
+    values = {Metadata.DELETED: True, Metadata.DELETED_AT: datetime.now(UTC)}
+    markers = {"deleted": Metadata.DELETED, "deleted_at": Metadata.DELETED_AT, **mapping.metadata_fields}
+    fields = {name: values[marker] for name, marker in markers.items() if marker in values}
+    if not any(getattr(document, name, None) for name in fields):
+        for name, value in fields.items():
+            _set_field(document, name, value)
 
 
 def set_id(mapping: DocumentMapping[Any], document: BaseModel, value: DocumentId) -> None:

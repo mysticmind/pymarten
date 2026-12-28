@@ -18,6 +18,7 @@ from psycopg.errors import CheckViolation, UniqueViolation
 from psycopg.rows import tuple_row
 from pydantic import BaseModel
 
+from pymarten.documents.expressions import JSON_TYPES, column_type
 from pymarten.documents.mapping import Concurrency, DocumentMapping, DocumentRegistry, plain
 from pymarten.documents.patching import Patch
 from pymarten.documents.query import Query, Reader, check_tenant, table_clause
@@ -41,6 +42,7 @@ from pymarten.errors import (
 )
 from pymarten.metadata import SessionMetadata
 from pymarten.partitioning import ManagedTenantPartitions
+from pymarten.serialization import JsonSerializer
 
 
 class Write(Enum):
@@ -140,6 +142,7 @@ class DocumentChanges:
         """The last pending write of each document."""
         # A document that is written twice expects, the second time, the version that the first gave it.
         self._given: dict[tuple[str, int], UUID] = {}
+        self._column_types: dict[tuple[type[BaseModel], str], str] = {}
 
     def for_reader(self, reader: Reader) -> DocumentChanges:
         """The same pending changes, for a session of another tenant that adds to them."""
@@ -160,11 +163,15 @@ class DocumentChanges:
             if not isinstance(change, RunSql):
                 change.tenant = self._reader.tenant_id
             if isinstance(change, WriteDocument):
-                key = change.tenant, id(change.document)
+                key = self._key(change.document, change.tenant)
                 if (earlier := self._written.get(key)) and (earlier.expected is None or change.expected is not None):
                     self._replace(earlier)
                 self._written[key] = change
             self._pending.append(change)
+
+    def _key(self, document: BaseModel, tenant: str) -> tuple[str, int]:
+        # Without tenants in its table, a document is the same whichever tenant it is stored for.
+        return tenant if self.mapping_for(type(document)).conjoined else "", id(document)
 
     def _unchecked(self, change: WriteDocument) -> Write:
         # As in .NET, updates still check revisions.
@@ -184,18 +191,20 @@ class DocumentChanges:
 
     def is_written(self, document: BaseModel) -> bool:
         """Whether this very object is going to be saved."""
-        return (self._reader.tenant_id, id(document)) in self._written
+        return self._key(document, self._reader.tenant_id) in self._written
 
     def eject(self, unwanted: Callable[[BaseModel], bool]) -> None:
         """Do not write these documents."""
-        tenant = self._reader.tenant_id
+        tenants = "", self._reader.tenant_id
         self._pending[:] = [
             change
             for change in self._pending
-            if not (isinstance(change, WriteDocument) and change.tenant == tenant and unwanted(change.document))
+            if not isinstance(change, WriteDocument)
+            or self._key(change.document, change.tenant)[0] not in tenants
+            or not unwanted(change.document)
         ]
         for key, change in [*self._written.items()]:
-            if key[0] == tenant and unwanted(change.document):
+            if key[0] in tenants and unwanted(change.document):
                 del self._written[key]
 
     @property
@@ -366,9 +375,10 @@ class DocumentChanges:
         values = []
         for change in changes:
             row = self.values(table.mapping, change)
-            if change.expected is None and (change.tenant, id(change.document)) in self._given:
-                row["expected"] = self._given[change.tenant, id(change.document)]
-            self._given[change.tenant, id(change.document)] = row["version"]
+            key = self._key(change.document, change.tenant)
+            if change.expected is None and key in self._given:
+                row["expected"] = self._given[key]
+            self._given[key] = row["version"]
             values.append(row)
         for preparation in (table.forget_old, move):
             if preparation:
@@ -405,16 +415,24 @@ class DocumentChanges:
             "doc_type": mapping.stored_type,
             **recorded,
             "headers": serializer.dumps(metadata.headers) if metadata.headers else None,
-            **{column: self._field(document, path) for column, path in mapping.duplicated_columns.items()},
+            **{column: self._field(mapping, document, path) for column, path in mapping.duplicated_columns.items()},
         }
 
-    def _field(self, document: BaseModel, path: str) -> object:
+    def _field(self, mapping: DocumentMapping[Any], document: BaseModel, path: str) -> object:
         value: Any = document
         for name in path.split("."):
             if value is None:
                 return None
             value = plain(getattr(value, name, None))  # It may be a field of another subclass.
-        return self._reader.storage.serializer.enum_value(value) if isinstance(value, Enum) else value
+        serializer = self._reader.storage.serializer
+        if (mapping.model, path) not in self._column_types:
+            self._column_types[mapping.model, path] = column_type(mapping, path, serializer)
+        column = self._column_types[mapping.model, path]
+        if column in JSON_TYPES:
+            return None if value is None else serializer.dumps(value)
+        if column.endswith("[]") and value is not None:
+            return [_column_value(plain(item), serializer) for item in value]
+        return _column_value(value, serializer)
 
     async def _check_version(self, cursor: AsyncCursor[Any], change: CheckVersion) -> None:
         table = await self._reader.storage.table(change.model)
@@ -473,6 +491,10 @@ class DocumentChanges:
                 patched.setdefault(tenant, []).append(document_id)
             for tenant, ids in patched.items():
                 await cursor.execute(table.refresh(self._reader.storage.serializer), {"ids": ids, "tenant": tenant})
+
+
+def _column_value(value: object, serializer: JsonSerializer) -> object:
+    return serializer.enum_value(value) if isinstance(value, Enum) else value
 
 
 @contextmanager

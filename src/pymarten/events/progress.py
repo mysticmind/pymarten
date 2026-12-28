@@ -205,19 +205,20 @@ async def wait_for_all(
     projections = context.projections.asynchronous if projections is None else [*projections]
     if not projections:
         return
-    await context.prepare()
     wanted = None if tenants is None else {context.partition_of(tenant) for tenant in tenants}
-    async with context.connect() as connection:
-        targets = {
-            shard_name(projection, tenant): last
-            for tenant in await partitions(context, connection)
-            if wanted is None or tenant in wanted
-            for last in [await last_event(context, connection, tenant)]
-            for projection in projections
-        }
+    await context.prepare()  # The first time, this creates tables, so it is not a part of the wait.
     behind: dict[str, int] = {}
+    targets: dict[str, int] = {}
     try:
         async with asyncio.timeout(limit.total_seconds()):
+            async with context.connect() as connection:
+                targets = {
+                    shard_name(projection, tenant): last
+                    for tenant in await partitions(context, connection)
+                    if wanted is None or tenant in wanted
+                    for last in [await last_event(context, connection, tenant)]
+                    for projection in projections
+                }
             while True:
                 progress = {row.name: row.sequence for row in await read_progress(context)}
                 behind = {
@@ -226,7 +227,9 @@ async def wait_for_all(
                 if not behind:
                     return
                 await asyncio.sleep(_POLLING)
-    except TimeoutError:
+    except TimeoutError as error:
+        if not behind:
+            raise TimeoutError("the database did not say in time how far projections are") from error
         raise ProjectionsBehindError(max(targets[name] for name in behind), behind) from None
 
 

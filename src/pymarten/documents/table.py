@@ -10,7 +10,7 @@ from typing import Any
 
 from psycopg import AsyncConnection, sql
 
-from pymarten.documents.expressions import DOCUMENT, column_type, value_sql
+from pymarten.documents.expressions import DOCUMENT, column_type, copy_sql
 from pymarten.documents.index_sql import concurrent_names, index_statements
 from pymarten.documents.indexes import SpatialIndex, VectorIndex
 from pymarten.documents.mapping import (
@@ -184,7 +184,7 @@ def document_table(
         table=mapping.table,
         partition_owner=partitions.owner if partitions else PartitionOwner.STORE,
         refills={
-            column: value_sql(mapping, path, serializer, TEMPORARY)
+            column: copy_sql(mapping, path, serializer, TEMPORARY)
             for column, path in mapping.duplicated_columns.items()
         },
         ignored_indexes=mapping.ignored_indexes,
@@ -534,7 +534,7 @@ class DocumentTable[T: Any]:
     def refresh(self, serializer: JsonSerializer) -> sql.SQL:
         """Copies fields of some documents to their duplicated columns again."""
         changes = ", ".join(
-            f"{column} = {value_sql(self.mapping, path, serializer, self.schema)}"
+            f"{column} = {copy_sql(self.mapping, path, serializer, self.schema)}"
             for column, path in self.mapping.duplicated_columns.items()
         ).replace("%", "%%")
         tenant = "tenant_id = %(tenant)s and " if self.mapping.conjoined else ""

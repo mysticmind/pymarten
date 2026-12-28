@@ -8,7 +8,7 @@ meaning is clear, and leaves validation to Pydantic.
 import base64
 import json
 import re
-from collections.abc import Iterator, Mapping
+from collections.abc import Collection, Iterator, Mapping
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from enum import Enum
@@ -141,7 +141,7 @@ class JsonSerializer:
                 return f'"{base64.b64encode(value).decode()}"'
             case Mapping():
                 return self._dump_object({self.key_text(key): item for key, item in value.items()})
-            case list() | tuple() | set() | frozenset():
+            case list() | tuple() | Collection():
                 return f"[{','.join(map(self.dumps, value))}]"
             case _:
                 raise SerializationError(f"cannot write a {type(value).__name__} as JSON")

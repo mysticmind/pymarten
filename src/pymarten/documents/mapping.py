@@ -64,7 +64,7 @@ class Concurrency(Enum):
     """Documents are numbered from 1. Saving fails if the given revision is not higher than the stored one."""
 
 
-_COLUMN_TYPE = re.compile(r"[a-z][a-z0-9_ ]*(\(\d+(, ?\d+)?\))?( with(out)? time zone)?")
+_COLUMN_TYPE = re.compile(r"[a-z][a-z0-9_ ]*(\(\d+(, ?\d+)?\))?( with(out)? time zone)?(\[\])?")
 
 
 @dataclass(frozen=True, slots=True)
@@ -77,14 +77,13 @@ class Duplicate:
     field: str
     _: KW_ONLY
     type: str | None = None
-    """That of PostgreSQL. By default, it follows from the annotation of the field."""
+    """That of PostgreSQL. By default, it follows from the annotation of the field: a list of plain values becomes an
+    array, and models, dictionaries and other lists become `jsonb`."""
     not_null: bool = False
     """Refuse documents without a value."""
 
     def __post_init__(self) -> None:
-        if self.type is not None and not re.fullmatch(
-            r"[a-z][a-z0-9_ ]*(\(\d+(, ?\d+)?\))?( with(out)? time zone)?", self.type
-        ):
+        if self.type is not None and not _COLUMN_TYPE.fullmatch(self.type):
             raise ConfigurationError(f"{self.type!r} is not the type of a column")
 
 
@@ -589,7 +588,7 @@ class DocumentRegistry:
                 raise ConfigurationError(f"{model.__name__} is a snapshot, which cannot have subclasses")
         hierarchy = None if subclasses is None else self._hierarchy(model, subclasses)
         models = [member for member, _ in hierarchy or ()] or [model]
-        indexes, foreign_keys = tuple(indexes), tuple(foreign_keys)
+        indexes, foreign_keys = tuple(indexes), tuple(dict.fromkeys(foreign_keys))
         chosen = [Duplicate(given) if isinstance(given, str) else given for given in duplicated]
         copied = tuple(given.field for given in chosen)
         referring = [key.field for key in foreign_keys if key.field != id_field]
@@ -635,6 +634,13 @@ class DocumentRegistry:
         recorded |= OPTIONAL_METADATA & {*metadata_fields.values(), *indexed}
         for path in (*copied, *(path for path in indexed if not isinstance(path, Metadata))):
             _check_path(_owner_of(models, path), path)
+        for given in chosen:
+            if given.field == id_field:
+                raise ConfigurationError(
+                    f"{model.__name__}.{id_field} has a column already, so it cannot be duplicated"
+                )
+            if _check_path(_owner_of(models, given.field), given.field) is bytes:
+                raise ConfigurationError(f"{model.__name__}.{given.field} is binary, so it cannot be duplicated")
         binary_field = _binary_field(models)
         if binary_field in (*copied, *indexed):
             raise ConfigurationError(
@@ -787,9 +793,11 @@ def _fields_of(index: DocumentIndex) -> tuple[str | Metadata, ...]:
     return index.fields if isinstance(index, FullTextIndex) else (index.field,)
 
 
-def _check_path(model: type[BaseModel], path: str) -> None:
+def _check_path(model: type[BaseModel], path: str) -> Any:  # noqa: ANN401
+    """The type of a field, which can be within another."""
     current: Any = model
     for name in path.split("."):
         if not (isinstance(current, type) and issubclass(current, BaseModel)):
             raise ConfigurationError(f"{model.__name__} has no field {path!r}")
         current, _ = field_type(current, name)
+    return current

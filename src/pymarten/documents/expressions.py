@@ -6,13 +6,14 @@
 The JSON names depend on the store's settings, so they are only looked up when a query runs.
 """
 
+import math
 import re
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from enum import Enum
-from types import UnionType
+from types import NoneType, UnionType
 from typing import Any, ClassVar, LiteralString, Union, cast, get_args, get_origin, override
 from uuid import UUID
 
@@ -22,7 +23,9 @@ from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.dialects.postgresql.psycopg import PGDialect_psycopg
 from sqlalchemy.engine.interfaces import Dialect
 from sqlalchemy.ext.compiler import compiles
+from sqlalchemy.sql import operators
 from sqlalchemy.sql.compiler import SQLCompiler
+from sqlalchemy.sql.elements import AsBoolean, BooleanClauseList, Grouping
 from sqlalchemy.sql.operators import OperatorType
 
 from pymarten.documents.cases import cases_of, is_case
@@ -36,6 +39,8 @@ DOCUMENT = "d"
 """The alias of the document table, as in Marten. Raw SQL conditions can use it."""
 
 EACH = "each_"
+_ITEM = "i"
+_TWO_VALUED = {operators.eq: operators.is_not_distinct_from, operators.ne: operators.is_distinct_from}
 """What the aliases of joined items of lists start with."""
 
 
@@ -245,7 +250,44 @@ def column_type(mapping: DocumentMapping[Any], field: str, serializer: JsonSeria
     if chosen := mapping.column_types.get(field):
         return chosen
     _, python_type, big = _resolve(mapping.owner_of(field), field)
-    return _scalar(python_type, big=big, enums=serializer.enums).column
+    if _is_plain_type(python_type):
+        return _scalar(python_type, big=big, enums=serializer.enums).column
+    if get_origin(python_type) in _ARRAYS:
+        item_type, big = unwrap(get_args(python_type)[0])
+        if _is_plain_type(item_type) and not (isinstance(item_type, type) and issubclass(item_type, Enum | bytes)):
+            return f"{_scalar(item_type, big=big, enums=serializer.enums).column}[]"
+    return "jsonb"
+
+
+def copy_sql(mapping: DocumentMapping[Any], field: str, serializer: JsonSerializer, schema: str) -> str:
+    """What the column that duplicates a field has to hold, taken from the JSON."""
+    column = column_type(mapping, field, serializer)
+    data = json_sql(mapping, field, serializer)
+    if column in JSON_TYPES:
+        return f"nullif({data}, 'null')" if column == "jsonb" else f"nullif({data}, 'null')::{column}"
+    if not column.endswith("[]"):
+        return value_sql(mapping, field, serializer, schema)
+    _, python_type, _ = _resolve(mapping.owner_of(field), field)
+    item_type, big = unwrap(get_args(python_type)[0]) if get_args(python_type) else (str, False)
+    item = _scalar(item_type, big=big, enums=serializer.enums).convert("e.item", schema)
+    items = f"jsonb_array_elements_text({data}) with ordinality as e(item, position)"
+    return (
+        f"case when jsonb_typeof({data}) = 'array' "
+        f"then array(select {item} from {items} order by e.position)::{column} end"
+    )
+
+
+JSON_TYPES = ("jsonb", "json")
+_ARRAYS = (list, set, frozenset, tuple)
+
+
+def _is_plain_type(python_type: Any) -> bool:  # noqa: ANN401
+    """Whether values of this type are no lists, dictionaries or models."""
+    if get_origin(python_type) in (Union, UnionType):
+        return all(_is_plain_type(unwrap(option)[0]) for option in get_args(python_type))
+    return isinstance(python_type, type) and (
+        issubclass(python_type, Enum | bytes | NoneType) or any(base in _SCALARS for base in python_type.__mro__)
+    )
 
 
 def _resolve(model: type[BaseModel], field: str) -> tuple[_Path, Any, bool]:
@@ -541,6 +583,14 @@ class Field(Expression):
     def not_in(self, other: Any) -> Any:
         return Condition("(NOT {})", self.in_(other))
 
+    @override
+    def operate(self, op: OperatorType, *other: Any, **kw: Any) -> Any:
+        """As in .NET, items of lists without a value are not equal to one, but of a document nothing is known then."""
+        is_item = self._alias == _ITEM or self._alias.startswith(f"{_ITEM}_")
+        if is_item and op in _TWO_VALUED and other[0] is not None:
+            op = _TWO_VALUED[op]
+        return super().operate(op, *other, **kw)
+
     # Unlike SQLAlchemy's, these take % and _ literally unless told otherwise.
     @override
     def contains(self, other: Any, **kw: Any) -> Any:
@@ -630,12 +680,80 @@ class _Holds(Expression):
     @override
     def write(self, compiler: SQLCompiler, **kw: Any) -> str:
         serializer = dialect_of(compiler).serializer
-        value: object = self._values
+        value: object = _stored(self._values, serializer)
         for step in reversed(self._path):
             value = {step.stored(serializer): value}
         alias, _ = locate(self._alias, self._path[0].model if self._path else None, kw.get("contents"))
         text = compiler.process(sa.bindparam(None, serializer.dumps(value), sa.Text(), unique=True), **kw)
         return f"({alias}.data @> CAST({text} as jsonb))"
+
+
+@dataclass(frozen=True, slots=True)
+class _Part:
+    """What an item of a list has to contain."""
+
+    values: Sequence[tuple[_Path, object]]
+
+    def stored(self, serializer: JsonSerializer) -> object:
+        """The JSON of such an item, without what does not matter."""
+        found: dict[str | int, Any] = {}
+        for path, value in self.values:
+            if not path:
+                return value  # the item itself
+            *parents, last = (step.stored(serializer) for step in path)
+            place = found
+            for name in parents:
+                place = place.setdefault(name, {})
+            place[last] = [*place.get(last, ()), *_stored(value, serializer)] if isinstance(value, list) else value
+        return found
+
+    @classmethod
+    def required_by(cls, condition: object, alias: str) -> tuple[_Part | None, bool]:
+        """What items need to have to meet a condition, and whether that is enough."""
+        values, is_enough = _equalities(condition, alias)
+        paths = [path for path, value in values if not isinstance(value, list)]
+        # One value cannot be equal to two others, and an item that is a value has no fields.
+        is_possible = len(set(paths)) == len(paths) and (len(values) == 1 or () not in {path for path, _ in values})
+        return (cls(values), is_enough) if values and is_possible else (None, False)
+
+
+def _stored(values: list[object], serializer: JsonSerializer) -> list[object]:
+    return [each.stored(serializer) if isinstance(each, _Part) else each for each in values]
+
+
+def _equalities(condition: object, alias: str) -> tuple[list[tuple[_Path, object]], bool]:
+    match condition:
+        case Grouping() | AsBoolean(operator=operators.is_true):
+            return _equalities(condition.element, alias)
+        case BooleanClauseList(operator=operators.and_):
+            found = [_equalities(clause, alias) for clause in condition.clauses]
+            return [each for values, _ in found for each in values], all(is_enough for _, is_enough in found)
+        case _Holds(_alias=owner, _path=path, _values=wanted) if owner == alias and _is_plain(path):
+            return [(path, [*wanted])], True
+        case Field(annotation=kind, place=(owner, path)) if kind is bool and owner == alias and _is_plain(path):
+            return [(path, True)], True
+        case sa.BinaryExpression(
+            operator=operators.is_not_distinct_from,
+            left=Field(annotation=kind, place=(owner, path)),
+            right=sa.BindParameter() | sa.True_() | sa.False_() as right,
+        ) if owner == alias and _is_plain(path):
+            value = plain(right.value) if isinstance(right, sa.BindParameter) else isinstance(right, sa.True_)
+            if _is_written_alike(kind, value):
+                return [(path, value)], True
+    return [], False
+
+
+def _is_plain(path: _Path) -> bool:
+    return not any(step.is_position or step.union is not None for step in path)
+
+
+def _is_written_alike(kind: Any, value: object) -> bool:  # noqa: ANN401
+    """Whether equal values always have equal JSON, unlike those of times. `kind` is the type of the field."""
+    if not isinstance(kind, type) or isinstance(value, bool) != (kind is bool):
+        return False
+    if issubclass(kind, Enum) or kind in (bool, str, UUID):
+        return isinstance(value, kind)
+    return kind in (int, float, Decimal) and isinstance(value, int | float | Decimal) and math.isfinite(value)
 
 
 class _Json(Expression):
@@ -717,14 +835,33 @@ class Items(_Collection):
         """Whether the list holds nothing but these values."""
         return Condition("(CAST({} as jsonb) <@ {})", self.whole(), _Json(_values_of(values, "is_subset_of()")))
 
-    def any(self, condition: Callable[[Any], Predicate] | None = None) -> Condition:
+    def any(self, condition: Callable[[Any], Predicate] | None = None) -> Condition | _Holds:
         """Whether an item meets a condition, or without one, whether there are any items::
 
-        o.lines.any(lambda line: line.quantity > 10)
+            o.lines.any(lambda line: (line.sku == "tea") & (line.quantity > 10))
+
+        A GIN index on the document helps to find what is compared with ``==``, except for times.
         """
         if condition is None:
             return Condition("(coalesce({}, 0) > 0)", self.length())
-        return self._select("(EXISTS (SELECT 1 FROM {source} WHERE {{1}}))", condition)
+        alias = self._item_alias
+        wanted: Any = condition(_member(alias, None, (), self._item))
+        search = self._select("(EXISTS (SELECT 1 FROM {source} WHERE {{1}}))", lambda _: wanted)
+        if type(self) is not Items or not _is_plain(self._path):
+            return search
+        while isinstance(wanted, Grouping):
+            wanted = wanted.element
+        if isinstance(wanted, BooleanClauseList) and wanted.operator is operators.or_:
+            parts = [_Part.required_by(clause, alias) for clause in wanted.clauses]
+            if all(is_enough for _, is_enough in parts):
+                found = [_Holds(self._alias, self._path, [part]) for part, _ in parts]
+                return Condition(" OR ".join(["{}"] * len(found)).join("()"), *found)
+            return search
+        part, is_enough = _Part.required_by(wanted, alias)
+        if part is None:
+            return search
+        holds = _Holds(self._alias, self._path, [part])
+        return holds if is_enough else Condition("({} AND {})", holds, search)
 
     def all(self, condition: Callable[[Any], Predicate]) -> Condition:
         """Whether every item meets a condition. This is true of an empty list."""
@@ -787,11 +924,15 @@ class Items(_Collection):
     def whole(self) -> Field:
         return Field(self._alias, None, self._path, str, big=False)
 
+    @property
+    def _item_alias(self) -> str:
+        """Each level of nesting has an alias of its own, so that a condition can also use the levels around it."""
+        return _ITEM if self._alias == DOCUMENT else f"{_ITEM}_{self._alias}"
+
     def _select(
         self, query: str, condition: Callable[[Any], Predicate], sql_type: sa.types.TypeEngine[Any] | None = None
     ) -> Condition:
-        # Each level of nesting has an alias of its own, so that a condition can also use the levels around it.
-        alias = "i" if self._alias == DOCUMENT else f"i_{self._alias}"
+        alias = self._item_alias
         item = _member(alias, None, (), self._item)
         source = f"jsonb_array_elements(CAST({{0}} as jsonb)) AS {alias}(data)"
         return Condition(query.format(source=source), self.whole(), condition(item), sql_type=sql_type)
@@ -822,7 +963,7 @@ class Entries(_Collection):
     def __getitem__(self, key: object) -> Any:  # noqa: ANN401
         return _member(self._alias, None, (*self._path, _Step(key)), get_args(self.annotation)[1])
 
-    def any(self) -> Condition:
+    def any(self) -> Condition | _Holds:
         """Whether there are any entries."""
         return self.values().any()
 

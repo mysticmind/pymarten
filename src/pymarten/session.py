@@ -32,9 +32,9 @@ from pymarten.documents.mapping import Concurrency
 from pymarten.documents.patching import Patch
 from pymarten.documents.query import DocumentMetadata, Query, Reader, TenantScope
 from pymarten.documents.rows import RowQuery
-from pymarten.documents.storage import DocumentId, DocumentStorage, check_id
+from pymarten.documents.storage import DocumentId, DocumentStorage, check_id, known_version, show_deleted
 from pymarten.documents.tracking import Tracker, Tracking
-from pymarten.errors import ConfigurationError, ProjectionsBehindError, StreamId
+from pymarten.errors import ConfigurationError, StreamId
 from pymarten.events.context import EventStoreContext
 from pymarten.events.model import Event, NewEvent, PendingAppend
 from pymarten.events.operations import EventStore, QueryEventStore
@@ -75,13 +75,14 @@ class QuerySession:
         listeners: Sequence[SessionListener] = (),
         scope: TenantScope | None = None,
         tracking: Tracking = Tracking.NONE,
+        parent: QuerySession | None = None,
     ) -> None:
         tenants = (tenant_id,) if scope is None else scope.tenants
         connection = connection.for_tenants(tenants, storage.registry.tenant_settings)
         self._connection = connection
         self._tenant_id = tenant_id
         self._listeners = tuple(listeners)
-        self._tracker = Tracker(storage, tracking)
+        self._tracker: Tracker = Tracker(storage, tracking, None if parent is None else parent._tracker)
         self._reader = Reader(storage, connection, tenant_id, self._loaded, scope, self._tracker)
         self._events = QueryEventStore(context, connection, self._reader.untracked, self)
         self._context = context
@@ -195,7 +196,7 @@ class QuerySession:
         async def wait(tenants: Sequence[str] | None) -> None:
             try:
                 await wait_for_all(self._context, timeout, projections, tenants)
-            except ProjectionsBehindError:
+            except TimeoutError:
                 if not or_stale:
                     raise
 
@@ -276,6 +277,14 @@ class QuerySession:
         async with self._connection() as connection:
             return await found.search(connection, schema, self._tenant_id, vector, limit, distance)
 
+    def version_for(self, document: BaseModel) -> UUID | int | None:
+        """The version or revision a document was loaded or saved with, without asking the database.
+
+        It is `None` for new documents, and for types that check neither.
+        """
+        mapping = self._reader.storage.registry.mapping_for(type(document))
+        return None if mapping.concurrency is Concurrency.NONE else known_version(mapping, document)
+
     @repeatable
     async def metadata_for(self, document: BaseModel) -> DocumentMetadata | None:
         """What Marten recorded about a document, or `None` if it is not stored."""
@@ -322,6 +331,7 @@ class DocumentSession(QuerySession):
         log: ChangeLog | None = None,
         tracking: Tracking = Tracking.NONE,
         check_versions: bool = True,
+        parent: DocumentSession | None = None,
     ) -> None:
         super().__init__(
             context,
@@ -330,6 +340,7 @@ class DocumentSession(QuerySession):
             tenant_id,
             listeners=listeners,
             tracking=tracking,
+            parent=parent,
         )
         self._log = log or ChangeLog()
         self._tombstones = tombstones
@@ -399,9 +410,13 @@ class DocumentSession(QuerySession):
     def delete(self, target: BaseModel | type[BaseModel], document_id: DocumentId | None = None, /) -> None:
         """Delete a document: ``delete(order)`` or ``delete(Order, order_id)``. It need not exist.
 
-        Types that use soft deletes are only marked as deleted.
+        Types that use soft deletes are only marked as deleted, and so is the given document itself.
         """
         self._delete(self._deletion(target, document_id, hard=False))
+        if not isinstance(target, type):
+            mapping = self._reader.storage.registry.mapping_for(type(target))
+            if mapping.soft_deleted:
+                show_deleted(mapping, target)
 
     @overload
     def hard_delete(self, target: BaseModel, /) -> None: ...
@@ -780,6 +795,7 @@ class _TenantSession(DocumentSession):
             metadata=parent.metadata,
             listeners=parent._listeners,
             tracking=parent._tracker.tracking,
+            parent=parent,
         )
         self._parent = parent
         self._changes = parent._changes.for_reader(self._reader)

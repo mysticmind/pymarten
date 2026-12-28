@@ -7,6 +7,7 @@ from typing import Any, override
 from uuid import UUID, uuid4
 
 import pytest
+from psycopg import AsyncConnection
 from pydantic import BaseModel, RootModel
 
 from pymarten import (
@@ -464,7 +465,7 @@ async def test_replacing_a_stream_with_a_changed_copy(make_store: MakeStore) -> 
         assert (state.version, state.is_archived) == (4, True)
 
 
-QUICK = timedelta(milliseconds=50)
+QUICK = timedelta(milliseconds=300)
 
 
 @baseline(
@@ -602,3 +603,34 @@ async def test_fetching_many_is_measured_for_each(make_store: MakeStore, monkeyp
         await session.save_changes()
         await session.events.fetch_many_for_writing(Tally, ids)
     assert sorted(measured) == [1, 2, 3, 4]
+
+
+@pytest.mark.baseline(
+    "DaemonTests.wait_for_non_stale_data_error_cases.a_timeout_during_the_first_round_trip_is_still_a_timeout_exception",
+    "DaemonTests.wait_for_non_stale_data_error_cases.get_a_good_timeout_exception",
+)
+async def test_a_wait_ends_even_if_the_database_does_not_answer(make_store: MakeStore) -> None:
+    async with make_store() as store:
+        store.projections.snapshot(Tally, SnapshotLifecycle.ASYNC)
+        async with store.lightweight_session() as session, store.lightweight_session() as blocking:
+            session.events.start_stream(None, Red())
+            await session.save_changes()
+            with pytest.raises(ProjectionsBehindError, match=r"Tally:All at 0\. Is a daemon running"):
+                await store.wait_for_non_stale_projection_data(QUICK)
+
+            locked, release = asyncio.Event(), asyncio.Event()
+
+            async def lock(connection: AsyncConnection[Any]) -> None:
+                await connection.execute(t"lock table {store.options.schema:i}.mt_event_progression")
+                locked.set()
+                await release.wait()
+
+            blocking.add_transaction_participant(lock)
+            saving = asyncio.create_task(blocking.save_changes())
+            await locked.wait()
+            async with asyncio.timeout(10):
+                with pytest.raises(TimeoutError, match="did not say in time"):
+                    await store.wait_for_non_stale_projection_data(QUICK)
+                assert await session.query_for_non_stale_data(Tally, QUICK, or_stale=True).to_list() == []
+            release.set()
+            await saving

@@ -164,7 +164,9 @@ class Generator:
             case _:
                 compare = self.random.choice(OPERATORS if ordered else OPERATORS[:2])
                 value = make()
-                name = f"{name} {compare.__name__} {value!r}"
+                name, is_item = f"{name} {compare.__name__} {value!r}", name.startswith("part.")
+                if is_item and compare in (operator.eq, operator.ne):
+                    return name, compare(column, value), lambda item: compare(get(item), value)
                 return name, compare(column, value), known(get, lambda found: compare(found, value))
 
     def _searched(self, name: str, column: Column, get: Callable[[Any], Any]) -> Condition:

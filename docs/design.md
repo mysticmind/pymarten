@@ -404,6 +404,7 @@ Marten's names are kept, in Python form, so its documentation still helps PyMart
 | `session.Events.FetchForExclusiveWriting<Order>(id)` | `await session.events.fetch_for_exclusive_writing(Order, id)` |
 | `session.Events.FetchLatest<Order>(id)` | `await session.events.fetch_latest(Order, id)` |
 | `session.ForTenant("acme")` | `session.for_tenant("acme")` |
+| `session.VersionFor(order)` | `session.version_for(order)` |
 
 Python conventions used throughout:
 
@@ -687,13 +688,15 @@ missing.
 | Several servers | `MultiHostSettings`, with a preference for reading and one for writing | `read_from` for sessions that only read; the rest uses the primary server | Tables can only be created and written there |
 | Errors of the application | `ExceptionTransforms` | `translate_error`, a function | It is not asked about errors that are tried again |
 | Logging | `IMartenLogger` and `IMartenSessionLogger` | The logger `pymarten.sql` on the level DEBUG, and `session.request_count` | As usual in Python. Values of parameters are never logged |
+| `!=` on plain values in a list | `Words.Any(w => w != "a")` finds documents that do not have the word | Finds documents that have another word | That is what it says |
+| `!=` on the fields of items in a list | Also finds stored nulls, but not items without the key | Finds both | Both are `None` when they are read |
 | Retries of reads | Everything except timeouts, three times, configurable with Polly | Lost connections and errors that pass, three times. Not within a transaction, nor for `query_rows` and `next_sequence_value` | Wrong SQL fails again anyway, and SQL of the user can write |
 | Free SQL | `AdvancedSql.QueryAsync<T1, T2, T3>()`, up to three types, each selected with `row(…)`; the columns of a document have to be listed in the right order | `session.query_rows((A, B, …), t"select {A:a}, …")`, any number of types | `{A:a}` writes the columns of a document, so they cannot be wrong |
 | HiLo | `HiloSequenceDefaults`, `HiloSettings`, `UseIdentityKey()` | `StoreOptions.hilo`, and `hilo` and `identity_key` of `register` | They have to be the same on both sides, or ids clash |
 | TimescaleDB | `UseTimescaleDB()` with a target for each table | `partition_by=Hypertable(…)` for documents, and `hypertable` of a `FlatTableProjection` | It is another way to split a table. Neither side wants to change what the other one made |
 | Vector projections | A class with a provider; `MapFromAggregate` must be async | `VectorProjection` with a function that calls the model; may be inline too | Inline projections see the events that are being saved |
 | Vector and hybrid searches of a subclass or with conditions | `Search` takes a filter, the extension methods do not | Any query with `where()` | They are queries like others |
-| Conditions on list items | Often `@>` or JSON path | A subquery; only `contains` uses a GIN index | One form that supports every condition |
+| Conditions on list items | Often `@>` or JSON path | `@>` on the whole document for what is compared with `==`, so that any GIN index helps, and a subquery for the rest | One form that supports every condition |
 | Side effects of a multi-stream projection that append to "its own" stream, when the id is no stream id | Go to a stream with an empty id | Refused | Nobody would find them |
 | Changes that `BeforeSaveChangesAsync` makes to events | Saved without a timestamp or metadata, or lost | Saved like any other | Marten's issue 6455 |
 | An error in a session listener after the commit | The next save writes the same changes again | They are done | They are saved |
@@ -706,6 +709,7 @@ missing.
 | Rebuilding one document of a projection that is behind, without a daemon | From all events of the stream | As far as the projection is | The other events still need their side effects |
 | A version of a part of a composite projection | Ignored; that of the composite projection counts | Refused | It would have no effect |
 | Inline documents of a stream to which the daemon appends | Updated with the next save to that stream | Updated at once | They should not be out of date |
+| Lists with a column of their own | `List<T>` cannot be saved in 10.7.0, arrays can | A list of plain values has an array column, others `jsonb` | Fixed the same way in .NET after 10.7.0 |
 | Patches that rename or duplicate a property that a document lacks | The save fails | The document stays as it is | Fixed in .NET after 10.7.0 |
 | Patches with a field of another type, a value the model would not accept, or the id | Written | Refused | The document could not be read afterwards |
 | Patches inside a dictionary, under a key with a dot | Change nothing | Refused | Fixed in .NET after 10.7.0, with a newer SQL function |
