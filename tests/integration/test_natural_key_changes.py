@@ -5,6 +5,7 @@ from collections.abc import Awaitable, Callable
 from typing import Annotated, Any, Self
 from uuid import UUID, uuid4
 
+import psycopg
 import pytest
 from pydantic import BaseModel, RootModel
 
@@ -468,3 +469,36 @@ async def test_many_streams_by_keys_and_ids(make_store: MakeStore, monkeypatch: 
 
         monkeypatch.setattr(SessionConnection, "__call__", refuse)
         assert await session.events.fetch_many_for_writing(Product, []) == []
+
+
+@pytest.mark.baseline(
+    *(
+        f"DaemonTests.Bug_4966_natural_key_update_on_projection_rebuild.{name}"
+        for name in (
+            "bug_4966_natural_key_should_be_updated_during_rebuild",
+            "bug_5041_renaming_the_natural_key_retires_the_previous_row_inline",
+            "bug_5041_the_previous_natural_key_row_is_not_resurrected_by_a_rebuild",
+            "bug_5041_a_retired_natural_key_can_be_claimed_by_another_stream",
+        )
+    )
+)
+async def test_a_rebuild_keeps_to_the_last_keys(make_store: MakeStore) -> None:
+    async with make_store((Product, ASYNC)) as store:
+        first = await start(store, Listed(sku=OLD, name="first"))
+        await append(store, first, SkuChanged(sku=NEW))
+        second = await start(store, Listed(sku=OLD, name="second"))
+        for rebuilds in (False, True):
+            if rebuilds:
+                await store.projection_daemon().rebuild(Product)
+            async with (
+                await psycopg.AsyncConnection.connect(store._conninfo) as connection,
+                store.query_session() as session,
+            ):
+                rows = await connection.execute(
+                    f"select natural_key_value, stream_id from {store.options.schema}.mt_natural_key_product".encode()  # noqa: S608
+                )
+                assert dict(await rows.fetchall()) == {"new": first, "old": second}
+                for sku, name in ((OLD, "second"), (NEW, "first")):
+                    product = await session.events.fetch_latest(Product, sku)
+                    assert product is not None
+                    assert (product.name, product.sku) == (name, sku)

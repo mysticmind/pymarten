@@ -13,12 +13,14 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from enum import Enum
+from functools import cache, partial, reduce
 from types import NoneType, UnionType
 from typing import Any, ClassVar, LiteralString, Union, cast, get_args, get_origin, override
 from uuid import UUID
 
 import sqlalchemy as sa
 from pydantic import BaseModel, RootModel
+from pydantic.fields import FieldInfo
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.dialects.postgresql.psycopg import PGDialect_psycopg
 from sqlalchemy.engine.interfaces import Dialect
@@ -29,7 +31,7 @@ from sqlalchemy.sql.elements import AsBoolean, BooleanClauseList, Grouping
 from sqlalchemy.sql.operators import OperatorType
 
 from pymarten.documents.cases import cases_of, is_case
-from pymarten.documents.mapping import DocumentMapping, field_type, plain, unwrap, value_type_of
+from pymarten.documents.mapping import DocumentMapping, field_type, may_be_none, plain, unwrap, value_type_of
 from pymarten.errors import ConfigurationError, SerializationError
 from pymarten.metadata import Metadata
 from pymarten.options import EnumStorage, StreamIdentity
@@ -804,6 +806,12 @@ class _Collection:
     __hash__ = object.__hash__
 
 
+def _places(annotation: Any) -> tuple[Any, ...]:  # noqa: ANN401
+    """The types of a tuple that has a certain length, such as ``tuple[int, str]``."""
+    args = get_args(annotation)
+    return args if get_origin(annotation) is tuple and Ellipsis not in args else ()
+
+
 class Items(_Collection):
     """A list in a document."""
 
@@ -811,11 +819,14 @@ class Items(_Collection):
     _suffix: Sequence[str] = ()
     """What tells it from others at the same place."""
 
-    def __init__(self, alias: str, path: _Path, item: Any) -> None:  # noqa: ANN401
+    def __init__(self, alias: str, path: _Path, annotation: Any, declared: Any = None) -> None:  # noqa: ANN401
         self._alias = alias
         self._path = path
-        self._item = item
-        self.annotation = list[item]
+        self._places = _places(annotation)
+        self._item: Any = Union[self._places] if self._places else get_args(annotation)[0]  # noqa: UP007
+        self.annotation = cast("Any", list)[self._item]
+        self.declared = annotation if declared is None else declared
+        """The type that the model has, such as ``Sequence[str] | None``."""
 
     def contains(self, value: object) -> Condition | _Holds:
         """Whether the list holds this value."""
@@ -919,7 +930,10 @@ class Items(_Collection):
     def __getitem__(self, position: int) -> Any:  # noqa: ANN401
         if position < 0:
             raise ConfigurationError("positions in a list start at 0")
-        return _member(self._alias, None, (*self._path, _Step(position, is_position=True)), self._item)
+        if self._places and position >= len(self._places):
+            raise ConfigurationError(f"this has only {len(self._places)} items")
+        item = self._places[position] if self._places else self._item
+        return _member(self._alias, None, (*self._path, _Step(position, is_position=True)), item)
 
     def whole(self) -> Field:
         return Field(self._alias, None, self._path, str, big=False)
@@ -955,10 +969,12 @@ class Entries(_Collection):
 
     _source: Items | None = None
 
-    def __init__(self, alias: str, path: _Path, annotation: Any) -> None:  # noqa: ANN401
+    def __init__(self, alias: str, path: _Path, annotation: Any, declared: Any = None) -> None:  # noqa: ANN401
         self._alias = alias
         self._path = path
         self.annotation = annotation
+        self.declared = annotation if declared is None else declared
+        """The type that the model has, such as ``Mapping[str, int] | None``."""
 
     def __getitem__(self, key: object) -> Any:  # noqa: ANN401
         return _member(self._alias, None, (*self._path, _Step(key)), get_args(self.annotation)[1])
@@ -999,7 +1015,7 @@ class _Entry(Items):
     _query: ClassVar[LiteralString]
 
     def __init__(self, entries: Entries, item: Any) -> None:  # noqa: ANN401
-        super().__init__(entries._alias, entries._path, item)
+        super().__init__(entries._alias, entries._path, list[item])
         self._entries = entries
 
     @override
@@ -1175,8 +1191,38 @@ def alias_of(value: Field | Fields | Items | Entries | Cases) -> str:
     return value._alias
 
 
+def _default_within(info: FieldInfo, names: Iterable[str]) -> object:
+    return reduce(getattr, names, info.get_default(call_default_factory=True))
+
+
+@cache
+def _defaults(path: _Path) -> tuple[Callable[[], object], ...]:
+    """What a value can be in a loaded document whose JSON lacks it, or something that it is in."""
+    found: list[Callable[[], object]] = []
+    for position, step in enumerate(path):
+        info = step.model.model_fields.get(str(step.key)) if step.model else None
+        if info is None or may_be_none(info.annotation):
+            return ()  # Null is a value as well, or there is no telling.
+        if not info.is_required() and not info.default_factory_takes_validated_data:
+            found.append(partial(_default_within, info, [str(inner.key) for inner in path[position + 1 :]]))
+    return tuple(found)
+
+
+def default_of(value: Field | Fields | Items | Entries | Cases) -> object:
+    """What this is in a loaded document whose JSON lacks it: the default of the model, or `None` if that is unclear."""
+    first, *others = [default() for default in _defaults(value._path)] or [None]
+    return first if all(other == first for other in others) else None
+
+
+def owner_of(value: Field | Fields | Items | Entries | Cases) -> type[BaseModel] | None:
+    """The class that has the field with which the path to this value begins."""
+    return value._path[0].model if value._path else None
+
+
 def annotation_of(value: Fields | Items | Entries | Cases) -> Any:  # noqa: ANN401
-    return value._model if isinstance(value, Fields) else value.annotation
+    if isinstance(value, Fields):
+        return value._model
+    return value.declared if isinstance(value, Items | Entries) else value.annotation
 
 
 def _member(
@@ -1191,9 +1237,9 @@ def _member(
     if isinstance(python_type, type) and issubclass(python_type, BaseModel):
         return Fields(alias, root, path, python_type)
     if origin in (list, tuple, set, frozenset) and args:
-        return Items(alias, path, args[0])
+        return Items(alias, path, python_type, annotation)
     if origin is dict:
-        return Entries(alias, path, python_type)
+        return Entries(alias, path, python_type, annotation)
     if origin in (Union, UnionType):
         return Cases(alias, root, path, python_type)
     is_moment = isinstance(python_type, type) and issubclass(python_type, date | time)

@@ -7,7 +7,7 @@ from contextlib import aclosing
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from decimal import Decimal
-from typing import Any, Self, cast, override
+from typing import Any, Self, cast, get_args, override
 from uuid import UUID, uuid4
 
 import sqlalchemy as sa
@@ -32,11 +32,13 @@ from pymarten.documents.expressions import (
     Predicate,
     alias_of,
     annotation_of,
+    default_of,
+    owner_of,
     root_of,
     whole,
 )
 from pymarten.documents.indexes import VectorDistance
-from pymarten.documents.mapping import BINARY_COLUMN, DocumentMapping, plain
+from pymarten.documents.mapping import BINARY_COLUMN, DocumentMapping, may_be_none, plain
 from pymarten.documents.paging import CursorPage, SeekOrder
 from pymarten.documents.search import TextMatch
 from pymarten.documents.storage import DocumentId, DocumentStorage
@@ -66,6 +68,24 @@ class Page[T]:
     @property
     def page_count(self) -> int:
         return -(-self.total // self.size)
+
+    @property
+    def has_previous(self) -> bool:
+        return self.number > 1
+
+    @property
+    def has_next(self) -> bool:
+        return self.number < self.page_count
+
+    @property
+    def first(self) -> int:
+        """Which of all results is the first on this page, starting at 1. Without any items, this is 0."""
+        return (self.number - 1) * self.size + 1 if self.items else 0
+
+    @property
+    def last(self) -> int:
+        """Which of all results is the last on this page."""
+        return (self.number - 1) * self.size + len(self.items) if self.items else 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -677,7 +697,7 @@ class BaseQuery[T]:
 
     def _convert(self, selected: Selection, value: Any) -> Any:  # noqa: ANN401
         if value is None:
-            return None
+            return self._absent(selected)
         serializer = self._reader.storage.serializer
         if isinstance(selected, Fields | Items | Entries | Cases):
             return serializer.load_value(annotation_of(selected), value)
@@ -695,6 +715,20 @@ class BaseQuery[T]:
             if isinstance(argument, Field) and argument.annotation is int:
                 return int(value)  # PostgreSQL adds bigints up to a decimal.
         return value
+
+    def _absent(self, selected: Selection) -> Any:  # noqa: ANN401
+        """What to return for null: what the loaded document would have, if its JSON lacks the field."""
+        if isinstance(selected, sa.Label):
+            return self._absent(selected.element)
+        # Groups and distinct values must not look like others.
+        if self._groups or self._distinct or not isinstance(selected, Field | Fields | Items | Entries | Cases):
+            return None
+        owner = owner_of(selected)
+        return default_of(selected) if owner and self._always_has(alias_of(selected), owner) else None
+
+    def _always_has(self, alias: str, owner: type[BaseModel]) -> bool:
+        """Whether there is an object of this class in every row."""
+        return alias == DOCUMENT and issubclass(self._model, owner)
 
     async def _read_all(self, source: Source, rows: Sequence[tuple[Any, ...]]) -> list[Any]:
         return [self._read(source, row) for row in rows]
@@ -831,6 +865,16 @@ class Query[T](BaseQuery[T]):
     def outer_join(self, other: type[BaseModel] | Fields | Selection, *on: Predicate) -> Self:
         """Like `join`, but keep documents without a counterpart. The fields of the counterpart are `None` then."""
         return self._joining(other, on, outer=True)
+
+    @override
+    def _always_has(self, alias: str, owner: type[BaseModel]) -> bool:
+        for join in self._joins:
+            if isinstance(join, _ItemJoin):
+                if alias == join.alias:
+                    return not join.outer and not may_be_none(get_args(join.items.annotation)[0])
+            elif alias == (join.alias if join.named else DOCUMENT) and issubclass(join.model, owner):
+                return not join.outer
+        return super()._always_has(alias, owner)
 
     def _joining(self, other: type[BaseModel] | Fields | Selection, on: tuple[Predicate, ...], *, outer: bool) -> Self:
         self._require_unpaged("join")

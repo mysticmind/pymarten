@@ -397,3 +397,106 @@ ContainerScopedProjectionTests = ".NET dependency injection"
 "Marten.Testing" = "Tests of Marten's own test helpers"
 ModularConfigTests = ".NET host configuration"
 samples = "Documentation samples"
+
+[[baseline.not_applicable]]
+reason = "C# evaluates parts of a lambda while it is translated. In Python, values are computed before a query sees them"
+tests = [
+    "LinqTests.Bug_4586_parser_cache_collides_on_closed_generics",
+    "LinqTests.Bug_4599_enumerable_contains_programmatic_receiver",
+    "LinqTests.Bug_5943_static_indexing_evaluates_without_compiling",
+    "LinqTests.ExpressionExtensionsTests",
+    "LinqTests.SimpleExpressionTests",
+    "LinqTests.select_regressions.an_anonymous_type_reads_its_constructor_parameter",
+    "LinqTests.select_regressions.boxing_convert_to_object_still_uses_jsonb_build_object",
+    "LinqTests.select_regressions.declines_a_method_call",
+    "LinqTests.select_regressions.declines_a_numeric_conversion_so_the_value_is_never_reinterpreted_here",
+    "LinqTests.select_regressions.evaluates_a_boxing_conversion_without_emitting",
+    "LinqTests.select_regressions.evaluates_a_captured_local_without_emitting",
+    "LinqTests.select_regressions.evaluates_a_constant_without_emitting",
+    "LinqTests.select_regressions.evaluates_a_nested_member_chain_without_emitting",
+    "LinqTests.select_regressions.evaluates_a_nullable_wrap_without_emitting",
+    "LinqTests.select_regressions.evaluates_an_array_literal_without_emitting",
+    "LinqTests.select_regressions.evaluates_instance_and_static_members_without_emitting",
+    "LinqTests.select_regressions.lossy_narrowing_cast_falls_back_to_client_side",
+    "LinqTests.select_regressions.method_call_in_select_falls_back_to_client_side_evaluation",
+    "LinqTests.select_regressions.nullable_wrapping_convert_still_uses_jsonb_build_object",
+    "LinqTests.select_regressions.queries_with_captured_values_still_return_the_same_rows",
+    "LinqTests.select_regressions.streaming_a_lossy_narrowing_projection_is_refused",
+    "LinqTests.select_regressions.streaming_raw_json_is_refused_for_a_client_side_fallback_projection",
+    "LinqTests.select_regressions.the_shapes_it_declines_still_reduce_correctly_through_the_fallback",
+    "LinqTests.select_regressions.widening_convert_still_uses_jsonb_build_object_and_streams",
+    "LinqTests.where_clause_regressions.evaluates_a_cast_between_two_enums_sharing_an_underlying_type_without_emitting",
+    "LinqTests.where_clause_regressions.evaluates_a_null_nullable_enum_convert_without_emitting",
+    "LinqTests.where_clause_regressions.evaluates_a_nullable_enum_convert_without_emitting",
+    "LinqTests.where_clause_regressions.evaluates_an_enum_to_underlying_convert_without_emitting",
+    "LinqTests.where_clause_regressions.evaluates_an_enum_whose_underlying_type_is_not_int_without_emitting",
+    "LinqTests.where_clause_regressions.evaluates_an_underlying_to_enum_cast_without_emitting",
+    "LinqTests.where_clause_regressions.has_value_and_value_of_a_populated_captured_nullable",
+    "LinqTests.where_clause_regressions.has_value_of_an_empty_captured_nullable_is_false",
+    "LinqTests.where_clause_regressions.order_by_with_a_static_filter",
+    "LinqTests.where_clause_regressions.query_with_an_empty_captured_nullable",
+    "LinqTests.where_clause_regressions.select_a_bare_captured_local",
+    "LinqTests.where_clause_regressions.select_a_bare_static_field",
+    "LinqTests.where_clause_regressions.select_a_bare_static_jagged_value",
+    "LinqTests.where_clause_regressions.select_a_static_jagged_value_into_an_anonymous_type",
+    "LinqTests.where_clause_regressions.select_members_of_static_members",
+    "LinqTests.where_clause_regressions.select_static_values_into_a_record",
+    "LinqTests.where_clause_regressions.static_inside_any_over_a_value_collection",
+    "LinqTests.where_clause_regressions.static_inside_contains_over_a_value_collection",
+    "LinqTests.where_clause_regressions.static_values_in_a_compiled_query_behave_like_a_plain_static_field",
+    "LinqTests.where_clause_regressions.still_declines_a_widening_conversion_out_of_an_enum",
+    "LinqTests.where_clause_regressions.test_any_maybe_deleted_in_extension_method",
+    "LinqTests.where_clause_regressions.test_any_maybe_deleted_in_generic_extension_method",
+    "LinqTests.where_clause_regressions.test_any_maybe_deleted_in_generic_method",
+    "LinqTests.where_clause_regressions.test_any_maybe_deleted_in_non_generic_method",
+    "LinqTests.where_clause_regressions.test_list_maybe_deleted_in_extension_method",
+    "LinqTests.where_clause_regressions.test_list_maybe_deleted_in_generic_extension_method",
+    "LinqTests.where_clause_regressions.the_interpreted_fallback_reads_the_same_value_as_the_emitted_one",
+    "LinqTests.where_clause_regressions.value_of_an_empty_captured_nullable_is_still_a_bad_linq_expression",
+    "LinqTests.where_clause_regressions.where_matches_linq_to_objects",
+]
+
+[[baseline.not_applicable]]
+reason = "Every method that waits is async here, so there are no others to refuse"
+tests = [
+    "LinqTests.synchronous_apis_throw",
+]
+
+[[baseline.not_applicable]]
+reason = "Classes inside of the translator of Marten"
+tests = [
+    "LinqTests.BoolNotVisitorTests",
+    "LinqTests.ComparisonBetweenFieldsFragmentTests",
+    "LinqTests.ComparisonFilterTests",
+    "LinqTests.IsNullAndNotNullFilterTests",
+    "LinqTests.NotWhereFragmentTests",
+]
+
+[[baseline.not_applicable]]
+reason = "Compiled queries save the translation of a lambda, which Python does not have. A function that returns a query does the rest"
+tests = [
+    "LinqTests.Bug_365_compiled_query_with_constant_fails",
+    "LinqTests.validating_and_making_unique_query_class",
+    "LinqTests.when_using_open_generic_compiled_query",
+]
+
+[[baseline.not_applicable]]
+reason = "Queries that Python cannot even express like this"
+tests = [
+    "LinqTests.equals_method_usage_validation",
+    "LinqTests.where_clauses_fsharp",
+]
+
+[[baseline.not_applicable]]
+reason = ".NET dependency injection and hosts"
+tests = [
+    "DaemonTests.service_registrations",
+    "DaemonTests.subscription_registrations_through_host",
+]
+
+[[baseline.not_applicable]]
+reason = "Events that fail are not skipped, but their documents are parked. That is the default of Marten, too"
+tests = [
+    "DaemonTests.when_skipping_events_in_daemon",
+    "DaemonTests.when_skipping_events_in_daemon_with_advanced_tracking",
+]

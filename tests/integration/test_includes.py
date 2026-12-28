@@ -68,19 +68,43 @@ ISSUES = [
 ]
 
 
-@pytest.fixture(params=[Casing.DEFAULT, Casing.CAMEL, Casing.SNAKE], ids=str)
+@pytest.fixture(params=[Casing.DEFAULT, Casing.CAMEL, Casing.SNAKE, "duplicated"], ids=str)
 async def store(marten_databases: MartenDatabases, request: pytest.FixtureRequest) -> AsyncIterator[DocumentStore]:
+    duplicated = request.param == "duplicated"
     options = StoreOptions(
         schema=f"includes_{uuid4().hex}",
         auto_create=AutoCreate.CREATE_OR_UPDATE,
-        json=JsonOptions(casing=request.param),
+        json=JsonOptions(casing=Casing.DEFAULT if duplicated else request.param),
     )
     async with DocumentStore(marten_databases.empty(), options) as store:
-        store.documents.register(Person, soft_deleted=True)
+        store.documents.register(Person, soft_deleted=True, duplicated=["name", "room", "checks"] if duplicated else [])
+        if duplicated:
+            store.documents.register(Issue, duplicated=["title", "assignee_id"])
+            store.documents.register(Room, duplicated=["code"])
         async with store.lightweight_session() as session:
             session.store(ANN, BOB, CID, DOT, FIRST, SECOND, *ISSUES)
             await session.save_changes()
         yield store
+
+
+WITH_COLUMNS = [
+    "include_for_a_single_mapped_document_int_one_to_one",
+    "include_for_a_single_mapped_document_string_one_to_one",
+    "include_for_a_single_mapped_document_one_to_many_list",
+    "include_for_multiple_mapped_document_one_to_many_list",
+    "include_for_multiple_mapped_document_many_to_one_list",
+    "include_for_multiple_mapped_document_string_many_to_one_dictionary",
+    "include_for_multiple_mapped_document_int_many_to_one_dictionary",
+    "include_for_multiple_mapped_document_one_to_many_dictionary",
+    "include_for_a_single_mapped_document_int_one_to_one_filtered",
+    "include_for_a_single_mapped_document_string_one_to_one_filtered",
+    "include_for_a_single_mapped_document_one_to_many_list_filtered",
+    "include_for_multiple_mapped_document_one_to_many_list_filtered",
+    "include_for_multiple_mapped_document_many_to_one_list_filtered",
+    "include_for_multiple_mapped_document_string_many_to_one_dictionary_filtered",
+    "include_for_multiple_mapped_document_int_many_to_one_dictionary_filtered",
+    "include_for_multiple_mapped_document_one_to_many_dictionary_filtered",
+]
 
 
 def names(people: Any) -> list[str]:  # noqa: ANN401
@@ -219,6 +243,7 @@ async def test_other_ways_to_run_the_query(store: DocumentStore) -> None:
     "LinqTests.includes_with_custom_mapping.include_for_multiple_mapped_document_int_many_to_one_dictionary_filtered",
     "LinqTests.includes_with_custom_mapping.include_for_multiple_mapped_document_one_to_many_dictionary_filtered",
     "LinqTests.includes_with_custom_mapping.batch_query_mapped_includes",
+    *(f"LinqTests.includes_with_custom_mapping.{name}_duplicate_fields" for name in WITH_COLUMNS),
     "LinqTests.include_on_the_queried_document_id.includes_the_children_of_the_queried_document",
     "LinqTests.include_on_the_queried_document_id.includes_the_children_and_counts_every_match",
 )

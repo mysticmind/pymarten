@@ -864,6 +864,219 @@ ids(
 )
 ids("nothing is one of", p.maybe.in_([None]), [2, 3])
 
+# What .NET computes in memory, or refuses.
+WHERE, KEYED = "where_clause_regressions", "dictionary_regressions"
+ask(
+    "large numbers",
+    lambda q: q.order_by(p.id).select(sa.cast(p.number, sa.BigInteger) * 10_000_000_000 - p.id).to_list(),
+    [49_999_999_999, 79_999_999_998, -70_000_000_003],
+    f"{COUNT}.long_arithmetic {COUNT}.widening",
+)
+ask(
+    "ids and enums as text and numbers",
+    lambda q: (
+        joined(q)
+        .where(o.id == 3)
+        .select(sa.cast(p.id, sa.Text), sa.cast(o.id, sa.String) + "!", sa.cast(o.color, sa.Integer))
+        .to_list()
+    ),
+    [("2", "3!", 1)],
+    f"{COUNT}.id_to_string {COUNT}.int_to_string {COUNT}.enum_cast {COUNT}.enum_as_int",
+)
+ask(
+    "UUIDs as text",
+    lambda q: (lambda k: q.join(k).order_by(k.desc()).select(sa.cast(k, sa.Text)).to_list())(each(p.keys)),
+    [str(KEYS[1]), str(KEYS[0])],
+    f"{COUNT}.guid_member_to_string {MANY}.guid_to_string",
+)
+ask(
+    "values as other types",
+    lambda q: q.join(n).order_by(n).limit(2).select(-sa.cast(n, sa.BigInteger), sa.cast(n, sa.Text)).to_list(),
+    [(-1, "1"), (-3, "3")],
+    f"{MANY}.int_widened_and_negated {MANY}.int_to_string",
+)
+ask(
+    "text and number of an item",
+    lambda q: q.join(c).order_by(c.number).select(c.name + sa.cast(c.number, sa.Text), c.color).to_list(),
+    [("x1", Color.RED), ("z2", Color.RED), ("y9", Color.BLUE)],
+    f"{MANY}.child_concatenation_with_int {MANY}.child_enum_as_int {MANY}.child_anonymous_type_with_arithmetic",
+)
+ask(
+    "values as objects",
+    lambda q: q.join(n).order_by(n).limit(1).select_as(dict, value=n, twice=n * 2, five=sa.literal(5)).to_list(),
+    [{"value": 1, "twice": 2, "five": 5}],
+    f"{MANY}.value_anonymous_type {MANY}.value_dto {MANY}.value_object_initializer "
+    f"{MANY}.a_projection_that_reads_a_captured_value",
+)
+ask(
+    "items as objects",
+    lambda q: q.join(c).where(c.number > 1).order_by(c.number).select_as(dict, name=c.name, number=c.number).to_list(),
+    [{"name": "z", "number": 2}, {"name": "y", "number": 9}],
+    f"{MANY}.child_dto",
+)
+ask(
+    "constants on a page",
+    lambda q: q.order_by(p.id).select(p.name, sa.literal(False), sa.literal(42)).offset(1).limit(1).to_list(),
+    [("Bob", False, 42)],
+    f"{COUNT}.literal_constants_in_a_record_constructor {COUNT}.literal_constants_in_a_paged_projection "
+    f"{COUNT}.captured_constants_in_a_paged_projection {COUNT}.projected_numeric_constant_is_bound_as_parameter "
+    f"{COUNT}.projected_constant_quote_is_escaped_in_generated_sql",
+)
+ask(
+    "conditions before and after select",
+    lambda q: q.where(p.number > 0).select(p.name).where(p.number < 8).where(p.name != "Bob").to_list(),
+    ["ann"],
+    f"{COUNT}.select_before_multiple_where_clauses {COUNT}.where_before_and_after_select "
+    f"{COUNT}.select_before_where_with_string_comparison",
+)
+ask(
+    "deep field, and a condition on it",
+    lambda q: q.select(p.children[0].name).where(p.children[0].name == "z").to_list(),
+    ["z"],
+    f"{COUNT}.select_deep_member_before_where {COUNT}.get_the_deeply_nested_value_in_select "
+    f"{COUNT}.nested_member_access_projects_through_the_json_path",
+)
+ask(
+    "distinct objects",
+    lambda q: q.join(c).select_as(dict, color=c.color).distinct().order_by(c.color).to_list(),
+    [{"color": Color.RED}, {"color": Color.BLUE}],
+    f"{COUNT}.distinct_composes_with_the_jsonb_build_object_projection",
+)
+ask(
+    "a list as JSON",
+    lambda q: q.order_by(p.id).select(p.name, p.maybe).json().to_text(),
+    '[["ann",4],["Bob",null],["cid",null]]',
+    f"{COUNT}.simple_select_uses_jsonb_build_object_and_can_stream_raw_json",
+)
+ask("latest day of a join", lambda q: joined(q).max(o.day), date(2025, 2, 1), f"{COUNT}.select_max_date_time")
+ask(
+    "number of items by either of two conditions",
+    lambda q: q.order_by(p.id).select(p.children.count(lambda x: (x.name == "z") | (x.number > 4))).to_list(),
+    [1, 1, 0],
+    f"{COUNT}.a_predicate_the_jsonpath_tier_cannot_express_still_returns_the_right_answer",
+)
+ids(
+    "the same number of items",
+    p.children.count(lambda x: x.number > 5) == 1,
+    [1],
+    f"{COUNT}.the_count_agrees_with_the_same_predicate_in_a_where_clause",
+)
+ids("nothing", sa.false(), [], f"{WHERE}.Bug_2980 {WHERE}.query_soft_deleted_and_false")
+ids("nothing else", (p.number > 0) & sa.false(), [], f"{WHERE}.return_correct_results")
+ids("a condition or everything", sa.true() | (p.number > 5), [1, 2, 3], f"{WHERE}.pass_bool_into_query")
+ids(
+    "nothing to compare with",
+    (p.number > 5) & (sa.literal(None, sa.Text).is_(None) | p.words.contains("a")),
+    [2],
+    f"{WHERE}.do_not_blow_up_in_linq_parsing {WHERE}.broken_linq_condition_3 "
+    f"{WHERE}.behave_correctly_if_comparing_to_null_string",
+)
+ids(
+    "either of two lists",
+    p.keys.any(lambda key: key.in_(KEYS[:1])) | p.numbers.any(lambda x: x.in_([7])),
+    [1, 2],
+    f"{WHERE}.broken_linq_condition_1 {WHERE}.Bug_3025_broken_linq_condition_2",
+)
+ids(
+    "text and a range",
+    (p.name == "ann") & (p.number >= 0) & (p.number < 0 + 100),
+    [1],
+    f"{WHERE}.query_works",
+)
+ids("the value first", sa.literal("ann") == p.name, [1], f"{WHERE}.string_equality_equals_should_be_symmetric")
+ids(
+    "the value first, without case",
+    sa.literal("bob") == func.lower(p.name),
+    [2],
+    f"{WHERE}.string_equality_equals_ignoring_case_should_be_symmetric",
+)
+ids("the number first", sa.literal(8) == p.number, [2], f"{WHERE}.object_equality_equals_should_be_symmetric")
+ids(
+    "JSON path",
+    sa.text("d.data @? '$ ? (@.Numbers[*] > 5)'"),
+    [2],
+    f"{WHERE}.can_use_json_path_operations",
+)
+ids(
+    "any words, and enums of items",
+    p.words.any() & p.children.any() & p.children.any(lambda x: x.color == Color.BLUE),
+    [1],
+    f"{WHERE}.do_not_blow_up",
+)
+WITH_QUOTE = "with_quote_cannot_break_out_of_literal"
+for name, key in (("quote", "nonexistent' = '' or 1=1 --"), ("brace", "nonexistent'}' is not null or '1'='1")):
+    ids(f"a {name} in a key", p.by_name[key] == 1, [], f"{KEYED}.indexer_key_{WITH_QUOTE}")
+    ids(
+        f"has a key with a {name}",
+        p.by_name.has_key(key),
+        [],
+        f"{KEYED}.containskey_{WITH_QUOTE}",
+    )
+ids("a key", p.by_name["b"] == 1, [1], f"{KEYED}.read_only_dictionary_indexer")
+ids(
+    "has a key",
+    p.by_name.has_key("b"),
+    [1],
+    f"{KEYED}.read_only_dictionary_contains_key {KEYED}.read_only_dictionary_any_by_key",
+)
+ids("a key of all", p.by_name.keys().contains("a"), [1, 2], f"{KEYED}.read_only_dictionary_keys_contains")
+ids("a value of all", p.by_name.values().contains(3), [1], f"{KEYED}.read_only_dictionary_values_contains")
+ids("number of keys", p.by_name.length() == 1, [2], f"{KEYED}.read_only_dictionary_count")
+ask(
+    "order by a key that some have",
+    lambda q: q.where(p.by_name.has_key("a")).order_by(p.by_name["a"].desc()).select(p.name).to_list(),
+    ["ann", "Bob"],
+    f"{KEYED}.read_only_dictionary_order_by_indexer",
+)
+ids(
+    "contains one of these texts",
+    p.words.any(lambda x: x.in_(["c", "zz"])),
+    [2],
+    f"{CHILD}.can_query_string_list_with_is_one_of_against_runtime_list",
+)
+ids(
+    "contains one, but not another",
+    p.words.contains("b") & ~p.words.contains("c"),
+    [1],
+    f"{CHILD}.NotContainsInExpressionThrowsNotSupportedException",
+)
+ids(
+    "two conditions on one item",
+    p.children.any(lambda x: (x.number == 2) & x.tags.contains("q")),
+    [2],
+    f"{CHILD}.can_query_with_condition_within_any",
+)
+ask(
+    "cells of rows",
+    lambda q: q.order_by(p.grid[1][0], p.id).select(p.grid[1][0], p.children[0].children[0].number).to_list(),
+    [(3, 70), (None, None), (None, None)],
+    f"{CHILD}.order_by_three_deep_index {CHILD}.select_three_deep_index {CHILD}.select_member_of_jagged_indexed_child",
+)
+ask(
+    "order by a double at",
+    lambda q: q.order_by(p.doubles[1].desc().nulls_last(), p.id).select(p.id).to_list(),
+    [1, 2, 3],
+    f"{CHILD}.order_by_double_array_index",
+)
+
+
+def reordered(name: str, order: Any, answer: list[int], test: str) -> None:  # noqa: ANN401
+    """An order after another one that says nothing."""
+    ask(
+        f"order {name}", lambda q: q.order_by(p.id * 0).order_by(order).select(p.id).to_list(), answer, f"{SORT}.{test}"
+    )
+
+
+reordered("up", p.name.collate("C"), [2, 1, 3], "query_by_property_name_and_string_comparer")
+reordered("without case", func.lower(p.name), [1, 2, 3], "query_with_then_by_for_string_property_with_comparer")
+reordered(
+    "down without case",
+    func.lower(p.name).desc(),
+    [3, 2, 1],
+    "query_with_then_by_descending_for_string_property_with_comparer",
+)
+reordered("by SQL", sa.text("(d.data ->> 'Number')::int desc"), [2, 1, 3], "order_by_sql_starts_an_ordering_too")
+
 
 type MakeStore = Callable[[], DocumentStore]
 

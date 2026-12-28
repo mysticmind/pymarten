@@ -211,7 +211,7 @@ class Patch[T]:
 
     def _item(self, part: Part, value: object) -> object:
         if isinstance(part, Items | Entries) and value is not None:
-            return _valid(get_args(annotation_of(part))[-1], value)
+            return _valid(get_args(part.annotation)[-1], value)
         if isinstance(part, Field | Fields):
             raise ConfigurationError("only lists and dictionaries have items")
         return value

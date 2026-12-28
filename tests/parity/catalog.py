@@ -57,6 +57,8 @@ class Plan:
     ported: frozenset[str]
     baseline_projects: tuple[str, ...]
     baseline_excluded: dict[str, str]
+    not_applicable: dict[str, str]
+    """Baseline tests of what only exists in C# or inside of Marten, and why, as ``Project.class`` or a single test."""
 
     @classmethod
     def load(cls, path: Path = HERE / "plan.toml") -> Self:
@@ -68,6 +70,9 @@ class Plan:
             ported=frozenset(data["ported"]),
             baseline_projects=tuple(data["baseline"]["ported_by_feature"]["projects"]),
             baseline_excluded=data["baseline"]["excluded"],
+            not_applicable={
+                name: group["reason"] for group in data["baseline"]["not_applicable"] for name in group["tests"]
+            },
         )
 
 
@@ -88,7 +93,9 @@ def plan_problems(catalog: Catalog, plan: Plan) -> list[str]:
     ]
     test_names = {test.partition(".")[2] for test in catalog.compliance_tests}
     problems += [f"excluded test {name} does not exist" for name in sorted(plan.excluded_tests.keys() - test_names)]
-    reasons = {**plan.excluded, **plan.excluded_tests, **plan.baseline_excluded}
+    known = catalog.baseline_tests | {test.rpartition(".")[0] for test in catalog.baseline_tests}
+    problems += [f"baseline test {name} does not exist" for name in sorted(plan.not_applicable.keys() - known)]
+    reasons = {**plan.excluded, **plan.excluded_tests, **plan.baseline_excluded, **plan.not_applicable}
     problems += [f"{name} is excluded without a reason" for name, reason in reasons.items() if not reason.strip()]
     problems += [f"suite {name} is ported but not in a phase" for name in sorted(plan.ported - set(planned))]
     return problems
@@ -102,6 +109,15 @@ def marker_problems(catalog: Catalog, *, compliance: Iterable[str], baseline: It
         *(f"unknown compliance test {name}" for name in sorted(unknown_compliance)),
         *(f"unknown baseline test {name}" for name in sorted(unknown_baseline)),
     ]
+
+
+def is_not_applicable(plan: Plan, test: str) -> bool:
+    return test in plan.not_applicable or test.rpartition(".")[0] in plan.not_applicable
+
+
+def contradictions(plan: Plan, baseline: Iterable[str]) -> list[str]:
+    """Tests that are ported although the plan says that this makes no sense."""
+    return [f"{test} is ported, but not applicable" for test in sorted(set(baseline)) if is_not_applicable(plan, test)]
 
 
 def missing_ports(catalog: Catalog, plan: Plan, compliance: Iterable[str]) -> list[str]:

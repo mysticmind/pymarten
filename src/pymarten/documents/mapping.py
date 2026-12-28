@@ -1,12 +1,13 @@
 """How each document type is stored."""
 
+import collections.abc
 import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import KW_ONLY, dataclass, field, replace
 from datetime import date, datetime
 from enum import Enum, auto
 from types import NoneType, UnionType
-from typing import Annotated, Any, Literal, NewType, TypeAliasType, Union, get_args, get_origin
+from typing import Annotated, Any, Literal, NewType, TypeAliasType, TypeVar, Union, get_args, get_origin
 from uuid import UUID
 
 from pydantic import BaseModel, RootModel
@@ -121,8 +122,24 @@ class ForeignKey:
             raise ConfigurationError(f"{self.references!r} is not a column; write it as schema.table.column")
 
 
+_CONCRETE: Mapping[Any, Any] = {
+    collections.abc.Mapping: dict,
+    collections.abc.MutableMapping: dict,
+    collections.defaultdict: dict,
+    collections.OrderedDict: dict,
+    collections.abc.Sequence: list,
+    collections.abc.MutableSequence: list,
+    collections.deque: list,
+    collections.abc.Set: frozenset,
+    collections.abc.MutableSet: set,
+}
+
+
 def unwrap(annotation: Any, metadata: Iterable[Any] = ()) -> tuple[Any, bool]:  # noqa: ANN401
-    """The type inside `Annotated`, aliases, `| None` and value types, and whether it is marked as `Int64`."""
+    """The type inside `Annotated`, aliases, `| None` and value types, and whether it is marked as `Int64`.
+
+    Collections are one of the builtin types, because the JSON is the same for all that are alike.
+    """
     big = any(item is type_is_bigint for item in metadata)
     while True:
         if isinstance(annotation, TypeAliasType):
@@ -141,8 +158,25 @@ def unwrap(annotation: Any, metadata: Iterable[Any] = ()) -> tuple[Any, bool]:  
             if len(options) != 1:
                 return annotation, big
             [annotation] = options
+        elif concrete := _CONCRETE.get(get_origin(annotation)):
+            annotation = concrete[get_args(annotation)]
         else:
             return annotation, big
+
+
+def may_be_none(annotation: Any) -> bool:  # noqa: ANN401
+    """Whether `None` is a value of this type."""
+    if isinstance(annotation, TypeAliasType):
+        return may_be_none(annotation.__value__)
+    if isinstance(annotation, NewType):
+        return may_be_none(annotation.__supertype__)
+    if is_value_type(annotation):
+        return may_be_none(annotation.model_fields["root"].annotation)
+    if get_origin(annotation) is Annotated:
+        return may_be_none(get_args(annotation)[0])
+    if get_origin(annotation) in (Union, UnionType):
+        return any(may_be_none(option) for option in get_args(annotation))
+    return annotation in (Any, object, None, NoneType) or isinstance(annotation, TypeVar)
 
 
 def markers(annotation: Any, metadata: Iterable[Any] = ()) -> list[Any]:  # noqa: ANN401
@@ -430,10 +464,10 @@ def _check_partitions(model: type[BaseModel], partitions: Partitions, requiremen
     owner: type[BaseModel] = model
     *outer, name = by.split(".")
     for step in outer:
-        if _allows_none(_declared(owner, step)):
+        if may_be_none(_declared(owner, step)):
             raise ConfigurationError(f"{model.__name__}.{by} decides about partitions, so {step} cannot be None")
         owner = field_type(owner, step)[0]
-    if _allows_none(_declared(owner, name)):
+    if may_be_none(_declared(owner, name)):
         raise ConfigurationError(f"{model.__name__}.{by} decides about partitions, so it cannot be None")
     if isinstance(partitions, RollingPartitions | Hypertable) and field_type(owner, name)[0] not in (datetime, date):
         raise ConfigurationError(f"{model.__name__}.{by} needs to be a time for partitions of periods")
@@ -442,16 +476,6 @@ def _check_partitions(model: type[BaseModel], partitions: Partitions, requiremen
 def _declared(model: type[BaseModel], name: str) -> Any:  # noqa: ANN401
     computed = model.model_computed_fields.get(name)
     return computed.return_type if computed else model.model_fields[name].annotation
-
-
-def _allows_none(annotation: Any) -> bool:  # noqa: ANN401
-    if isinstance(annotation, TypeAliasType):
-        return _allows_none(annotation.__value__)
-    if get_origin(annotation) is Annotated:
-        return _allows_none(get_args(annotation)[0])
-    return (get_origin(annotation) in (Union, UnionType) and any(map(_allows_none, get_args(annotation)))) or (
-        annotation in (None, NoneType)
-    )
 
 
 class DocumentRegistry:

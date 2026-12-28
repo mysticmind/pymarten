@@ -4,7 +4,7 @@ from dataclasses import replace
 
 import pytest
 
-from tests.parity.catalog import Catalog, Plan, marker_problems, missing_ports, plan_problems
+from tests.parity.catalog import Catalog, Plan, contradictions, marker_problems, missing_ports, plan_problems
 
 SUITE = "EventAppendCompliance"
 TEST = f"{SUITE}.starting_a_stream_that_already_exists_is_refused"
@@ -71,3 +71,16 @@ def test_an_excluded_test_must_exist(catalog: Catalog, plan: Plan) -> None:
     excluded_tests = {**plan.excluded_tests, "typo": "some reason"}
 
     assert plan_problems(catalog, replace(plan, excluded_tests=excluded_tests)) == ["excluded test typo does not exist"]
+
+
+def test_what_is_not_applicable_must_exist_and_not_be_ported(catalog: Catalog, plan: Plan) -> None:
+    [whole, single] = (
+        "CoreTests.typo",
+        "LinqTests.synchronous_apis_throw.foreach_iteration_throws_NotSupportedException",
+    )
+    changed = replace(plan, not_applicable={whole: "some reason", single.rpartition(".")[0]: "some reason"})
+
+    assert plan_problems(catalog, changed) == [f"baseline test {whole} does not exist"]
+    assert contradictions(changed, [single, "LinqTests.paging_regressions.try_it_out"]) == [
+        f"{single} is ported, but not applicable"
+    ]

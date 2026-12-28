@@ -16,7 +16,7 @@ from tests.database import marten_databases as marten_databases
 from tests.database import spatial_databases as spatial_databases
 from tests.database import time_databases as time_databases
 from tests.database import vector_databases as vector_databases
-from tests.parity.catalog import Catalog, Plan, marker_problems, missing_ports
+from tests.parity.catalog import Catalog, Plan, contradictions, marker_problems, missing_ports
 from tests.telemetry import telemetry as telemetry
 
 
@@ -35,12 +35,13 @@ def _marked(items: list[pytest.Item], marker: str) -> Iterator[str]:
 @pytest.hookimpl(tryfirst=True)
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
     catalog = Catalog.load()
-    compliance = set(_marked(items, "compliance"))
-    problems = marker_problems(catalog, compliance=compliance, baseline=_marked(items, "baseline"))
+    plan = Plan.load()
+    compliance, baseline = set(_marked(items, "compliance")), set(_marked(items, "baseline"))
+    problems = marker_problems(catalog, compliance=compliance, baseline=baseline) + contradictions(plan, baseline)
 
     # Completeness can only be judged when the whole suite was collected, not a single file.
     if config.args == config.getini("testpaths"):
-        problems += [f"no port of {name}" for name in missing_ports(catalog, Plan.load(), compliance)]
+        problems += [f"no port of {name}" for name in missing_ports(catalog, plan, compliance)]
 
     if problems:
         raise pytest.UsageError("parity problems:\n  " + "\n  ".join(problems))

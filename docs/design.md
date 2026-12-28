@@ -699,6 +699,7 @@ missing.
 | Several servers | `MultiHostSettings`, with a preference for reading and one for writing | `read_from` for sessions that only read; the rest uses the primary server | Tables can only be created and written there |
 | Errors of the application | `ExceptionTransforms` | `translate_error`, a function | It is not asked about errors that are tried again |
 | Logging | `IMartenLogger` and `IMartenSessionLogger` | The logger `pymarten.sql` on the level DEBUG, and `session.request_count` | As usual in Python. Values of parameters are never logged |
+| Selecting a field that a stored document lacks, such as a new one | The default of the C# type, 0 or `false` | The default of the model, as in the loaded document. `None` if it may be `None`, if the class of the document does not have the field, or with `distinct()` and `group_by()` | A selected field is what the loaded document has |
 | `!=` on plain values in a list | `Words.Any(w => w != "a")` finds documents that do not have the word | Finds documents that have another word | That is what it says |
 | `!=` on the fields of items in a list | Also finds stored nulls, but not items without the key | Finds both | Both are `None` when they are read |
 | Progress that is ahead of the events | `TryCorrectProgressInDatabaseAsync` reads the sequence, then moves back what is above it | `correct_projection_progress` locks the progress before it reads the sequence | A daemon that goes on in between would be moved back, and apply events twice |

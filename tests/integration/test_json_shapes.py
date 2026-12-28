@@ -1,6 +1,7 @@
 """Models that say more about their JSON than the types of their fields."""
 
-from collections.abc import AsyncIterator
+from collections import defaultdict, deque
+from collections.abc import AsyncIterator, Mapping, MutableMapping, MutableSequence, Sequence, Set
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from enum import Enum
@@ -18,7 +19,16 @@ from pydantic import (
     model_serializer,
 )
 
-from pymarten import AutoCreate, DocumentStore, Index, StoreOptions, fields
+from pymarten import (
+    AutoCreate,
+    Casing,
+    ConfigurationError,
+    DocumentStore,
+    Index,
+    JsonOptions,
+    StoreOptions,
+    fields,
+)
 from tests.database import MartenDatabases
 
 NEW_YEAR = datetime(2024, 1, 1, tzinfo=UTC)
@@ -140,3 +150,75 @@ async def test_own_serializers(store: DocumentStore) -> None:
         assert await session.load(Folded, 1) == Folded(id=1, first="Ada King")
         c = fields(Coded)
         assert await session.query(Coded).where(c.motto == "cba").count() == 1
+
+
+class Child(BaseModel):
+    name: str
+
+
+class Bag(BaseModel):
+    """With collections that are only described by what they can do."""
+
+    id: int
+    counts: Mapping[str, int] = {}
+    parts: MutableMapping[str, Child] = {}
+    groups: defaultdict[str, list[int]] = defaultdict(list)
+    words: Sequence[str] = ()
+    children: MutableSequence[Child] = []
+    numbers: Set[int] = frozenset()
+    recent: deque[int] = deque()
+    pair: tuple[int, str, Child] | None = None
+
+
+@pytest.mark.baseline("LinqTests.dictionary_regressions.read_only_dictionary_contains_entry")
+@pytest.mark.parametrize("duplicated", [False, True])
+@pytest.mark.parametrize("casing", Casing)
+async def test_abstract_collections(marten_databases: MartenDatabases, casing: Casing, duplicated: bool) -> None:
+    child, b = Child(name="ann"), fields(Bag)
+    full = Bag(
+        id=1,
+        counts={"a": 1},
+        parts={"k": child},
+        groups=defaultdict(list, {"g": [1, 2]}),
+        words=["x", "y"],
+        children=[child],
+        numbers=frozenset({3}),
+        recent=deque([4, 5]),
+        pair=(1, "one", child),
+    )
+    options = StoreOptions(auto_create=AutoCreate.CREATE_OR_UPDATE, json=JsonOptions(casing=casing))
+    async with DocumentStore(marten_databases.new(None), options) as store:
+        names = ["counts", "words", "numbers", "recent"] if duplicated else []
+        store.documents.register(Bag, duplicated=names)
+        async with store.lightweight_session() as session:
+            session.store(full, Bag(id=2))
+            await session.save_changes()
+            session.patch(Bag, 1).append(b.words, "z").set(b.counts["b"], 2)
+            await session.save_changes()
+
+        async with store.query_session() as session:
+            changed = full.model_copy(update={"words": ["x", "y", "z"], "counts": {"a": 1, "b": 2}})
+            assert await session.load(Bag, 1) == changed
+            for condition in (
+                b.counts["a"] == 1,
+                b.counts.has_key("b"),
+                b.counts.values().contains(2),
+                b.parts["k"].name == "ann",
+                b.groups["g"].contains(2),
+                b.words.contains("z"),
+                b.words[1] == "y",
+                b.children.any(lambda c: c.name == "ann"),
+                b.numbers.contains(3),
+                b.recent.length() == 2,
+                b.pair[0] == 1,
+                b.pair[1] == "one",
+                b.pair[2].name == "ann",
+            ):
+                assert await session.query(Bag).where(condition).select(b.id).to_list() == [1]
+            selected = "counts", "parts", "groups", "words", "children", "numbers", "recent", "pair"
+            query = session.query(Bag).order_by(b.id).select(*(getattr(b, name) for name in selected))
+            rows = await query.to_list()
+            assert rows == [tuple(getattr(bag, name) for name in selected) for bag in (changed, Bag(id=2, words=[]))]
+            assert [type(value) for value in rows[0]] == [dict, dict, defaultdict, list, list, frozenset, deque, tuple]
+    with pytest.raises(ConfigurationError, match="only 3 items"):
+        b.pair[3]
