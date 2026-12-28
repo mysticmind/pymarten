@@ -40,6 +40,7 @@ from pymarten.events.context import EventStoreContext
 from pymarten.events.document_events import DocumentEvents, find_events, slice_index_of
 from pymarten.events.key_lookup import KeyLookup, open_lookups
 from pymarten.events.model import Event, NewEvent, PendingAppend, PendingStream, StreamState
+from pymarten.events.notifications import notify_appended
 from pymarten.events.projections import AggregateSource, IdentityAccess, MultiStreamProjection, ProjectionLifecycle
 from pymarten.events.query import EventQuery, StreamQuery
 from pymarten.events.rewriting import EventChange, write_change
@@ -1016,6 +1017,8 @@ class EventStore(QueryEventStore):
             )
         for key in self._context.projections.natural_keys:
             await KeyLookup(self._context, key).claim(cursor, appended)
+        if appended and self._context.options.notify_daemons:
+            await notify_appended(cursor)
         return appended
 
     async def _write_tags(self, cursor: AsyncCursor[Any], appended: list[Event[Any]]) -> None:
@@ -1104,7 +1107,7 @@ class EventStore(QueryEventStore):
             stream_id=stream_id,
             type_name=self._context.registry.alias_for(type(event.data)),
             data=event.data,
-            timestamp=event.timestamp,
+            timestamp=event.timestamp or self._context.options.clock(),
             tenant_id=self._tenant_id,
             correlation_id=event.correlation_id or metadata.correlation_id,
             causation_id=event.causation_id or metadata.causation_id,

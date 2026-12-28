@@ -38,6 +38,7 @@ from pymarten.events.key_lookup import KeyLookup, open_lookups
 from pymarten.events.late_events import LateEventLog, OwedRepair
 from pymarten.events.model import Event
 from pymarten.events.natural_keys import LookupKey
+from pymarten.events.notifications import listen
 from pymarten.events.parking import (
     Failure,
     Isolation,
@@ -91,6 +92,8 @@ logger = logging.getLogger(__name__)
 
 _LONGEST_RETRY = 60.0
 _PURGE_INTERVAL = 3600.0
+_GATHERING = 0.01
+"""How long to wait for more after a notification, in seconds, so that many appends do not lead to as many looks."""
 _PURGE_CHECK = timedelta(minutes=1)
 
 _LOAD = """
@@ -300,6 +303,8 @@ class ProjectionDaemon:
         self._looked = asyncio.Event()
         """Set once the daemon has looked for events, after it was started."""
         self._stopping = asyncio.Event()
+        self._appended = asyncio.Event()
+        """Set when somebody says that there are new events."""
         self._task: asyncio.Task[None] | None = None
         self._changing = asyncio.Lock()
         """Held while the daemon starts or stops."""
@@ -981,6 +986,10 @@ class ProjectionDaemon:
     # The background
 
     async def _run(self) -> None:
+        listener: asyncio.Task[None] | None = None
+        if self._context.options.notify_daemons:
+            retry_after = self._options.slow_polling.total_seconds()
+            listener = asyncio.create_task(listen(self._conninfo, self._appended, retry_after))
         try:
             async with self._connections() as connect:
                 try:
@@ -999,12 +1008,16 @@ class ProjectionDaemon:
                                 if shard.owned and shard.state is ShardState.RUNNING:
                                     await self._note(connect, shard, ShardState.STOPPED)
         finally:
+            if listener is not None:
+                listener.cancel()
+                await asyncio.wait({listener})
             await self._forget_watcher()
 
     async def _watch(self) -> None:
         """Keep looking for new events, and for shards that nobody runs."""
         while not self._stopping.is_set():
             delay = self._options.slow_polling
+            self._appended.clear()
             try:
                 async with self._watching() as watcher:
                     await self._meet_tenants(watcher)
@@ -1025,7 +1038,8 @@ class ProjectionDaemon:
                 logger.exception("The daemon cannot look for new events, and will try again")
                 await self._forget_watcher()
             self._looked.set()
-            await self._pause(delay.total_seconds())
+            if await self._pause(delay.total_seconds(), self._appended):
+                await self._pause(_GATHERING)
 
     async def _tend_skips(self) -> None:
         """Look for events that the mark has passed, let projections take them in, and forget what is old."""
@@ -1196,9 +1210,13 @@ class ProjectionDaemon:
             parked = await self._parking.fetch(connection, source, shard.tenant)
             await index.prune(connection, min([position, *(each.resume_after for each in parked)]), options.retention)
 
-    async def _pause(self, seconds: float) -> None:
-        await asyncio.wait({waiter := asyncio.ensure_future(self._stopping.wait())}, timeout=seconds)
-        waiter.cancel()
+    async def _pause(self, seconds: float, *signals: asyncio.Event) -> bool:
+        """Wait this long, or until the daemon stops or there is one of these signals. Returns whether there was one."""
+        waiters = {asyncio.ensure_future(signal.wait()) for signal in (self._stopping, *signals)}
+        done, _ = await asyncio.wait(waiters, timeout=seconds, return_when=asyncio.FIRST_COMPLETED)
+        for waiter in waiters:
+            waiter.cancel()
+        return bool(done)
 
     # Applying events
 

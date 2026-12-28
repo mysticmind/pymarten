@@ -42,6 +42,8 @@ _COMPARISONS: dict[Any, str] = {
 }
 _CAN_BE_MISSING = {"rename", "duplicate"}
 """For these, .NET 10.7 loses the document if there is nothing to rename or duplicate."""
+_LOSES_NULL = {"increment", "increment_float"}
+"""For these, it loses the document if there is a null."""
 
 
 class Patch[T]:
@@ -68,7 +70,7 @@ class Patch[T]:
         return self._add("set", part, value=value)
 
     def increment(self, part: Part, by: Any = 1) -> Self:  # noqa: ANN401
-        """Add to a number. One that is missing counts as 0."""
+        """Add to a number. One that is missing or `None` counts as 0."""
         if not isinstance(part, str):
             if not isinstance(part, Field) or part.annotation is bool or issubclass(part.annotation, Enum | str):
                 raise ConfigurationError("only a number can be incremented")
@@ -156,6 +158,15 @@ class Patch[T]:
             return result
 
         for number, step in enumerate(self._steps):
+            if step["type"] in _LOSES_NULL:
+                if steps:
+                    value, steps = changed(value), []
+                # What is missing counts as 0.
+                path = sa.cast(sa.literal(step["path"].split("."), sa.ARRAY(sa.Text())), sa.ARRAY(sa.Text()))
+                before = sa.select(value.label("value")).subquery(f"null_{number}")
+                is_null = before.c.value.op("#>")(path) == sa.literal_column("'null'::jsonb")
+                without = before.c.value.op("#-")(path)
+                value = sa.select(sa.case((is_null, without), else_=before.c.value)).scalar_subquery()
             if step["type"] not in _CAN_BE_MISSING:
                 steps.append(step)
                 continue

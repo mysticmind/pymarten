@@ -246,6 +246,35 @@ async def test_queries_about_other_tenants(database: Database, store: DocumentSt
         assert await session.query(Note).for_all_tenants().count() == 2
 
 
+async def test_changes_for_other_tenants(database: Database, store: DocumentStore) -> None:
+    text = fields(Note).text
+    for tenant in ("a", "b"):
+        async with store.lightweight_session(tenant=tenant) as session:
+            session.store(Note(id="same", text=tenant))
+            await session.save_changes()
+    async with store.lightweight_session(tenant="a") as session:
+        session.patch_where(Note, text == "b", tenants=["b"]).set(text, "new")
+        session.patch_where(Note, text == "a").set(text, "own")
+        await session.save_changes()
+        assert (await note(store, "a"), await note(store, "b")) == (
+            Note(id="same", text="own"),
+            Note(id="same", text="new"),
+        )
+        for tenants in (None, ["a", "b"]):
+            session.delete_where(Note, text != "", tenants=tenants)
+            with pytest.raises(psycopg.errors.InsufficientPrivilege, match="row-level security"):
+                await session.save_changes()
+            session.eject_all_pending_changes()
+        assert database.rows("a") + database.rows("b") == ["a", "b"]
+    async with (
+        DocumentStore(database.admin, database.options()) as admin,
+        admin.lightweight_session(tenant="a") as session,
+    ):
+        session.delete_where(Note, text != "", tenants=None)
+        await session.save_changes()
+    assert database.rows("a") + database.rows("b") == []
+
+
 @pytest.mark.baseline(f"{CONJOINED}.bulk_insert_succeeds_under_rls_for_conjoined_tenant")
 @pytest.mark.parametrize("mode", BulkInsertMode)
 async def test_bulk_insert(database: Database, store: DocumentStore, mode: BulkInsertMode) -> None:

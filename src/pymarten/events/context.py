@@ -156,8 +156,10 @@ class EventStoreContext:
         return self.describe_event(row, data)
 
     def complete(self, event: NewEvent[Any]) -> NewEvent[Any]:
-        """The event with all of its tags."""
+        """The event with its time and all of its tags."""
         new = self.registry.tags.complete(event, self.tag_types)
+        if new.timestamp is None:
+            new = replace(new, timestamp=self.options.clock())
         if self.options.tag_storage is TagStorage.HSTORE:
             for kind in {type(tag) for tag in new.tags}:
                 if len({text_of(tag) for tag in new.tags if type(tag) is kind}) > 1:

@@ -235,12 +235,14 @@ class DocumentChanges:
         self._given.clear()
         async with connection.cursor(row_factory=tuple_row) as cursor:
             settings = self._reader.storage.registry.tenant_settings
-            for tenant, changes in groupby(self.in_order(), key=self._tenant_of if settings else lambda _: ""):
-                async with self._reader.of_tenants((tenant,)).connection.acting():
+            for tenants, changes in groupby(self.in_order(), key=self._tenants_of if settings else lambda _: ()):
+                async with self._reader.of_tenants(tenants).connection.acting():
                     await self._flush(cursor, changes)
 
-    def _tenant_of(self, change: Change) -> str:
-        return self._reader.tenant_id if isinstance(change, RunSql) else change.tenant
+    def _tenants_of(self, change: Change) -> tuple[str, ...] | None:
+        if isinstance(change, DeleteWhere | PatchWhere) and self.mapping_for(change.model).conjoined:
+            return change.query.tenants
+        return (self._reader.tenant_id if isinstance(change, RunSql) else change.tenant,)
 
     async def _flush(self, cursor: AsyncCursor[Any], pending: Iterable[Change]) -> None:
         # Neighbours that use the same SQL are sent together.
@@ -462,17 +464,15 @@ class DocumentChanges:
             sa.update(target)
             .values({column: value for column, value in values.items() if column in table.columns})
             .where(*change.query.where_clauses(target, mapping))
-            .returning(target.c.id)
+            .returning(target.c.tenant_id if mapping.conjoined else sa.literal_column("''"), target.c.id)
         )
         await cursor.execute(*self._reader.compile(statement, mapping))
-        if mapping.duplicated and (ids := [document_id for (document_id,) in await cursor.fetchall()]):
-            await cursor.execute(
-                table.refresh(self._reader.storage.serializer),
-                {
-                    "ids": ids,
-                    "tenant": change.tenant,
-                },
-            )
+        if mapping.duplicated:
+            patched: dict[str, list[object]] = {}
+            for tenant, document_id in await cursor.fetchall():
+                patched.setdefault(tenant, []).append(document_id)
+            for tenant, ids in patched.items():
+                await cursor.execute(table.refresh(self._reader.storage.serializer), {"ids": ids, "tenant": tenant})
 
 
 @contextmanager

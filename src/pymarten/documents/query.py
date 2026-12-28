@@ -346,6 +346,11 @@ class BaseQuery[T]:
         self._require_unpaged("where")
         return self._with(_conditions=(*self._conditions, *conditions))
 
+    @property
+    def tenants(self) -> tuple[str, ...] | None:
+        """Those that this is about, or `None` for all."""
+        return self._tenants
+
     def for_tenants(self, *tenants: str) -> Self:
         """Look at these tenants instead of the session's."""
         self._require_tenants()

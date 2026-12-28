@@ -670,6 +670,9 @@ missing.
 | Columns of fields | `Duplicate(x => x.Status, pgType:, notNull:)` | `duplicated=[Duplicate("status", type=…, not_null=True)]` | A plain name is enough without these |
 | Indexes by tenant | `StartIndexesByTenantId`, for a type or as a policy | `start_indexes_by_tenant`, for a type or in `document_defaults` | |
 | Rights on tables | `Migrator.Role`, and templates with `GRANT` | `schema_role`, and `alter default privileges` | PostgreSQL does what the templates are for, also for tables that come later |
+| Changes for other tenants | `AnyTenant()` or `TenantIsOneOf()` in the condition | `tenants=None` for all, or `tenants=["a", "b"]`, for `delete_where`, `patch_where` and so on | |
+| Time | `Events.TimeProvider` | `clock`, a function | |
+| Waking daemons | `UseListenNotifyForEventAppends` | `notify_daemons` | On the same channel, so each side wakes the daemons of the other |
 | Several servers | `MultiHostSettings`, with a preference for reading and one for writing | `read_from` for sessions that only read; the rest uses the primary server | Tables can only be created and written there |
 | Errors of the application | `ExceptionTransforms` | `translate_error`, a function | It is not asked about errors that are tried again |
 | Logging | `IMartenLogger` and `IMartenSessionLogger` | The logger `pymarten.sql` on the level DEBUG, and `session.request_count` | As usual in Python. Values of parameters are never logged |

@@ -2,7 +2,7 @@
 
 import re
 from dataclasses import dataclass, field
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from enum import Enum, auto
 from typing import TYPE_CHECKING
 
@@ -313,6 +313,8 @@ class StoreOptions:
     This needs a connection string that names them all, such as ``host=one,two dbname=shop``. Standby servers are
     slightly behind, so what was just saved may be missing there. Everything else then uses the primary server.
     """
+    clock: Callable[[], datetime] = lambda: datetime.now(UTC)
+    """What time it is, for the timestamps of new events. Tests can replace this."""
     translate_error: Callable[[psycopg.Error], Exception | None] | None = None
     """Turn errors of the database into those of the application, or return `None` to leave them as they are::
 
@@ -326,6 +328,13 @@ class StoreOptions:
     """How numeric ids are assigned, for document types that do not say otherwise."""
     telemetry: TelemetryOptions = field(default_factory=TelemetryOptions)
     """What to report to OpenTelemetry, if the application has set it up."""
+    notify_daemons: bool = False
+    """Whether every append wakes the daemons, so that async projections follow at once.
+
+    Daemons of stores with this setting listen for it, with one more connection to each database. It must not go through
+    a pooler that shares connections between transactions. Daemons still look for events regularly as well. PostgreSQL
+    commits transactions that notify one after the other, which slows down very many appends at the same time.
+    """
     late_events: LateEventDetection | None = None
     """Whether to look for events that daemons have missed."""
     initial_data: tuple[Callable[[DocumentStore], Awaitable[None]], ...] = ()

@@ -1,6 +1,7 @@
 """Ports ``StreamQueryPlanCompliance``, ``PendingStreamActionsCompliance`` and ``StreamIdentityGuardCompliance``."""
 
 from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -162,7 +163,7 @@ async def test_a_session_tells_what_it_will_append(store: DocumentStore) -> None
 
 async def test_pending_streams_of_other_tenants(conjoined_store: DocumentStore) -> None:
     stream_id = uuid4()
-    event = NewEvent(BILBO)
+    event = NewEvent(BILBO, timestamp=datetime.now(UTC))
     async with conjoined_store.lightweight_session(tenant="a") as session:
         session.for_tenant("b").events.append(stream_id, event)
         assert session.pending_streams == (PendingAppend(stream_id, (event,), is_new=False, tenant_id="b"),)

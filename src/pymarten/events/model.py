@@ -100,7 +100,8 @@ class NewEvent[T: BaseModel]:
 
     data: T = field(kw_only=False)
     id: UUID = field(default_factory=uuid7)
-    timestamp: datetime = field(default_factory=lambda: datetime.now(UTC))
+    timestamp: datetime | None = None
+    """By default, the time at which it is given to the session, by `StoreOptions.clock`."""
     correlation_id: str | None = None
     causation_id: str | None = None
     user_name: str | None = None

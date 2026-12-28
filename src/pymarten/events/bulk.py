@@ -23,6 +23,7 @@ from pymarten.errors import (
 from pymarten.events.context import EventStoreContext
 from pymarten.events.high_water import HighWaterDetector
 from pymarten.events.model import Event, NewEvent, StreamState
+from pymarten.events.notifications import notify_appended
 from pymarten.events.tag_storage import TagStore, hstore_text
 from pymarten.events.tags import text_of
 from pymarten.naming import type_alias
@@ -92,6 +93,7 @@ class BulkEvents:
             for start in range(0, len(events), 1000):
                 await self._add_events(await self._number(events[start : start + 1000]))
             count += len(events)
+        await self._notify(count)
         return count
 
     async def import_events(
@@ -138,7 +140,12 @@ class BulkEvents:
             count += len(own)
         if keep_sequences and count:
             await self._go_on_after(last)
+        await self._notify(count)
         return count
+
+    async def _notify(self, count: int) -> None:
+        if count and self.context.options.notify_daemons:
+            await notify_appended(self.connection)
 
     def _check_id(self, stream_id: StreamId) -> None:
         expected = UUID if self.context.options.stream_identity is StreamIdentity.GUID else str
@@ -179,7 +186,7 @@ class BulkEvents:
             stream_id=stream_id,
             type_name=self.context.registry.alias_for(type(new.data)),
             data=new.data,
-            timestamp=new.timestamp,
+            timestamp=new.timestamp or self.context.options.clock(),
             tenant_id=self.tenant,
             correlation_id=new.correlation_id,
             causation_id=new.causation_id,

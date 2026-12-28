@@ -1,6 +1,7 @@
 """Settings of the event store that refuse something."""
 
 from collections.abc import AsyncIterator
+from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 import psycopg
@@ -9,12 +10,14 @@ from pydantic import BaseModel
 
 from pymarten import (
     AutoCreate,
+    ConfigurationError,
     DocumentStore,
     NewEvent,
     NewStream,
     StoreOptions,
     StreamIdentity,
     StreamTypeMissingError,
+    TenancyStyle,
     applies,
 )
 from tests.database import MartenDatabases
@@ -87,3 +90,45 @@ async def test_unique_event_ids(store: DocumentStore) -> None:
         session.events.start_stream("b", event, aggregate=Puddle)
         with pytest.raises(psycopg.errors.UniqueViolation, match="idx_mt_events_event_id"):
             await session.save_changes()
+
+
+@pytest.mark.baseline(
+    "EventSourcingTests.testing_projections.test_async_aggregation_with_wait_for_and_fake_time_provider"
+)
+async def test_clock(marten_databases: MartenDatabases) -> None:
+    now = datetime(2020, 1, 1, tzinfo=UTC)
+    options = StoreOptions(
+        schema=f"clock_{uuid4().hex}",
+        auto_create=AutoCreate.CREATE_OR_UPDATE,
+        stream_identity=StreamIdentity.STRING,
+        clock=lambda: now,
+    )
+    async with DocumentStore(marten_databases.empty(), options) as store:
+        store.events.register(Rained)
+        async with store.lightweight_session() as session:
+            chosen = now - timedelta(days=3)
+            events = Rained(amount=1), NewEvent(Rained(amount=2)), NewEvent(Rained(amount=3), timestamp=chosen)
+            session.events.start_stream("a", *events)
+            now += timedelta(hours=1)
+            session.events.append("a", Rained(amount=4))
+            await session.save_changes()
+            await store.bulk_insert_streams([NewStream(id="b", events=[Rained(amount=5)])])
+            started = now - timedelta(hours=1)
+            found = [event.timestamp for event in await session.events.fetch_stream("a")]
+            assert found == [started, started, chosen, now]
+            assert [event.timestamp for event in await session.events.fetch_stream("b")] == [now]
+
+
+DEFAULT_TENANT = "DocumentDbTests.disabling_default_tenant_usage"
+
+
+@pytest.mark.baseline(
+    f"{DEFAULT_TENANT}.get_exception_when_creating_session_with_default_tenant_usage_disabled",
+    f"{DEFAULT_TENANT}.get_exception_when_creating_query_session_with_default_tenant_usage_disabled",
+)
+async def test_sessions_need_a_tenant(marten_databases: MartenDatabases) -> None:
+    async with DocumentStore(marten_databases.empty(), StoreOptions(tenancy=TenancyStyle.CONJOINED)) as store:
+        for opening in (store.lightweight_session, store.query_session, store.identity_session):
+            with pytest.raises(ConfigurationError, match="a session needs a tenant"):
+                async with opening():
+                    pass

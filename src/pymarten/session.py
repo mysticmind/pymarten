@@ -1,7 +1,8 @@
 """Sessions: the unit of work."""
 
-from collections.abc import Awaitable, Callable, Iterable, Sequence
+from collections.abc import Awaitable, Callable, Collection, Iterable, Sequence
 from dataclasses import replace
+from enum import Enum
 from string.templatelib import Template
 from typing import Any, overload, override
 from uuid import UUID
@@ -50,6 +51,14 @@ from pymarten.telemetry import count_events
 
 type TransactionParticipant = Callable[[AsyncConnection[Any]], Awaitable[None]]
 """Work of the application that belongs in the transaction of a save."""
+
+
+class SessionTenant(Enum):
+    OWN = "own"
+    """The tenant of the session."""
+
+
+type Tenants = Collection[str] | SessionTenant | None
 
 
 class QuerySession:
@@ -424,19 +433,31 @@ class DocumentSession(QuerySession):
         self._changes.add(deletion)
         self._tracker.forget(deletion.model, deletion.id)
 
-    def delete_where(self, model: type[BaseModel], *conditions: Predicate) -> None:
-        """Delete every document that meets all of these conditions."""
-        self._where(self.query(model), model, conditions, Deletion.DELETE)
+    def delete_where(
+        self, model: type[BaseModel], *conditions: Predicate, tenants: Tenants = SessionTenant.OWN
+    ) -> None:
+        """Delete every document that meets all of these conditions.
 
-    def hard_delete_where(self, model: type[BaseModel], *conditions: Predicate) -> None:
-        """Remove every document that meets all of these conditions, including those that are soft-deleted."""
-        query = self.query(model)
+        In a multi-tenant table, `tenants` can name other tenants than that of the session, or be `None` for all.
+        """
+        self._where(self._about(model, tenants), model, conditions, Deletion.DELETE)
+
+    def hard_delete_where(
+        self, model: type[BaseModel], *conditions: Predicate, tenants: Tenants = SessionTenant.OWN
+    ) -> None:
+        """Remove every document that meets all of these conditions, including those that are soft-deleted.
+
+        For `tenants`, see `delete_where`.
+        """
+        query = self._about(model, tenants)
         soft_deleted = self._reader.storage.registry.mapping_for(model).soft_deleted
         self._where(query.include_deleted() if soft_deleted else query, model, conditions, Deletion.HARD_DELETE)
 
-    def undo_delete_where(self, model: type[BaseModel], *conditions: Predicate) -> None:
-        """Bring back the soft-deleted documents that meet all of these conditions."""
-        self._where(self.query(model).only_deleted(), model, conditions, Deletion.UNDO_DELETE)
+    def undo_delete_where(
+        self, model: type[BaseModel], *conditions: Predicate, tenants: Tenants = SessionTenant.OWN
+    ) -> None:
+        """Bring back soft-deleted documents that meet all of these conditions. For `tenants`, see `delete_where`."""
+        self._where(self._about(model, tenants).only_deleted(), model, conditions, Deletion.UNDO_DELETE)
 
     def patch[T: BaseModel](self, model: type[T], document_id: DocumentId) -> Patch[T]:
         """Change parts of a document without loading it. Nothing happens if there is no such document::
@@ -446,9 +467,23 @@ class DocumentSession(QuerySession):
         document_id = check_id(self._reader.storage.registry.mapping_for(model), document_id)
         return self._patch(model, self.query(model).with_id(document_id))
 
-    def patch_where[T: BaseModel](self, model: type[T], *conditions: Predicate) -> Patch[T]:
-        """Change parts of every document that meets all of these conditions."""
-        return self._patch(model, self.query(model).where(*_required(conditions)))
+    def patch_where[T: BaseModel](
+        self, model: type[T], *conditions: Predicate, tenants: Tenants = SessionTenant.OWN
+    ) -> Patch[T]:
+        """Change parts of every document that meets all of these conditions. For `tenants`, see `delete_where`."""
+        return self._patch(model, self._about(model, tenants).where(*_required(conditions)))
+
+    def _about[T: BaseModel](self, model: type[T], tenants: Tenants) -> Query[T]:
+        query = self.query(model)
+        match tenants:
+            case SessionTenant.OWN:
+                return query
+            case None:
+                return query.for_all_tenants()
+            case str():
+                return query.for_tenants(tenants)
+            case _:
+                return query.for_tenants(*tenants)
 
     def _patch[T: BaseModel](self, model: type[T], query: Query[T]) -> Patch[T]:
         patch = Patch[T](self._reader.storage.registry.mapping_for(model), self._reader.storage.serializer)
