@@ -391,6 +391,7 @@ Marten's names are kept, in Python form, so its documentation still helps PyMart
 | `store.IdentitySession()`, `DirtyTrackedSession()` | `store.identity_session()`, `dirty_tracked_session()` |
 | `store.QuerySession()` | `store.query_session()` |
 | `session.LoadAsync<Order>(id)` | `await session.load(Order, id)` |
+| `session.QueryForNonStaleData<Order>(timeout)` | `session.query_for_non_stale_data(Order, timeout)`, with `or_stale=True` for `ReturnStaleData` |
 | `session.LoadManyAsync<Order>(ids)` | `await session.load_many(Order, ids)` |
 | `.Include(x => x.CustomerId, customers)` | `.include(Customer, customers, on=o.customer_id)`, with `key=` for another field than the id |
 | `session.Store(order)`, `Insert`, `Update`, `Delete` | `session.store(order)`, `insert`, `update`, `delete` |

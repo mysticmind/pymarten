@@ -2,6 +2,7 @@
 
 from collections.abc import Awaitable, Callable, Collection, Iterable, Sequence
 from dataclasses import replace
+from datetime import timedelta
 from enum import Enum
 from string.templatelib import Template
 from typing import Any, overload, override
@@ -33,12 +34,12 @@ from pymarten.documents.query import DocumentMetadata, Query, Reader, TenantScop
 from pymarten.documents.rows import RowQuery
 from pymarten.documents.storage import DocumentId, DocumentStorage, check_id
 from pymarten.documents.tracking import Tracker, Tracking
-from pymarten.errors import ConfigurationError, StreamId
+from pymarten.errors import ConfigurationError, ProjectionsBehindError, StreamId
 from pymarten.events.context import EventStoreContext
 from pymarten.events.model import Event, NewEvent, PendingAppend
 from pymarten.events.operations import EventStore, QueryEventStore
 from pymarten.events.parking import Failure, Isolation
-from pymarten.events.progress import EventPosition
+from pymarten.events.progress import EventPosition, wait_for_all
 from pymarten.events.projections import AggregateSource, MultiStreamProjection, SingleProjection
 from pymarten.events.runner import ProjectionRunner, outcomes
 from pymarten.events.side_effects import MessageMetadata, SideEffects
@@ -177,6 +178,28 @@ class QuerySession:
     def query[T: BaseModel](self, model: type[T]) -> Query[T]:
         """Search the documents of one type. Use `fields` to refer to their fields."""
         return Query(self._reader, model)
+
+    def query_for_non_stale_data[T: BaseModel](
+        self, model: type[T], timeout: timedelta, *, or_stale: bool = False
+    ) -> Query[T]:
+        """Like `query`, for documents that async projections build. It waits until they have seen all events::
+
+            await session.query_for_non_stale_data(Trip, timedelta(seconds=5)).where(t.active).to_list()
+
+        These are the events that are stored when the query runs, which needs a daemon in any process. If that takes
+        longer than the `timeout`, it raises `ProjectionsBehindError`, or takes what there is if you allow `or_stale`
+        data. To see only what you have just written yourself, `store.wait_for_projections` waits for less.
+        """
+        projections = self._context.projections.async_builders_of(model)
+
+        async def wait(tenants: Sequence[str] | None) -> None:
+            try:
+                await wait_for_all(self._context, timeout, projections, tenants)
+            except ProjectionsBehindError:
+                if not or_stale:
+                    raise
+
+        return self.query(model).after(wait)
 
     async def query_sql[T: BaseModel](self, model: type[T], clauses: Template | None = None) -> list[T]:
         """Search documents with your own SQL. It follows the `from` clause, in which the table is called `d`::

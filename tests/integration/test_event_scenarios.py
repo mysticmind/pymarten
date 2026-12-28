@@ -17,6 +17,7 @@ from pymarten import (
     Event,
     MultiStreamProjection,
     ProjectionLifecycle,
+    ProjectionsBehindError,
     QuerySession,
     SnapshotLifecycle,
     StoreOptions,
@@ -461,3 +462,143 @@ async def test_replacing_a_stream_with_a_changed_copy(make_store: MakeStore) -> 
         state = await session.events.fetch_stream_state("quest")
         assert state is not None
         assert (state.version, state.is_archived) == (4, True)
+
+
+QUICK = timedelta(milliseconds=50)
+
+
+@baseline(
+    "querying_with_non_stale_data",
+    "can_find_the_shards_for_an_aggregate",
+    "try_to_use_wait_for_non_stale_data_by_aggregate_type",
+    "try_to_query_for_non_stale_data_by_aggregate_type",
+    "cleanly_query_with_no_data",
+)
+async def test_queries_that_wait_for_projections(make_store: MakeStore) -> None:
+    async with make_store() as store:
+        store.projections.snapshot(Tally, SnapshotLifecycle.ASYNC)
+        store.projections.composite("Both").add(ByNumber())
+        store.projections.snapshot(Quiet, SnapshotLifecycle.INLINE)
+        async with store.lightweight_session() as session:
+            query = session.query_for_non_stale_data(Tally, timedelta(seconds=20))
+            assert await query.to_list() == []
+            session.events.start_stream(None, Red(), Blue())
+            await session.save_changes()
+            impatient = session.query_for_non_stale_data(Tally, QUICK)
+            with pytest.raises(ProjectionsBehindError, match="Tally:All at 0"):
+                await impatient.count()
+            with pytest.raises(ProjectionsBehindError, match="Tally:All at 0"):
+                await impatient.limit(1).from_self().to_list()
+            assert await session.query_for_non_stale_data(Tally, QUICK, or_stale=True).to_list() == []
+            # An inline projection is never behind.
+            assert await session.query_for_non_stale_data(Quiet, QUICK).to_list() == []
+            with pytest.raises(ConfigurationError, match="no projection says that it stores Guest"):
+                session.query_for_non_stale_data(Guest, QUICK)
+
+            waiting = asyncio.create_task(query.where(fields(Tally).red == 1).order_by(fields(Tally).id).to_list())
+            numbers = session.query_for_non_stale_data(TenantTally, timedelta(seconds=20))
+            async with store.projection_daemon(), store.query_session() as other:
+                assert [tally.red for tally in await waiting] == [1]
+                assert await numbers.count() == 1
+                for number in range(5):
+                    session.events.start_stream(None, Red())
+                    await session.save_changes()
+                    # A batch can wait as well.
+                    [count, _] = await other.batch(
+                        other.query_for_non_stale_data(Tally, timedelta(seconds=20)).count(), other.query(Guest).count()
+                    )
+                    assert count == number + 2
+
+
+async def test_only_the_events_of_the_tenant_matter(make_store: MakeStore) -> None:
+    async with make_store(tenancy=TenancyStyle.CONJOINED, partition_events_by_tenant=True) as store:
+        store.projections.snapshot(Tally, SnapshotLifecycle.ASYNC)
+        await store.storage.add_tenants(["one", "two"])
+        await save(store, "one", Red())
+        async with store.query_session(tenant="two") as session:
+            query = session.query_for_non_stale_data(Tally, QUICK)
+            assert await query.count() == 0
+            with pytest.raises(ProjectionsBehindError, match="Tally:All:one"):
+                await query.for_all_tenants().count()
+
+
+class Quiet(BaseModel):
+    id: UUID
+
+    @applies
+    def end(self, event: Ended) -> None:
+        pass
+
+
+@baseline(
+    "native_batch_reads",
+    "load_many_by_guid_makes_one_round_trip",
+    "load_many_keeps_the_contract_semantics",
+    "load_many_with_no_ids_returns_empty_and_makes_no_round_trip",
+    "load_many_is_not_bounded_by_a_parameter_ceiling",
+    "fetch_many_for_writing_guards_each_stream_on_its_own_version",
+    "fetch_many_for_writing_works_for_an_async_projected_aggregate",
+    "fetch_many_for_writing_rejects_a_repeated_id",
+    "fetch_many_for_writing_with_no_ids_returns_no_handles_and_makes_no_round_trip",
+)
+@pytest.mark.parametrize("lifecycle", [None, SnapshotLifecycle.INLINE, SnapshotLifecycle.ASYNC])
+async def test_many_streams_at_once(make_store: MakeStore, lifecycle: SnapshotLifecycle | None) -> None:
+    async with make_store() as store:
+        if lifecycle is not None:
+            store.projections.snapshot(Tally, lifecycle)
+        ids = [uuid4() for _ in range(30)]
+        async with store.lightweight_session() as session:
+            for number, stream_id in enumerate(ids[:-1], 1):
+                session.events.start_stream(stream_id, *[Red()] * number)
+            await session.save_changes()
+
+            before = session.request_count
+            assert await session.events.fetch_many_for_writing(Tally, []) == []
+            assert await session.load_many(Guest, []) == []
+            assert session.request_count == before
+            guests = [Guest(id=uuid4(), name=str(number)) for number in range(3)]
+            session.store(*guests)
+            await session.save_changes()
+            before = session.request_count
+            asked = [*(guest.id for guest in guests), *(uuid4() for _ in range(70_000))]
+            assert sorted(guest.name for guest in await session.load_many(Guest, asked)) == ["0", "1", "2"]
+            assert session.request_count == before + 1
+
+            with pytest.raises(ValueError, match="more than once"):
+                await session.events.fetch_many_for_writing(Tally, [ids[0], ids[0]])
+            session.events.append(uuid4(), Blue())
+            streams = await session.events.fetch_many_for_writing(Tally, reversed(ids))
+            assert [stream.id for stream in streams] == ids[::-1]
+            assert [stream.starting_version for stream in streams] == [0, *range(29, 0, -1)]
+            assert [stream.aggregate.red if stream.aggregate else 0 for stream in streams] == [0, *range(29, 0, -1)]
+            for stream in streams:
+                stream.append(Blue())
+            await session.save_changes()
+            events = await session.events.query_all_raw_events().order_by(fields(Event).sequence).to_list()
+            # They are saved in the order in which they were asked for.
+            assert [event.stream_id for event in events[-30:]] == ids[::-1]
+
+            first, second = await session.events.fetch_many_for_writing(Tally, ids[:2])
+            async with store.lightweight_session() as other:
+                other.events.append(second.id, Red())
+                await other.save_changes()
+            first.append(Red())
+            await session.save_changes()
+            second.fast_forward()
+            second.append(Red())
+            with pytest.raises(ConcurrencyError):
+                await session.save_changes()
+
+
+async def test_fetching_many_is_measured_for_each(make_store: MakeStore, monkeypatch: pytest.MonkeyPatch) -> None:
+    measured: list[int] = []
+    monkeypatch.setattr(
+        "pymarten.events.operations.measure_fetch", lambda _type, _plan, events: measured.append(events)
+    )
+    async with make_store() as store, store.lightweight_session() as session:
+        ids = [uuid4() for _ in range(4)]
+        for number, stream_id in enumerate(ids, 1):
+            session.events.start_stream(stream_id, *[Red()] * number)
+        await session.save_changes()
+        await session.events.fetch_many_for_writing(Tally, ids)
+    assert sorted(measured) == [1, 2, 3, 4]

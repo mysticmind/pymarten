@@ -2,7 +2,7 @@
 
 import json
 from collections import defaultdict
-from collections.abc import AsyncGenerator, Callable, Iterable, Sequence
+from collections.abc import AsyncGenerator, Awaitable, Callable, Iterable, Sequence
 from contextlib import aclosing
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
@@ -738,6 +738,12 @@ class Query[T](BaseQuery[T]):
         self._joins: tuple[_Join | _ItemJoin, ...] = ()
         self._base: Query[Any] | None = None
         self._includes: tuple[_Include, ...] = ()
+        self._wait: Callable[[Sequence[str] | None], Awaitable[None]] | None = None
+        """What has to happen each time, before the query looks at documents of these tenants."""
+
+    def after(self, wait: Callable[[Sequence[str] | None], Awaitable[None]]) -> Self:
+        """This query, but something else happens first, each time it runs."""
+        return self._with(_wait=wait)
 
     def from_self(self) -> Self:
         """Treat what this query finds as all there is, so that later calls apply to that::
@@ -1006,6 +1012,8 @@ class Query[T](BaseQuery[T]):
 
     @override
     async def _open(self) -> Source:
+        if self._wait is not None and self._base is None:
+            await self._wait(self._tenants)
         table: DocumentTable[Any] = await self._reader.table(self._model)
         target = table_clause(table.mapping, table.schema)
         columns, read = _document(self._document_reader, table, DOCUMENT)

@@ -32,6 +32,10 @@ APPEND, LIFE = "DcbAppendCondition", "DcbTagLifecycle"
 e = fields(Event)
 
 
+def regressions(*names: str) -> pytest.MarkDecorator:
+    return pytest.mark.baseline(*(f"EventSourcingTests.dcb_boundary_regressions.{name}" for name in names))
+
+
 class SeatsTag(RootModel[UUID]):
     pass
 
@@ -380,6 +384,7 @@ async def test_a_session_can_have_several_boundaries(store: DocumentStore) -> No
     "the_oldest_read_of_a_boundary_is_the_one_enforced",
 )
 @pytest.mark.parametrize("between", [True, False])
+@regressions("the_oldest_capture_of_a_row_is_the_one_enforced")
 async def test_the_oldest_read_counts(store: DocumentStore, between: bool) -> None:
     student = StudentTag(uuid4())
     async with store.lightweight_session() as session:
@@ -701,6 +706,7 @@ async def assign(store: DocumentStore, stream_id: UUID, tag: RootModel[Any]) -> 
 
 
 @ports(LIFE, "a_stale_read_cannot_match_the_tag_written_again_after_a_tombstone")
+@regressions("the_stale_capture_cannot_match_the_row_created_after_the_tombstone", "a_value_is_never_given_out_twice")
 async def test_a_deleted_version_never_comes_back(lives: DocumentStore) -> None:
     tag = new_life()
     stream = await append(lives, happened(tag))
@@ -722,6 +728,7 @@ async def test_a_deleted_version_never_comes_back(lives: DocumentStore) -> None:
     "the_same_value_under_another_tag_type_survives_a_tombstone",
 )
 @ports("StreamTombstoning", "tombstoning_a_tagged_stream_deletes_its_tags")
+@regressions("only_the_tags_nothing_else_carries_go", "the_same_value_under_another_tag_type_is_another_row")
 async def test_deleting_a_stream_deletes_its_tags(lives: DocumentStore) -> None:
     value = uuid4()
     shared, own, same = Email("ann@example.com"), LifeTag(value), OtherTag(value)
@@ -740,6 +747,7 @@ async def test_deleting_a_stream_deletes_its_tags(lives: DocumentStore) -> None:
     "a_boundary_fetched_in_a_batch_loses_to_a_tombstone_too",
 )
 @pytest.mark.parametrize("shared", [True, False])
+@regressions("the_same_goes_for_a_boundary_fetched_in_a_batch")
 async def test_deleting_what_was_read_conflicts(lives: DocumentStore, shared: bool) -> None:
     tag = new_life()
     doomed = await append(lives, happened(tag))
@@ -826,28 +834,39 @@ async def test_a_save_with_other_changes_only_checks_nothing(lives: DocumentStor
         await session.save_changes()
 
 
-async def test_notices_that_events_without_a_version_are_deleted(lives: DocumentStore) -> None:
+@regressions(
+    "a_boundary_that_captured_0_over_events_loses_when_they_are_tombstoned",
+    "a_boundary_that_captured_0_loses_when_another_stream_keeps_the_tag",
+    "a_boundary_with_no_row_is_left_alone_while_its_events_are_all_there",
+)
+@pytest.mark.parametrize(("streams", "deletes"), [(1, True), (2, True), (1, False)])
+async def test_notices_that_events_without_a_version_are_deleted(
+    lives: DocumentStore, streams: int, deletes: bool
+) -> None:
     tag = new_life()
-    stream = await append(lives, happened(tag))
-    async with lives.lightweight_session() as session:
+    doomed, *_ = [await append(lives, happened(tag)) for _ in range(streams)]
 
-        async def forget(connection: AsyncConnection[Any]) -> None:
-            # As if the events were from a version of Marten that had no such table.
-            await connection.execute(sql.SQL("delete from {}").format(versions_table(lives)))
+    async def forget(connection: AsyncConnection[Any]) -> None:
+        # As if the events were from a version of Marten that had no such table.
+        await connection.execute(sql.SQL("delete from {}").format(versions_table(lives)))
 
-        session.add_transaction_participant(forget)
-        session.events.append(uuid4(), Happened())
-        await session.save_changes()
+    await change(lives, lambda session: session.add_transaction_participant(forget))
+    assert await versions(lives) == []
     async with lives.lightweight_session() as session:
         boundary = await fetch(session, Counter, tag)
-        assert boundary.aggregate == Counter(count=1)
-        await tombstone(lives, stream)
+        assert boundary.aggregate == Counter(count=streams)
+        if deletes:
+            await tombstone(lives, doomed)
         boundary.append(happened(tag))
-        with pytest.raises(TagConcurrencyError, match="have changed"):
+        if deletes:
+            with pytest.raises(TagConcurrencyError, match="have changed"):
+                await session.save_changes()
+        else:
             await session.save_changes()
 
 
 @ports(LIFE, "a_tag_assigned_after_the_fact_still_conflicts_with_a_tombstone")
+@regressions("a_tag_assigned_after_the_fact_has_no_row_and_still_conflicts")
 async def test_deleting_events_that_were_tagged_later_conflicts(lives: DocumentStore) -> None:
     tag = new_life()
     stream = await append(lives, happened(new_life()))
@@ -862,6 +881,7 @@ async def test_deleting_events_that_were_tagged_later_conflicts(lives: DocumentS
 
 
 @ports(LIFE, "an_archived_stream_still_carries_the_tag_through_a_tombstone")
+@regressions("an_archived_stream_still_carries_the_tag")
 async def test_an_archived_stream_keeps_its_tags(lives: DocumentStore) -> None:
     tag = new_life()
     archived, doomed = await append(lives, happened(tag)), await append(lives, happened(tag))
@@ -878,6 +898,7 @@ async def test_an_archived_stream_keeps_its_tags(lives: DocumentStore) -> None:
     "an_append_to_the_tombstoned_stream_in_the_same_save_does_not_keep_the_tag",
 )
 @pytest.mark.parametrize("same", [True, False])
+@regressions("an_append_in_the_same_save_keeps_the_tag")
 async def test_a_save_can_append_and_delete(lives: DocumentStore, same: bool) -> None:
     tag = new_life()
     doomed = await append(lives, happened(tag))
@@ -889,6 +910,7 @@ async def test_a_save_can_append_and_delete(lives: DocumentStore, same: bool) ->
 
 
 @ports(LIFE, "two_tombstones_in_one_save_erase_the_tag_they_share")
+@regressions("two_tombstones_in_one_save_erase_the_tag_they_share")
 async def test_a_save_can_delete_two_streams_with_one_tag(lives: DocumentStore) -> None:
     tag = new_life()
     streams = [await append(lives, happened(tag)) for _ in range(2)]
@@ -919,6 +941,7 @@ async def versions(store: DocumentStore) -> list[str]:
 
 
 @ports(LIFE, "every_kind_of_tag_value_is_erased")
+@regressions("every_kind_of_tag_value_reaches_its_row", "the_row_goes_with_the_last_stream_carrying_the_tag")
 async def test_nothing_is_left_of_a_deleted_tag(lives: DocumentStore) -> None:
     tags: list[RootModel[Any]] = [
         Email(f"ann@example.com-{uuid4()}"),
@@ -935,6 +958,7 @@ async def test_nothing_is_left_of_a_deleted_tag(lives: DocumentStore) -> None:
 
 
 @ports(LIFE, "a_string_keyed_stream_is_erased_the_same_way")
+@regressions("a_string_stream_is_erased_the_same_way")
 async def test_streams_with_strings_are_deleted_alike(tag_stores: TagStores) -> None:
     email, shared = Email("ann@example.com"), new_life()
     async with tag_stores.open(register_lives, stream_identity=StreamIdentity.STRING) as store:
@@ -952,6 +976,10 @@ async def test_streams_with_strings_are_deleted_alike(tag_stores: TagStores) -> 
 )
 @pytest.mark.parametrize("by_type", [True, False])
 @pytest.mark.parametrize("back", [True, False])
+@regressions(
+    "a_boundary_that_read_an_archived_stream_conflicts",
+    "a_boundary_that_read_while_the_stream_was_archived_conflicts_with_the_un_archive",
+)
 async def test_archiving_conflicts(lives: DocumentStore, by_type: bool, back: bool) -> None:
     tag, email = new_life(), Email(f"ann-{uuid4()}")
     stream = await append(lives, happened(tag, email))
@@ -995,6 +1023,7 @@ async def test_archiving_something_else_does_not_conflict(lives: DocumentStore) 
 )
 @pytest.mark.parametrize("by_type", [True, False])
 @pytest.mark.parametrize("known", [True, False])
+@regressions("a_boundary_conflicts_with_a_tag_assigned_to_events_it_did_not_read")
 async def test_tagging_stored_events_conflicts(lives: DocumentStore, by_type: bool, known: bool) -> None:
     tag = new_life()
     if known:
@@ -1009,11 +1038,13 @@ async def test_tagging_stored_events_conflicts(lives: DocumentStore, by_type: bo
 
 
 @ports(LIFE, "an_assignment_that_matches_nothing_leaves_a_boundary_alone")
+@regressions("an_assignment_that_matches_nothing_writes_no_row")
 async def test_tagging_nothing_does_not_conflict(lives: DocumentStore) -> None:
     tag = new_life()
     async with lives.lightweight_session() as session:
         boundary = await fetch(session, Counter, tag)
         await assign(lives, uuid4(), tag)
+        assert await versions(lives) == []
         boundary.append(happened(tag))
         await session.save_changes()
     assert await count(lives, tag) == 1
@@ -1063,3 +1094,81 @@ async def test_suffixes_can_be_chosen(tag_stores: TagStores) -> None:
         boundary.append(tagged(Noted(text="week 1"), enrollee))
         await session.save_changes()
         assert await session.events.aggregate_by_tags(Counter, TagQuery(enrollee)) == Counter(count=2)
+
+
+# Deleting and appending at the same time
+
+
+async def saved_but_held(session: DocumentSession) -> tuple[asyncio.Task[None], asyncio.Event]:
+    """Save, but stop before the commit until the event is set."""
+    reached, release = asyncio.Event(), asyncio.Event()
+
+    async def hold(_: AsyncConnection[Any]) -> None:
+        reached.set()
+        await release.wait()
+
+    session.add_transaction_participant(hold)
+    saving = asyncio.create_task(session.save_changes())
+    await reached.wait()
+    return saving, release
+
+
+async def is_waiting(task: asyncio.Task[None]) -> bool:
+    done, _ = await asyncio.wait([task], timeout=0.5)
+    return not done
+
+
+@regressions(
+    "a_tombstone_behind_an_append_in_flight_sees_the_append_and_keeps_the_row",
+    "an_append_behind_a_tombstone_creates_the_row_again",
+)
+@pytest.mark.parametrize("delete_first", [True, False])
+async def test_deleting_and_appending_wait_for_each_other(lives: DocumentStore, delete_first: bool) -> None:
+    tag = new_life()
+    doomed = await append(lives, happened(tag))
+    async with lives.lightweight_session() as first, lives.lightweight_session() as second:
+        deleting, appending = (first, second) if delete_first else (second, first)
+        deleting.events.tombstone_stream(doomed)
+        appending.events.append(uuid4(), happened(tag))
+        saving, release = await saved_but_held(first)
+        waiting = asyncio.create_task(second.save_changes())
+        assert await is_waiting(waiting)
+        release.set()
+        await asyncio.gather(saving, waiting)
+    assert await count(lives, tag) == 1
+    assert await versions(lives) == [str(tag.root)]
+
+
+@regressions("a_boundary_behind_a_tombstone_loses")
+async def test_a_boundary_loses_against_a_deletion_under_way(lives: DocumentStore) -> None:
+    tag = new_life()
+    doomed = await append(lives, happened(tag))
+    async with lives.lightweight_session() as session, lives.lightweight_session() as deleting:
+        boundary = await fetch(session, Counter, tag)
+        deleting.events.tombstone_stream(doomed)
+        saving, release = await saved_but_held(deleting)
+        boundary.append(happened(tag))
+        waiting = asyncio.create_task(session.save_changes())
+        assert await is_waiting(waiting)
+        release.set()
+        await saving
+        with pytest.raises(TagConcurrencyError):
+            await waiting
+    assert await versions(lives) == []
+
+
+@regressions("appends_and_tombstones_racing_over_shared_tags_leave_the_table_right")
+async def test_nothing_is_left_after_a_race(lives: DocumentStore) -> None:
+    ones = [new_life() for _ in range(3)]
+    others = [OtherTag(uuid4()) for _ in range(3)]
+
+    async def work() -> None:
+        for _ in range(15):
+            stream = await append(lives, happened(choice(ones), choice(others)))  # noqa: S311
+            await tombstone(lives, stream)
+
+    await asyncio.gather(*(work() for _ in range(6)))
+    assert await versions(lives) == []
+    for tag in ones:
+        await append(lives, happened(tag))
+    assert await versions(lives) == sorted(str(tag.root) for tag in ones)

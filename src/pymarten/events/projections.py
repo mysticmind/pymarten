@@ -974,6 +974,19 @@ class ProjectionRegistry:
         """What the registered projections of all lifecycles build from events, one type each."""
         return list(self._aggregates)
 
+    def async_builders_of(self, model: type[BaseModel]) -> list[Runnable]:
+        """The async projections that store documents of this type, or of one derived from it."""
+
+        def builds(projection: Runnable) -> bool:
+            built = [each for member in members_of(projection) for each in member.teardown_documents()]
+            return any(issubclass(each, model) or issubclass(model, each) for each in built)
+
+        if not any(builds(projection) for _, projection in self.stored):
+            raise ConfigurationError(
+                f"no projection says that it stores {model.__name__}, so use store.wait_for_projections()"
+            )
+        return [each for each in self.asynchronous if not isinstance(each, Subscription) and builds(each)]
+
     def find_async(self, name: str | type) -> Runnable | Subscription:
         """An async projection or subscription, by what `find` or `find_subscription` accepts, also of its parts."""
         for each in self.asynchronous:

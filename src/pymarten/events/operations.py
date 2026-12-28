@@ -3,6 +3,7 @@
 import re
 from collections.abc import AsyncGenerator, Awaitable, Callable, Iterable, Sequence
 from contextlib import asynccontextmanager
+from contextvars import ContextVar
 from copy import deepcopy
 from dataclasses import replace
 from datetime import datetime
@@ -66,6 +67,9 @@ _VERSION_MISMATCH = "MT003"
 
 _NO_END = 2**63 - 1
 
+_replayed = ContextVar("replayed", default=0)
+"""How many events of streams were read, for telemetry. Several fetches can be under way at the same time."""
+
 if TYPE_CHECKING:
     from pymarten.session import DocumentSession, QuerySession
 
@@ -89,8 +93,6 @@ class QueryEventStore:
         self._connection = connection
         self._reader = reader
         self._session = session
-        self._replayed = 0
-        """How many events of streams were read, for telemetry."""
 
     @property
     def _tenant_id(self) -> str:
@@ -129,7 +131,7 @@ class QueryEventStore:
         rows = await self._fetch_events(
             conditions, {"id": stream_id, "version": version, "timestamp": timestamp, "from_version": from_version}
         )
-        self._replayed += len(rows)
+        _replayed.set(_replayed.get() + len(rows))
         return [await self._context.read_event(row) for row in rows]
 
     async def fetch_stream_state(self, stream_id: StreamId) -> StreamState | None:
@@ -722,7 +724,15 @@ class EventStore(QueryEventStore):
         ids = list(stream_ids)
         if len({plain(stream_id) for stream_id in ids}) < len(ids):
             raise ValueError("a stream cannot be fetched more than once")
-        return [await self.fetch_for_writing(aggregate_type, stream_id) for stream_id in ids]
+        if self._connection.is_batching or len(ids) < 2:
+            return [await self.fetch_for_writing(aggregate_type, stream_id) for stream_id in ids]
+        home = self._home if self._is_global(aggregate_type) else self
+        before = len(home._pending)
+        streams = await self._connection.batch([self.fetch_for_writing(aggregate_type, stream_id) for stream_id in ids])
+        # They were found in any order, but their events should be saved in this one.
+        places = {stream.id: place for place, stream in enumerate(streams)}
+        home._pending[before:] = sorted(home._pending[before:], key=lambda stream: places[stream.id])
+        return streams
 
     async def project_latest[T: BaseModel](self, aggregate_type: type[T], stream_id: StreamId) -> T | None:
         """The aggregate as it will be once this session is saved."""
@@ -803,11 +813,11 @@ class EventStore(QueryEventStore):
         version = row["version"] if row else 0
         if expected_version is not None and expected_version != version:
             raise StreamVersionError(plain(reference), expected_version, version)
-        self._replayed = 0
+        _replayed.set(0)
         aggregate = await self._load_for_writing(aggregate_type, stream_id, row)
         if self._context.options.telemetry.fetch_for_writing_metrics:
             plan = self._source(aggregate_type).lifecycle.name.capitalize()
-            measure_fetch(aggregate_type, plan, self._replayed)
+            measure_fetch(aggregate_type, plan, _replayed.get())
 
         pending = self._pending_stream(stream_id)
         if pending.expected_version is None:

@@ -256,6 +256,9 @@ async def test_compacting_the_start_of_a_stream(stores: Stores) -> None:
     "a_cutoff_folding_to_nothing_keeps_the_stream_that_carried_on_past_it",
     "the_archiver_is_not_told_about_a_compaction_that_will_not_happen",
 )
+@pytest.mark.baseline(
+    "EventSourcingTests.stream_compacting.compacting_a_type_with_no_aggregation_conventions_is_refused"
+)
 async def test_nothing_to_compact(stores: Stores) -> None:
     async def archive(_: DocumentSession, events: Sequence[Event[Any]]) -> None:
         raise AssertionError(events)

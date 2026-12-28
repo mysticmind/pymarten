@@ -6,7 +6,7 @@ Daemons note this in ``mt_event_progression``, where those of .NET and its monit
 import asyncio
 import time
 import traceback
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from enum import Enum, auto
@@ -23,7 +23,7 @@ from pymarten.errors import (
     SerializationError,
     UnknownEventTypeError,
 )
-from pymarten.events.base import shard_name
+from pymarten.events.base import Versioned, shard_name
 from pymarten.events.context import EventStoreContext
 from pymarten.events.model import blamed_event
 from pymarten.events.projections import ProjectionLifecycle
@@ -192,15 +192,28 @@ async def partitions(context: EventStoreContext, connection: AsyncConnection[Any
     return [*await registered_tenants(connection, context.options)]
 
 
-async def wait_for_all(context: EventStoreContext, limit: timedelta) -> None:
-    """Wait until all async projections have applied the events that are stored now."""
+async def wait_for_all(
+    context: EventStoreContext,
+    limit: timedelta,
+    projections: Iterable[Versioned] | None = None,
+    tenants: Collection[str] | None = None,
+) -> None:
+    """Wait until async projections, or only some of them, have applied the events that are stored now.
+
+    With an event sequence for each tenant, that can be limited to the events of some.
+    """
+    projections = context.projections.asynchronous if projections is None else [*projections]
+    if not projections:
+        return
     await context.prepare()
+    wanted = None if tenants is None else {context.partition_of(tenant) for tenant in tenants}
     async with context.connect() as connection:
         targets = {
             shard_name(projection, tenant): last
             for tenant in await partitions(context, connection)
+            if wanted is None or tenant in wanted
             for last in [await last_event(context, connection, tenant)]
-            for projection in context.projections.asynchronous
+            for projection in projections
         }
     behind: dict[str, int] = {}
     try:
