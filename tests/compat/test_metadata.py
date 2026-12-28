@@ -5,8 +5,9 @@ from typing import Annotated, Any
 
 from pydantic import BaseModel
 
-from pymarten import AutoCreate, DocumentStore, Index, Metadata, StoreOptions, TenancyStyle, fields
+from pymarten import AutoCreate, DocumentStore, Index, Metadata, StoreOptions, TenancyStyle
 from tests.compat.test_migrations import Schemas, schemas
+from tests.loose import fields
 
 __all__ = ["schemas"]
 

@@ -16,9 +16,9 @@ from pymarten import (
     StreamState,
     TenancyStyle,
     applies,
-    fields,
 )
 from tests.database import MartenDatabases
+from tests.loose import fields
 
 ALL = "EventSourcingTests.query_stream_states_for_all_tenants"
 REFUSED = "EventSourcingTests.query_stream_states_refusals"

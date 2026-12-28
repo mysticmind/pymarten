@@ -8,8 +8,9 @@ import pytest
 import sqlalchemy as sa
 from pydantic import BaseModel
 
-from pymarten import AutoCreate, DocumentStore, StoreOptions, fields
+from pymarten import AutoCreate, DocumentStore, StoreOptions
 from tests.database import MartenDatabases
+from tests.loose import fields
 
 
 class Part(BaseModel):

@@ -17,10 +17,10 @@ from pymarten import (
     StoreOptions,
     StreamState,
     TenancyStyle,
-    fields,
     has_tag,
 )
 from tests.database import MartenDatabases
+from tests.loose import fields
 
 FIXES = "LinqTests.ordering_regressions"
 
@@ -176,7 +176,7 @@ async def test_what_cannot_be_joined(store: DocumentStore) -> None:
         with pytest.raises(ConfigurationError, match="needs a condition"):
             query.join(touched)
         with pytest.raises(ConfigurationError, match="needs a document type"):
-            query.join(session.query(Item), i.id == i.parent)  # type: ignore[arg-type]
+            query.join(session.query(Item), i.id == i.parent)
         with pytest.raises(ConfigurationError, match="Touched is in this query already"):
             query.join(touched, t.item == i.id).join(touched, t.item == i.id)
 

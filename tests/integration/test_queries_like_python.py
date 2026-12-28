@@ -9,8 +9,9 @@ import pytest
 import sqlalchemy as sa
 from pydantic import BaseModel, Field
 
-from pymarten import AutoCreate, Casing, DocumentStore, EnumStorage, JsonOptions, StoreOptions, fields
+from pymarten import AutoCreate, Casing, DocumentStore, EnumStorage, JsonOptions, StoreOptions
 from tests.database import MartenDatabases
+from tests.loose import fields
 
 WHERE = "LinqTests.where_clause_regressions"
 CHILD = "LinqTests.child_collection_regressions"

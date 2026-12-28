@@ -28,10 +28,10 @@ from pymarten import (
     StreamIdentity,
     TenancyStyle,
     applies,
-    fields,
     projects,
 )
 from tests.database import MartenDatabases
+from tests.loose import fields
 
 QUICK = DaemonOptions(fast_polling=timedelta(milliseconds=10), slow_polling=timedelta(milliseconds=50))
 SOON = timedelta(seconds=20)

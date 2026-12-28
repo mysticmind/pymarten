@@ -10,8 +10,9 @@ from psycopg.rows import tuple_row
 from pydantic import BaseModel
 from sqlalchemy import func
 
-from pymarten import AutoCreate, DocumentStore, SessionOptions, StoreOptions, each, fields
+from pymarten import AutoCreate, DocumentStore, SessionOptions, StoreOptions
 from tests.database import MartenDatabases
+from tests.loose import each, fields
 
 PREVIEW, METHODS, PLANS = (
     f"LinqTests.{name}"

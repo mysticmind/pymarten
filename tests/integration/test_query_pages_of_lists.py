@@ -17,10 +17,9 @@ from pymarten import (
     QuerySession,
     StoreOptions,
     TenancyStyle,
-    each,
-    fields,
 )
 from tests.database import MartenDatabases
+from tests.loose import each, fields
 
 LISTS = "LinqTests.select_many_regressions"
 FIRST = "LinqTests.first_and_single_after_select_many"

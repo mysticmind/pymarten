@@ -24,12 +24,11 @@ from pymarten import (
     NoDocumentError,
     StoreOptions,
     TenancyStyle,
-    each,
-    fields,
     text_search,
 )
 from pymarten.documents.mapping import unwrap
 from tests.database import MartenDatabases
+from tests.loose import each, fields
 
 
 def marks(group: str, *names: str) -> pytest.MarkDecorator:

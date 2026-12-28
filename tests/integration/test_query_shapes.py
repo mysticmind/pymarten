@@ -13,8 +13,9 @@ import sqlalchemy as sa
 from pydantic import BaseModel
 from sqlalchemy import func
 
-from pymarten import AutoCreate, DocumentStore, StoreOptions, each, fields
+from pymarten import AutoCreate, DocumentStore, StoreOptions
 from tests.database import MartenDatabases
+from tests.loose import each, fields
 
 
 class Color(IntEnum):

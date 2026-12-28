@@ -25,10 +25,10 @@ from pymarten import (
     StreamIdentity,
     StreamState,
     TenancyStyle,
-    fields,
 )
 from tests.compliance.tagging import ports
 from tests.database import MartenDatabases
+from tests.loose import fields
 
 APART, SHARDED = "DatabasePerTenantExplorer", "ShardedTenancyExplorer"
 SCOPES = "TenantPartitionedEventsTests.sharded_explorer_tenant_scoping_5383"

@@ -6,8 +6,9 @@ from uuid import UUID, uuid4
 import pytest
 from pydantic import BaseModel, Field, computed_field
 
-from pymarten import AutoCreate, Casing, DocumentStore, Duplicate, JsonOptions, StoreOptions, TenancyStyle, fields
+from pymarten import AutoCreate, Casing, DocumentStore, Duplicate, JsonOptions, StoreOptions, TenancyStyle
 from tests.database import MartenDatabases
+from tests.loose import fields
 
 PROJECT = "DocumentDbTests"
 

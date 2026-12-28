@@ -7,13 +7,14 @@ from uuid import uuid4
 import psycopg
 import pytest
 
-from pymarten import DocumentStore, Event, StoreOptions, StreamAlreadyExistsError, StreamState, fields
+from pymarten import DocumentStore, Event, StoreOptions, StreamAlreadyExistsError, StreamState
 from pymarten.errors import StreamId
 from tests.compat.bridge import DotnetMarten
 from tests.compat.conftest import new_stream_id
 from tests.compat.test_inline_projections import OrderPlaced, OrderShipped
 from tests.compat.test_views import OrderCancelled
 from tests.database import MartenDatabases
+from tests.loose import fields
 
 PLACED = OrderPlaced(customer_id=uuid4(), total=Decimal(1))
 e, s = fields(Event), fields(StreamState)

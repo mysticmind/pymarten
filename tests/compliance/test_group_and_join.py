@@ -23,10 +23,10 @@ from pymarten import (
     Query,
     StoreOptions,
     TenancyStyle,
-    fields,
 )
 from tests.compliance.widgets import persist
 from tests.database import MartenDatabases
+from tests.loose import fields
 
 
 def groups(*names: str) -> pytest.MarkDecorator:

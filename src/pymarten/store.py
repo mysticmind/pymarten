@@ -31,7 +31,7 @@ from pymarten.cleaning import DatabaseCleaner
 from pymarten.connection import Connect, SessionConnection, SessionOptions, joining, limited
 from pymarten.documents.bulk import BulkInsert, BulkInsertMode
 from pymarten.documents.changes import DocumentChanges
-from pymarten.documents.expressions import Predicate
+from pymarten.documents.expressions import Criterion
 from pymarten.documents.index_usage import DocumentIndexUsage, fetch_index_usage
 from pymarten.documents.insight import DocumentUsage, describe_documents
 from pymarten.documents.mapping import DocumentRegistry
@@ -491,7 +491,7 @@ class DocumentStore:
             await connection.execute(query, {"sequences": list(sequences), "tenant": tenant and self._tenant(tenant)})
 
     async def apply_event_data_masking(
-        self, *conditions: Predicate, tenant: str | None = None, headers: Mapping[str, Any] | None = None
+        self, *conditions: Criterion, tenant: str | None = None, headers: Mapping[str, Any] | None = None
     ) -> int:
         """Remove protected information from stored events, with the rules of `store.events.add_masking_rule`::
 

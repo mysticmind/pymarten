@@ -21,9 +21,9 @@ from pymarten import (
     Metadata,
     StoreOptions,
     TenancyStyle,
-    fields,
 )
 from tests.database import MartenDatabases
+from tests.loose import fields
 
 RED, BLUE, GREEN = "Red", "Blue", "Green"
 

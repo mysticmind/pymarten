@@ -27,9 +27,9 @@ from pymarten import (
     Index,
     JsonOptions,
     StoreOptions,
-    fields,
 )
 from tests.database import MartenDatabases
+from tests.loose import fields
 
 NEW_YEAR = datetime(2024, 1, 1, tzinfo=UTC)
 

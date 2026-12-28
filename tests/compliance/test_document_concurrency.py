@@ -21,10 +21,10 @@ from pymarten import (
     Metadata,
     StoreOptions,
     TenancyStyle,
-    fields,
 )
 from tests.compliance.widgets import Widget, persist
 from tests.database import MartenDatabases
+from tests.loose import fields
 
 GUIDS = "GuidOptimisticConcurrencyCompliance"
 REVISIONS = "NumericRevisionCompliance"

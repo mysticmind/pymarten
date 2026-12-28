@@ -19,10 +19,10 @@ from pymarten import (
     SnapshotLifecycle,
     StoreOptions,
     applies,
-    fields,
 )
 from tests.compliance.widgets import Gadget, Widget, persist
 from tests.database import MartenDatabases
+from tests.loose import fields
 
 w = fields(Widget)
 

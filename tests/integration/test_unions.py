@@ -16,9 +16,9 @@ from pymarten import (
     EnumStorage,
     JsonOptions,
     StoreOptions,
-    fields,
 )
 from tests.database import MartenDatabases
+from tests.loose import fields
 
 UNIONS = "LinqTests.union_member_linq_tests"
 

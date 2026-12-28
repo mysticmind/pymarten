@@ -30,9 +30,9 @@ from pymarten import (
     StreamAlreadyExistsError,
     StreamIdentity,
     UnknownEventTypeError,
-    fields,
 )
 from tests.database import MartenDatabases
+from tests.loose import fields
 
 BUGS = "CoreTests.schema_migration_regressions"
 INDEXES = "CoreTests.index_regressions"

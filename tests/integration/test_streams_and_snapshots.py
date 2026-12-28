@@ -21,9 +21,9 @@ from pymarten import (
     StreamIdentity,
     TenancyStyle,
     applies,
-    fields,
 )
 from tests.database import MartenDatabases
+from tests.loose import fields
 
 EVENTS = "EventSourcingTests"
 TENANTS = f"{EVENTS}.event_tenancy_regressions"

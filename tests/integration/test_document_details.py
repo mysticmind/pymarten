@@ -31,11 +31,11 @@ from pymarten import (
     StoreOptions,
     TenancyStyle,
     TenantIdStyle,
-    fields,
     text_search,
 )
 from tests.compliance.test_batches import Proxy
 from tests.database import MartenDatabases
+from tests.loose import fields
 
 PROJECT = "DocumentDbTests"
 

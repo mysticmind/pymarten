@@ -16,12 +16,12 @@ from pymarten import (
     EnumStorage,
     JsonOptions,
     StoreOptions,
-    fields,
     json_names,
 )
 from tests.compat.bridge import DotnetMarten
 from tests.compat.test_migrations import Schemas
 from tests.database import MartenDatabases
+from tests.loose import fields
 
 REGRESSIONS = "DocumentDbTests.duplicated_field_regressions"
 

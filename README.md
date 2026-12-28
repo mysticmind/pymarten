@@ -21,7 +21,7 @@ from uuid import UUID, uuid7
 
 from pydantic import BaseModel, Field
 
-from pymarten import AutoCreate, DocumentStore, Event, StoreOptions, fields
+from pymarten import AutoCreate, DocumentStore, Event, StoreOptions, col, desc, fields
 
 
 # A document is a Pydantic model with an id.
@@ -91,8 +91,8 @@ async def main() -> None:
             print(await session.load(Customer, customer.id))
             print(
                 await session.query(Customer)
-                .where(c.city == "Chennai", c.tags.contains("vip"))
-                .order_by(c.joined.desc())
+                .where(c.city == "Chennai", col(c.tags).contains("vip"))
+                .order_by(desc(c.joined))
                 .limit(10)
                 .to_list()
             )
@@ -121,7 +121,7 @@ asyncio.run(main())
 | Join | `session.query(Customer).join(Order, o.customer_id == c.id).select(c, o.total)`, or `outer_join` |
 | Items of lists | `line = each(o.lines)`, then `session.query(Order).join(line).select(o.id, line.quantity)` |
 | Make objects | `.select_as(Summary, name=c.name, city=c.city)` |
-| One per value | `.distinct_on(o.customer_id).order_by(o.placed_at.desc())` |
+| One per value | `.distinct_on(o.customer_id).order_by(desc(o.placed_at))` |
 | Continue after `limit` | `.limit(10).from_self().where(o.total > 100)` |
 | Page through many | `page = await query.order_by(o.placed_at, o.id).page_after(cursor, size=50)`, with `page.next_cursor` for the next one |
 | Not hold all in memory | `async for order in session.query(Order).stream():` |
@@ -130,9 +130,22 @@ asyncio.run(main())
 | Use SQL | ``await session.query_sql(Customer, t"where d.data ->> 'City' = {city}")`` |
 | Read several things at once | `customer, count = await session.batch(session.load(Customer, id), session.query(Order).count())`, in one trip to the database |
 
-Conditions are SQLAlchemy expressions: `==`, `<`, `in_`, `is_(None)`, `contains`, `istartswith`, `sqlalchemy.or_(...)`,
-`~condition`. Reach into nested objects with `c.address.city`, and into lists with
-`c.orders.any(lambda order: order.total > 100)`.
+`c = fields(Customer)` has the fields of the model, and editors suggest them after `c.`. Compare them with `==`, `<` and so
+on, and combine conditions with `&`, `|` and `not_(...)`, each comparison in parentheses. Python's `and`, `or`, `not`, `in`
+and `is None` do not work here, and raise an error. The rest has the names of SQLAlchemy:
+
+| To | Write |
+|---|---|
+| Sort | `order_by(desc(c.joined), c.name)` |
+| Look into a text | `c.name.startswith("A")`, `col(c.name).istartswith("a")`, `col(c.name).contains("nn")` |
+| Compare with several values | `col(c.city).in_(["Pune", "Chennai"])`, `col(c.city).not_in([...])` |
+| Find what is missing | `col(c.city).is_(None)`, `col(c.city).is_not(None)` |
+| Look into a list | `col(c.tags).contains("vip")`, `col(c.tags).length() > 2` |
+| Look into a list of objects | `col(c.orders).any(lambda order: order.total > 100)`, `col(c.orders).all(...)` |
+| Reach into an object | `c.address.city`, or `col(c.address).city` if the address can be `None` |
+
+`col(field)`, as in SQLModel, is the field itself. Type checkers and editors take `c.city` for a `str`, and `col` tells them
+to allow all that queries can do with it. Without a type checker, `c.city.in_([...])` does the same.
 
 Comparisons with null follow SQL, as in .NET: `c.city != "Pune"` does not find customers without a city.
 
@@ -145,8 +158,8 @@ class Invoice(BaseModel):
 
 
 i = fields(Invoice)
-await session.query(Invoice).where(i.payment.is_type(Card)).to_list()
-await session.query(Invoice).where(i.payment.as_type(Cash).amount > 50).to_list()
+await session.query(Invoice).where(col(i.payment).is_type(Card)).to_list()
+await session.query(Invoice).where(col(i.payment).as_type(Cash).amount > 50).to_list()
 ```
 
 The fields that `Card` and `Cash` have tell them apart. If these are the same, give both a field with a `Literal` type.
@@ -170,7 +183,7 @@ searches:
 ```python
 article = fields(Article)
 match = text_search(article, '"snow fox" -desert')
-await session.query(Article).where(match).order_by(match.rank.desc()).to_list()
+await session.query(Article).where(match).order_by(desc(match.rank)).to_list()
 ```
 
 To search by meaning, store vectors that a model made from the text. This needs the extension

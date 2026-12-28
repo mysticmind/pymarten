@@ -13,9 +13,10 @@ import pytest
 from psycopg.rows import dict_row
 from pydantic import BaseModel, Field
 
-from pymarten import AutoCreate, Concurrency, DocumentSession, DocumentStore, Int64, Patch, StoreOptions, fields
+from pymarten import AutoCreate, Concurrency, DocumentSession, DocumentStore, Int64, Patch, StoreOptions
 from tests.compat.bridge import DotnetMarten
 from tests.database import MartenDatabases
+from tests.loose import fields
 
 
 class Priority(IntEnum):

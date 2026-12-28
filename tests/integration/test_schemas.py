@@ -32,11 +32,11 @@ from pymarten import (
     TagStorage,
     TenancyStyle,
     applies,
-    fields,
     has_tag,
     natural_key_source,
 )
 from tests.database import MartenDatabases
+from tests.loose import fields
 
 
 class Number(RootModel[str], frozen=True):

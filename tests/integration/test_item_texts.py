@@ -7,8 +7,9 @@ from typing import Any
 import pytest
 from pydantic import BaseModel
 
-from pymarten import AutoCreate, DocumentStore, StoreOptions, fields
+from pymarten import AutoCreate, DocumentStore, StoreOptions
 from tests.database import MartenDatabases
+from tests.loose import fields
 
 FILTERS = "LinqTests.jsonpath_string_all_contains_filters"
 

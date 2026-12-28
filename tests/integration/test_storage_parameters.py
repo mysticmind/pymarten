@@ -15,9 +15,9 @@ from pymarten import (
     NgramIndex,
     StoreOptions,
     TagStorage,
-    fields,
 )
 from tests.database import MartenDatabases
+from tests.loose import fields
 
 PARAMETERS = "CoreTests.document_table_storage_parameters"
 TAGS = "EventSourcingTests.dcb_tag_version_fillfactor"

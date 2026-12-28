@@ -17,11 +17,11 @@ from pymarten import (
     NewEvent,
     StoreOptions,
     TagStorage,
-    fields,
     has_tag,
 )
 from tests.compliance.tagging import ports
 from tests.database import MartenDatabases
+from tests.loose import fields
 
 SUITE = "EventQuery"
 e = fields(Event)

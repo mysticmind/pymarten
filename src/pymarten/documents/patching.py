@@ -15,13 +15,14 @@ from sqlalchemy.sql.elements import BooleanClauseList, False_, Grouping, Null, T
 from pymarten.documents.expressions import (
     DOCUMENT,
     Cases,
+    Criterion,
     DictionaryKey,
     Entries,
     Field,
     Fields,
     Items,
-    Predicate,
     annotation_of,
+    checked,
     item_of,
     whole,
 )
@@ -89,7 +90,7 @@ class Patch[T]:
         value: object,
         *,
         key: DictionaryKey | None = None,
-        where: Callable[[Any], Predicate] | None = None,
+        where: Callable[[Any], Criterion] | None = None,
     ) -> Self:
         """Like `append`, unless an item is there: the same one, or one with this key, or one that meets a condition."""
         if key is not None:
@@ -108,7 +109,7 @@ class Patch[T]:
         value: object,
         index: int | None = None,
         *,
-        where: Callable[[Any], Predicate] | None = None,
+        where: Callable[[Any], Criterion] | None = None,
     ) -> Self:
         """Like `insert`, unless the same item is in the list, or one that meets a condition."""
         condition = self._condition(part, where)
@@ -118,7 +119,7 @@ class Patch[T]:
         """Take the first item that equals this one out of a list, or every such item."""
         return self._add("remove", part, value=self._item(part, value), action=int(every))
 
-    def remove_where(self, part: Part, condition: Callable[[Any], Predicate], *, every: bool = False) -> Self:
+    def remove_where(self, part: Part, condition: Callable[[Any], Criterion], *, every: bool = False) -> Self:
         """Take the first item that meets a condition out of a list, or every such item::
 
         patch.remove_where(o.lines, lambda line: line.quantity == 0, every=True)
@@ -216,12 +217,12 @@ class Patch[T]:
             raise ConfigurationError("only lists and dictionaries have items")
         return value
 
-    def _condition(self, part: Part, where: Callable[[Any], Predicate] | None) -> dict[str, str]:
+    def _condition(self, part: Part, where: Callable[[Any], Criterion] | None) -> dict[str, str]:
         if where is None:
             return {}
         if not isinstance(part, Items):
             raise ConfigurationError("a condition needs a list from fields()")
-        return {"expression": f"$ ? ({_json_path(where(item_of(part)), self._serializer)})"}
+        return {"expression": f"$ ? ({_json_path(checked([where(item_of(part))])[0], self._serializer)})"}
 
 
 def _position(index: int | None) -> dict[str, int]:

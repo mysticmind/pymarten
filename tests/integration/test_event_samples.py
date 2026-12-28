@@ -25,9 +25,9 @@ from pymarten import (
     TagQuery,
     TagStorage,
     applies,
-    fields,
 )
 from tests.database import MartenDatabases
+from tests.loose import fields
 
 EVENTS = "EventSourcingTests"
 DISCOVERY = f"{EVENTS}.auto_discover_tag_types_from_projections"

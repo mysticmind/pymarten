@@ -6,8 +6,9 @@ from uuid import UUID, uuid4
 import pytest
 from pydantic import BaseModel
 
-from pymarten import AutoCreate, ConfigurationError, DocumentStore, StoreOptions, each, fields
+from pymarten import AutoCreate, ConfigurationError, DocumentStore, StoreOptions
 from tests.database import MartenDatabases
+from tests.loose import each, fields
 
 USAGE = "LinqTests.dictionary_usage"
 

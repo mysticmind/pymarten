@@ -21,10 +21,10 @@ from pymarten import (
     SchemaMismatchError,
     StoreOptions,
     TenancyStyle,
-    fields,
 )
 from tests.compliance.widgets import Widget, persist
 from tests.database import MartenDatabases
+from tests.loose import fields
 
 
 def ports(*names: str) -> pytest.MarkDecorator:

@@ -19,10 +19,10 @@ from pymarten import (
     SnapshotLifecycle,
     StoreOptions,
     applies,
-    fields,
     projects,
 )
 from tests.database import MartenDatabases
+from tests.loose import fields
 
 
 def ports(*names: str) -> pytest.MarkDecorator:

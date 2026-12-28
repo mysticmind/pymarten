@@ -27,9 +27,9 @@ from pymarten import (
     StoreOptions,
     StreamIdentity,
     TenancyStyle,
-    fields,
 )
 from tests.database import MartenDatabases
+from tests.loose import fields
 
 
 class Party(BaseModel):

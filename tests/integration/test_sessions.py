@@ -26,9 +26,9 @@ from pymarten import (
     SessionOptions,
     StoreOptions,
     TenancyStyle,
-    fields,
 )
 from tests.database import MartenDatabases
+from tests.loose import fields
 
 PROJECT = "DocumentDbTests"
 

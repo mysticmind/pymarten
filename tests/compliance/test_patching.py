@@ -18,10 +18,10 @@ from pymarten import (
     Patch,
     StoreOptions,
     TenancyStyle,
-    fields,
 )
 from tests.compliance.widgets import Widget, load, persist
 from tests.database import MartenDatabases
+from tests.loose import fields
 
 
 def ports(*names: str) -> pytest.MarkDecorator:

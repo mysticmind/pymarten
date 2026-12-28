@@ -23,10 +23,10 @@ from pymarten import (
     ProjectionLifecycle,
     StoreOptions,
     TenancyStyle,
-    fields,
     projects,
 )
 from tests.database import MartenDatabases
+from tests.loose import fields
 
 REGRESSIONS = "PatchingTests.patching_regressions"
 DUPLICATED = "PatchingTests.Bug_5295_patch_updates_duplicated_columns"

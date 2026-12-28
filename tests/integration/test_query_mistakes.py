@@ -9,8 +9,9 @@ import sqlalchemy as sa
 from pydantic import BaseModel
 from sqlalchemy import func
 
-from pymarten import AutoCreate, ConfigurationError, DocumentStore, Query, QuerySession, StoreOptions, each, fields
+from pymarten import AutoCreate, ConfigurationError, DocumentStore, Query, QuerySession, StoreOptions
 from tests.database import MartenDatabases
+from tests.loose import each, fields
 
 JOINS = "LinqTests.join_operators_are_refused"
 
@@ -136,7 +137,7 @@ async def test_orders_that_mean_nothing(session: QuerySession) -> None:
     query = session.query(Customer)
     for wrong in ("name", 5, c):
         with pytest.raises((ConfigurationError, sa.exc.SQLAlchemyError)):
-            await query.order_by(wrong).to_list()  # type: ignore[arg-type]
+            await query.order_by(wrong).to_list()
     with pytest.raises(ConfigurationError, match="a query for Customer cannot use a field of Order"):
         await query.order_by(o.amount).to_list()
     with pytest.raises(ConfigurationError, match=r"last\(\) needs an order"):

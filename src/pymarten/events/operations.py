@@ -22,7 +22,7 @@ from psycopg.rows import DictRow, dict_row
 from pydantic import BaseModel, RootModel
 
 from pymarten.connection import SessionConnection
-from pymarten.documents.expressions import Predicate
+from pymarten.documents.expressions import Criterion, Predicate, checked
 from pymarten.documents.mapping import plain
 from pymarten.documents.query import Reader, only_one
 from pymarten.documents.storage import DocumentId
@@ -1144,7 +1144,7 @@ class EventStore(QueryEventStore):
         if aggregate is not None and stream.aggregate_type is None:
             stream.aggregate_type = type_alias(aggregate)
 
-    def assign_tag_where(self, tag: Tag, *conditions: Predicate) -> None:
+    def assign_tag_where(self, tag: Tag, *conditions: Criterion) -> None:
         """Give a tag to all stored events that meet these conditions, when the session is saved::
 
             e = fields(Event)
@@ -1155,7 +1155,7 @@ class EventStore(QueryEventStore):
         if not conditions:
             raise ConfigurationError("say which events get the tag")
         self._context.tag_types.of(tag)
-        self._assignments.append((tag, conditions))
+        self._assignments.append((tag, checked(conditions)))
 
     def _new_event(self, event: BaseModel | NewEvent[Any]) -> NewEvent[Any]:
         return self._context.complete(event if isinstance(event, NewEvent) else NewEvent(event))

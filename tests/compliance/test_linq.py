@@ -23,11 +23,10 @@ from pymarten import (
     Query,
     StoreOptions,
     TenancyStyle,
-    each,
-    fields,
 )
 from tests.compliance.widgets import persist
 from tests.database import MartenDatabases
+from tests.loose import each, fields
 
 
 def ports(suite: str, *names: str) -> pytest.MarkDecorator:

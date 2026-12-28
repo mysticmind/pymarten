@@ -6,8 +6,8 @@ from uuid import UUID
 import pytest
 from pydantic import BaseModel, create_model
 
-from pymarten import fields
 from pymarten.documents.expressions import Field, Fields
+from tests.loose import fields
 
 
 def test_every_name_can_be_a_field() -> None:

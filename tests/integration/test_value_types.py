@@ -17,10 +17,10 @@ from pymarten import (
     SnapshotLifecycle,
     StoreOptions,
     applies,
-    fields,
 )
 from pymarten.documents.query import Query
 from tests.database import MartenDatabases
+from tests.loose import fields
 
 GUIDS = (
     "guid_id_document_operations",

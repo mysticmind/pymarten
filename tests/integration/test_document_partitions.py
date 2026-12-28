@@ -33,10 +33,10 @@ from pymarten import (
     SchemaMismatchError,
     StoreOptions,
     TenancyStyle,
-    fields,
 )
 from pymarten.partitioning import Partitions
 from tests.database import MartenDatabases
+from tests.loose import fields
 
 CONFIGURATION = "CoreTests.partitioning_configuration"
 ROLLING = "CoreTests.rolling_range_partitioning"

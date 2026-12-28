@@ -1,7 +1,7 @@
 """Fields of documents as SQLAlchemy expressions, written the way Marten writes them so that its indexes are used::
 
     o = fields(Order)
-    session.query(Order).where(o.total > 100, o.customer.city == "Chennai").order_by(o.placed_at.desc())
+    session.query(Order).where(o.total > 100, o.customer.city == "Chennai").order_by(desc(o.placed_at))
 
 The JSON names depend on the store's settings, so they are only looked up when a query runs.
 """
@@ -395,6 +395,25 @@ def _resolve(model: type[BaseModel], field: str) -> tuple[_Path, Any, bool]:
 
 
 type Predicate = sa.ColumnElement[bool] | sa.TextClause
+type Criterion = Predicate | bool
+"""A condition as users write it. Type checkers take ``c.age > 18`` for a `bool`, because `fields` looks like the model.
+
+A real `bool` is refused. See `checked`.
+"""
+
+
+def checked(conditions: Iterable[Criterion]) -> tuple[Predicate, ...]:
+    """Refuse what Python has decided by itself, because it would find everything or nothing."""
+    result: list[Predicate] = []
+    for condition in conditions:
+        if isinstance(condition, bool):
+            raise ConfigurationError(
+                f"a condition is just {condition}, because Python has decided it before the query could: use"
+                " col(field).is_(None) instead of `is None`, and not_(...) instead of `not`. For all documents, or"
+                " none, use sqlalchemy.true() or sqlalchemy.false()"
+            )
+        result.append(condition)
+    return tuple(result)
 
 
 @dataclass(frozen=True, slots=True)
@@ -991,8 +1010,24 @@ class _Key(Expression):
         return compiler.process(sa.bindparam(None, text, sa.Text(), unique=True), **kw)
 
 
+def _only_none(other: object) -> object:
+    if other is not None:
+        raise TypeError("is_() and is_not() compare with None; use == and != for other values")
+    return other
+
+
 class _Collection:
     """What lists and dictionaries have in common."""
+
+    __bool__ = _refuse_truth
+
+    def is_(self, other: None) -> Any:  # noqa: ANN401
+        """Whether it is `None`, or missing."""
+        return self == _only_none(other)
+
+    def is_not(self, other: None) -> Any:  # noqa: ANN401
+        """Whether there is a value."""
+        return self != _only_none(other)
 
     def whole(self) -> Field:
         raise NotImplementedError
@@ -1051,7 +1086,7 @@ class Items(_Collection):
         """Whether the list holds nothing but these values."""
         return Condition("(CAST({} as jsonb) <@ {})", self.whole(), _Json(_values_of(values, "is_subset_of()")))
 
-    def any(self, condition: Callable[[Any], Predicate] | None = None) -> Condition | _Holds:
+    def any(self, condition: Callable[[Any], Criterion] | None = None) -> Condition | _Holds:
         """Whether an item meets a condition, or without one, whether there are any items::
 
             o.lines.any(lambda line: (line.sku == "tea") & (line.quantity > 10))
@@ -1061,7 +1096,7 @@ class Items(_Collection):
         if condition is None:
             return Condition("(coalesce({}, 0) > 0)", self.length())
         alias = self._item_alias
-        wanted: Any = condition(_member(alias, None, (), self._item))
+        wanted: Any = checked([condition(_member(alias, None, (), self._item))])[0]
         search = self._select("(EXISTS (SELECT 1 FROM {source} WHERE {{1}}))", lambda _: wanted)
         if type(self) is not Items or not _is_plain(self._path):
             return search
@@ -1079,11 +1114,11 @@ class Items(_Collection):
         holds = _Holds(self._alias, self._path, [part])
         return holds if is_enough else Condition("({} AND {})", holds, search)
 
-    def all(self, condition: Callable[[Any], Predicate]) -> Condition:
+    def all(self, condition: Callable[[Any], Criterion]) -> Condition:
         """Whether every item meets a condition. This is true of an empty list."""
         return self._select("(NOT EXISTS (SELECT 1 FROM {source} WHERE ({{1}}) IS NOT TRUE))", condition)
 
-    def count(self, condition: Callable[[Any], Predicate]) -> Condition:
+    def count(self, condition: Callable[[Any], Criterion]) -> Condition:
         """How many items meet a condition."""
         return self._select("(SELECT count(*) FROM {source} WHERE {{1}})", condition, sa.Integer())
 
@@ -1149,12 +1184,12 @@ class Items(_Collection):
         return _ITEM if self._alias == DOCUMENT else f"{_ITEM}_{self._alias}"
 
     def _select(
-        self, query: str, condition: Callable[[Any], Predicate], sql_type: sa.types.TypeEngine[Any] | None = None
+        self, query: str, condition: Callable[[Any], Criterion], sql_type: sa.types.TypeEngine[Any] | None = None
     ) -> Condition:
         alias = self._item_alias
         item = _member(alias, None, (), self._item)
         source = f"jsonb_array_elements(CAST({{0}} as jsonb)) AS {alias}(data)"
-        return Condition(query.format(source=source), self.whole(), condition(item), sql_type=sql_type)
+        return Condition(query.format(source=source), self.whole(), *checked([condition(item)]), sql_type=sql_type)
 
     def each(self, alias: str | None) -> Any:  # noqa: ANN401
         """Stands for every item, in a query that joins these."""
@@ -1268,6 +1303,8 @@ class _Keys(_Entry):
 class Fields:
     """The fields of a model, as attributes. Compare it to `None` to test whether there is an object at all."""
 
+    __bool__ = _refuse_truth
+
     __slots__ = ("_alias", "_model", "_path", "_root", "_source")
 
     def __init__(self, alias: str, root: type[BaseModel] | None, path: _Path, model: type[BaseModel]) -> None:
@@ -1281,6 +1318,11 @@ class Fields:
         if computed := self._model.model_computed_fields.get(name):
             return _member(self._alias, self._root, (*self._path, _Step(name, self._model)), computed.return_type)
         if name not in self._model.model_fields:
+            # Not methods, because a model can have fields with these names.
+            if name == "is_":
+                return lambda other: self == _only_none(other)
+            if name == "is_not":
+                return lambda other: self != _only_none(other)
             raise AttributeError(f"{self._model.__name__} has no field {name!r}")
         info = self._model.model_fields[name]
         return _member(self._alias, self._root, (*self._path, _Step(name, self._model)), info.annotation, info.metadata)
@@ -1318,11 +1360,21 @@ class Cases:
 
     _source: Items | None = None
 
+    __bool__ = _refuse_truth
+
     def __init__(self, alias: str, root: type[BaseModel] | None, path: _Path, annotation: Any) -> None:  # noqa: ANN401
         self._alias = alias
         self._root = root
         self._path = path
         self.annotation = annotation
+
+    def is_(self, other: None) -> Any:  # noqa: ANN401
+        """Whether it is `None`, or missing."""
+        return self == _only_none(other)
+
+    def is_not(self, other: None) -> Any:  # noqa: ANN401
+        """Whether there is a value."""
+        return self != _only_none(other)
 
     def is_type(self, case: Any) -> Condition:  # noqa: ANN401
         """Whether it has this type. If there is no value, it has none."""

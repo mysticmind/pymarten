@@ -10,10 +10,11 @@ import pytest
 from psycopg import sql
 from pydantic import BaseModel, Field, computed_field
 
-from pymarten import AutoCreate, Casing, DocumentStore, EnumStorage, JsonOptions, StoreOptions, fields
+from pymarten import AutoCreate, Casing, DocumentStore, EnumStorage, JsonOptions, StoreOptions
 from tests.compat.bridge import DotnetMarten
 from tests.compat.test_migrations import Schemas
 from tests.database import MartenDatabases
+from tests.loose import fields
 
 
 class Shade(Enum):

@@ -10,8 +10,9 @@ import pytest
 import sqlalchemy as sa
 from pydantic import BaseModel, Field, JsonValue
 
-from pymarten import AutoCreate, Casing, DocumentStore, Index, JsonOptions, StoreOptions, each, fields
+from pymarten import AutoCreate, Casing, DocumentStore, Index, JsonOptions, StoreOptions
 from tests.database import MartenDatabases
+from tests.loose import each, fields
 
 TREES = "LinqTests.query_with_inheritance"
 type NewStore = Callable[..., DocumentStore]

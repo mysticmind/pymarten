@@ -24,6 +24,7 @@ from pymarten.documents.expressions import (
     Cases,
     Condition,
     Contents,
+    Criterion,
     Entries,
     Field,
     Fields,
@@ -33,6 +34,7 @@ from pymarten.documents.expressions import (
     RecordSource,
     alias_of,
     annotation_of,
+    checked,
     default_of,
     owner_of,
     root_of,
@@ -428,10 +430,10 @@ class BaseQuery[T]:
 
     # Which documents
 
-    def where(self, *conditions: Predicate) -> Self:
+    def where(self, *conditions: Criterion) -> Self:
         """Only documents that meet all of these conditions, and those of earlier calls."""
         self._require_unpaged("where")
-        return self._with(_conditions=(*self._conditions, *conditions))
+        return self._with(_conditions=(*self._conditions, *checked(conditions)))
 
     @property
     def tenants(self) -> tuple[str, ...] | None:
@@ -451,8 +453,8 @@ class BaseQuery[T]:
 
     # What to return
 
-    def order_by(self, *order: sa.ColumnElement[Any] | sa.TextClause) -> Self:
-        """Sort by these fields, after those of earlier calls. Use ``o.total.desc()`` for the opposite order."""
+    def order_by(self, *order: object) -> Self:
+        """Sort by these fields, after those of earlier calls. Use ``desc(o.total)`` for the opposite order."""
         self._require_unpaged("order_by")
         return self._with(_order=(*self._order, *order))
 
@@ -462,14 +464,14 @@ class BaseQuery[T]:
     def offset(self, count: int) -> Self:
         return self._with(_offset=count)
 
-    def select(self, *values: Selection) -> BaseQuery[Any]:
+    def select(self, *values: object) -> BaseQuery[Any]:
         """Return these values instead of whole results: tuples, or bare values if there is only one."""
         if not values:
             raise ConfigurationError("select() needs at least one value")
         query: BaseQuery[Any] = self._with(_selection=values, _factory=None)
         return query
 
-    def select_as[R](self, factory: Callable[..., R], **values: Selection) -> BaseQuery[R]:
+    def select_as[R](self, factory: Callable[..., R], **values: object) -> BaseQuery[R]:
         """Call something, such as a class, with these values for each result, and return what it makes::
 
         query.select_as(Summary, name=o.customer.name, total=o.total)
@@ -483,7 +485,7 @@ class BaseQuery[T]:
         self._require_unpaged("distinct")
         return self._with(_distinct=True)
 
-    def distinct_on(self, *keys: sa.ColumnElement[Any]) -> Self:
+    def distinct_on(self, *keys: object) -> Self:
         """Only one result for each combination of these values: the first one, according to `order_by`.
 
         The results are sorted by these values before anything else.
@@ -493,7 +495,7 @@ class BaseQuery[T]:
         self._require_unpaged("distinct_on")
         return self._with(_distinct_on=keys)
 
-    def group_by(self, *keys: sa.ColumnElement[Any]) -> Self:
+    def group_by(self, *keys: object) -> Self:
         """Combine all documents that have the same values here. Then select these values and SQL functions::
 
             session.query(Order).group_by(o.status).select(o.status, func.count(), func.sum(o.total))
@@ -505,11 +507,11 @@ class BaseQuery[T]:
         self._require_unpaged("group_by")
         return self._with(_groups=(*self._groups, *keys))
 
-    def having(self, *conditions: Predicate) -> Self:
+    def having(self, *conditions: Criterion) -> Self:
         """Only groups that meet all of these conditions, such as ``func.count() > 1``."""
         if not self._groups:
             raise ConfigurationError("call group_by() before having()")
-        return self._with(_having=(*self._having, *conditions))
+        return self._with(_having=(*self._having, *checked(conditions)))
 
     # Running it
 
@@ -589,22 +591,22 @@ class BaseQuery[T]:
             return bool(await self._at_most(1))  # A page of these depends on the values.
         return bool(await self._at_most(1, columns=[sa.true()]))
 
-    async def sum(self, value: sa.ColumnElement[Any]) -> Any:  # noqa: ANN401
+    async def sum(self, value: Any) -> Any:  # noqa: ANN401
         """The sum of a value, which is 0 if there are no results."""
         total = await self._aggregate(value, sa.func.sum(sa.column("value")))
         if total is None:
             return timedelta() if isinstance(value.type, sa.Interval) else 0
         return total
 
-    async def min(self, value: sa.ColumnElement[Any]) -> Any:  # noqa: ANN401
+    async def min(self, value: Any) -> Any:  # noqa: ANN401
         """The lowest value, or `None` if there is none."""
         return await self._aggregate(value, sa.func.min(sa.column("value")))
 
-    async def max(self, value: sa.ColumnElement[Any]) -> Any:  # noqa: ANN401
+    async def max(self, value: Any) -> Any:  # noqa: ANN401
         """The highest value, or `None` if there is none."""
         return await self._aggregate(value, sa.func.max(sa.column("value")))
 
-    async def average(self, value: sa.ColumnElement[Any]) -> Decimal | float | None:
+    async def average(self, value: Any) -> Decimal | float | None:  # noqa: ANN401
         """The average of a value, or `None` if there is none."""
         result: Decimal | float | None = await self._aggregate(value, sa.func.avg(sa.column("value")))
         return result
@@ -823,7 +825,7 @@ class RecordQuery[T](BaseQuery[T]):
 class Query[T](BaseQuery[T]):
     """A query for documents, or for values taken from them::
 
-    await session.query(Order).where(o.total > 100).order_by(o.placed_at.desc()).limit(10).to_list()
+    await session.query(Order).where(o.total > 100).order_by(desc(o.placed_at)).limit(10).to_list()
     """
 
     def __init__(self, reader: Reader, model: type[BaseModel]) -> None:
@@ -842,7 +844,7 @@ class Query[T](BaseQuery[T]):
     def from_self(self) -> Self:
         """Treat what this query finds as all there is, so that later calls apply to that::
 
-            latest = session.query(Order).order_by(o.placed_at.desc()).limit(10).from_self()
+            latest = session.query(Order).order_by(desc(o.placed_at)).limit(10).from_self()
             await latest.where(o.total > 100).order_by(o.total).to_list()
 
         The results keep their order, unless you give them another one.
@@ -877,7 +879,7 @@ class Query[T](BaseQuery[T]):
     async def page_after(self, cursor: str | None, size: int) -> CursorPage[T]:
         """The results after those of another page, or the first ones without a cursor::
 
-            query = session.query(Order).order_by(o.placed_at.desc(), o.id)
+            query = session.query(Order).order_by(desc(o.placed_at), o.id)
             page = await query.page_after(None, size=50)
             page = await query.page_after(page.next_cursor, size=50)
 
@@ -910,7 +912,7 @@ class Query[T](BaseQuery[T]):
             next_cursor=order.write(rows[-1][-width:], serializer) if has_more else None,
         )
 
-    def join(self, other: type[BaseModel] | Fields | Selection | RecordQuery[Any], *on: Predicate) -> Self:
+    def join(self, other: object, *on: Criterion) -> Self:
         """Combine each document with every document of another type for which all of these conditions are met::
 
             session.query(Customer).join(Order, o.customer_id == c.id).select(c, o)
@@ -927,7 +929,7 @@ class Query[T](BaseQuery[T]):
         """
         return self._joining(other, on, outer=False)
 
-    def outer_join(self, other: type[BaseModel] | Fields | Selection | RecordQuery[Any], *on: Predicate) -> Self:
+    def outer_join(self, other: object, *on: Criterion) -> Self:
         """Like `join`, but keep documents without a counterpart. The fields of the counterpart are `None` then."""
         return self._joining(other, on, outer=True)
 
@@ -941,10 +943,9 @@ class Query[T](BaseQuery[T]):
                 return not join.outer
         return super()._always_has(alias, owner)
 
-    def _joining(
-        self, other: type[BaseModel] | Fields | Selection | RecordQuery[Any], on: tuple[Predicate, ...], *, outer: bool
-    ) -> Self:
+    def _joining(self, other: object, on: tuple[Criterion, ...], *, outer: bool) -> Self:
         self._require_unpaged("join")
+        on = checked(on)
         items = other._source if isinstance(other, Field | Fields | Items | Entries | Cases) else None
         if items is not None:
             alias = alias_of(cast("Field | Fields | Items | Entries | Cases", other))
@@ -983,9 +984,9 @@ class Query[T](BaseQuery[T]):
         self,
         model: type[M],
         into: list[M] | dict[Any, M] | defaultdict[Any, list[M]],
-        *conditions: Predicate,
-        on: Selection,
-        key: Selection | None = None,
+        *conditions: Criterion,
+        on: object,
+        key: object = None,
     ) -> Self:
         """Also load the documents that the results refer to, each of them once::
 
@@ -1006,7 +1007,7 @@ class Query[T](BaseQuery[T]):
         key = other if key is None else key
         if not isinstance(on, Field | Items) or not isinstance(key, Field):
             raise ConfigurationError("include() needs a field, or a list of values, that tells which documents belong")
-        return self._with(_includes=(*self._includes, _Include(model, into, on, key, conditions)))
+        return self._with(_includes=(*self._includes, _Include(model, into, on, key, checked(conditions))))
 
     @property
     def _of_many_tenants(self) -> bool:
@@ -1075,11 +1076,11 @@ class Query[T](BaseQuery[T]):
                 include.into[value] = related
 
     @override
-    def select(self, *values: Selection) -> Query[Any]:
+    def select(self, *values: object) -> Query[Any]:
         return cast("Query[Any]", super().select(*values))
 
     @override
-    def select_as[R](self, factory: Callable[..., R], **values: Selection) -> Query[R]:
+    def select_as[R](self, factory: Callable[..., R], **values: object) -> Query[R]:
         return cast("Query[R]", super().select_as(factory, **values))
 
     def with_id(self, document_id: DocumentId) -> Self:
@@ -1176,7 +1177,7 @@ class Query[T](BaseQuery[T]):
 
     async def vector_search(
         self,
-        embedding: Items,
+        embedding: Any,  # noqa: ANN401
         vector: Iterable[float],
         *,
         limit: int = 10,
@@ -1204,7 +1205,7 @@ class Query[T](BaseQuery[T]):
     async def hybrid_search(
         self,
         match: TextMatch,
-        embedding: Items,
+        embedding: Any,  # noqa: ANN401
         vector: Iterable[float],
         *,
         limit: int = 10,

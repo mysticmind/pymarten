@@ -131,7 +131,7 @@ from pymarten.events.tenant_migration import (
 )
 from pymarten.events.vectors import Embedder, VectorProjection, VectorTextMatch
 from pymarten.events.write_cache import AggregateKey, AggregateWriteCache, CachedAggregate, RecentlyUsedAggregates
-from pymarten.expressions import each, fields
+from pymarten.expressions import asc, col, desc, each, fields, not_
 from pymarten.listeners import ChangeListener, ChangeSet, DeletedDocument, SessionListener
 from pymarten.metadata import Metadata
 from pymarten.naming import nested_event_alias
@@ -367,13 +367,17 @@ __all__ = [
     "WaitOutcome",
     "WrongDatabaseError",
     "applies",
+    "asc",
     "binary_event",
+    "col",
+    "desc",
     "each",
     "fields",
     "has_tag",
     "json_names",
     "natural_key_source",
     "nested_event_alias",
+    "not_",
     "projects",
     "spatial",
     "text_search",

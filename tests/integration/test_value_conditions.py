@@ -7,8 +7,9 @@ from uuid import UUID, uuid4
 import pytest
 from pydantic import BaseModel, RootModel
 
-from pymarten import AutoCreate, DocumentStore, StoreOptions, fields
+from pymarten import AutoCreate, DocumentStore, StoreOptions
 from tests.database import MartenDatabases
+from tests.loose import fields
 
 CUSTOM = "LinqTests.where_clause_custom_store_regressions"
 PER_STORE = "LinqTests.Bug_6336_value_type_registration_is_per_store"

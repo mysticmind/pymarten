@@ -25,11 +25,11 @@ from pymarten import (
     NoDocumentError,
     Query,
     StoreOptions,
-    fields,
 )
 from pymarten.documents.query import table_clause
 from tests.compliance.widgets import Gadget, Widget, persist, persist_five
 from tests.database import MartenDatabases
+from tests.loose import fields
 
 SUITE = "DocumentQueryCompliance"
 w = fields(Widget)

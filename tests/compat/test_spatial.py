@@ -5,10 +5,11 @@ from uuid import uuid4
 import psycopg
 from pydantic import BaseModel
 
-from pymarten import AutoCreate, DocumentStore, SpatialIndex, StoreOptions, fields, spatial
+from pymarten import AutoCreate, DocumentStore, SpatialIndex, StoreOptions, spatial
 from pymarten.geometry import Geometry, LineString, MultiPoint, MultiPolygon, Point, Polygon
 from tests.compat.bridge import DotnetMarten
 from tests.database import MartenDatabases
+from tests.loose import fields
 
 
 class Landmark(BaseModel):

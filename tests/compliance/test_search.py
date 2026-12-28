@@ -26,13 +26,13 @@ from pymarten import (
     TenancyStyle,
     TextSearch,
     TextWeight,
-    fields,
     text_search,
 )
 from pymarten.documents.indexes import DocumentIndex
 from pymarten.documents.query import table_clause
 from tests.compliance.widgets import persist
 from tests.database import MartenDatabases
+from tests.loose import fields
 
 
 class Author(BaseModel):

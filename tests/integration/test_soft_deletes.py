@@ -7,8 +7,9 @@ from uuid import UUID, uuid4
 import pytest
 from pydantic import BaseModel, Field
 
-from pymarten import AutoCreate, DocumentStore, Int64, Metadata, StoreOptions, TenancyStyle, fields
+from pymarten import AutoCreate, DocumentStore, Int64, Metadata, StoreOptions, TenancyStyle
 from tests.database import MartenDatabases
+from tests.loose import fields
 
 
 class Person(BaseModel):

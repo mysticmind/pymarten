@@ -26,10 +26,9 @@ from pymarten import (
     NoDocumentError,
     StoreOptions,
     TenancyStyle,
-    each,
-    fields,
 )
 from tests.database import MartenDatabases
+from tests.loose import each, fields
 
 STREAMING = "DocumentDbTests.streaming_json_results"
 PAGING = "DocumentDbTests.cursor_paging_tests"

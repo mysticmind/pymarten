@@ -7,8 +7,9 @@ import pytest
 from pydantic import BaseModel
 from sqlalchemy import func
 
-from pymarten import AutoCreate, DocumentStore, QuerySession, StoreOptions, each, fields
+from pymarten import AutoCreate, DocumentStore, QuerySession, StoreOptions
 from tests.database import MartenDatabases
+from tests.loose import each, fields
 
 COUNTS = "LinqTests.paging_regressions"
 PAGES = "LinqTests.statistics_and_paged_list"

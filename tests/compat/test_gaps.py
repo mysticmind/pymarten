@@ -8,9 +8,10 @@ import pytest
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel
 
-from pymarten import AutoCreate, DocumentStore, StoreOptions, fields
+from pymarten import AutoCreate, DocumentStore, StoreOptions
 from tests.compat.bridge import DotnetMarten
 from tests.database import MartenDatabases
+from tests.loose import fields
 
 
 class BasinItem(BaseModel):

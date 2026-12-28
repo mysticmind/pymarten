@@ -29,7 +29,7 @@ from pymarten.documents.changes import (
     referring_last,
     writes,
 )
-from pymarten.documents.expressions import Predicate
+from pymarten.documents.expressions import Criterion
 from pymarten.documents.indexes import VectorDistance
 from pymarten.documents.mapping import Concurrency
 from pymarten.documents.patching import Patch
@@ -485,7 +485,7 @@ class DocumentSession(QuerySession):
         self._tracker.forget(deletion.model, deletion.id)
 
     def delete_where(
-        self, model: type[BaseModel], *conditions: Predicate, tenants: Tenants = SessionTenant.OWN
+        self, model: type[BaseModel], *conditions: Criterion, tenants: Tenants = SessionTenant.OWN
     ) -> None:
         """Delete every document that meets all of these conditions.
 
@@ -494,7 +494,7 @@ class DocumentSession(QuerySession):
         self._where(self._about(model, tenants), model, conditions, Deletion.DELETE)
 
     def hard_delete_where(
-        self, model: type[BaseModel], *conditions: Predicate, tenants: Tenants = SessionTenant.OWN
+        self, model: type[BaseModel], *conditions: Criterion, tenants: Tenants = SessionTenant.OWN
     ) -> None:
         """Remove every document that meets all of these conditions, including those that are soft-deleted.
 
@@ -505,7 +505,7 @@ class DocumentSession(QuerySession):
         self._where(query.include_deleted() if soft_deleted else query, model, conditions, Deletion.HARD_DELETE)
 
     def undo_delete_where(
-        self, model: type[BaseModel], *conditions: Predicate, tenants: Tenants = SessionTenant.OWN
+        self, model: type[BaseModel], *conditions: Criterion, tenants: Tenants = SessionTenant.OWN
     ) -> None:
         """Bring back soft-deleted documents that meet all of these conditions. For `tenants`, see `delete_where`."""
         self._where(self._about(model, tenants).only_deleted(), model, conditions, Deletion.UNDO_DELETE)
@@ -519,7 +519,7 @@ class DocumentSession(QuerySession):
         return self._patch(model, self.query(model).with_id(document_id))
 
     def patch_where[T: BaseModel](
-        self, model: type[T], *conditions: Predicate, tenants: Tenants = SessionTenant.OWN
+        self, model: type[T], *conditions: Criterion, tenants: Tenants = SessionTenant.OWN
     ) -> Patch[T]:
         """Change parts of every document that meets all of these conditions. For `tenants`, see `delete_where`."""
         return self._patch(model, self._about(model, tenants).where(*_required(conditions)))
@@ -551,7 +551,7 @@ class DocumentSession(QuerySession):
                 listener.document_added(change.document)
 
     def _where(
-        self, query: Query[Any], model: type[BaseModel], conditions: tuple[Predicate, ...], deletion: Deletion
+        self, query: Query[Any], model: type[BaseModel], conditions: tuple[Criterion, ...], deletion: Deletion
     ) -> None:
         self._changes.add(DeleteWhere(query.where(*_required(conditions)), model, deletion))
 
@@ -1034,7 +1034,7 @@ class SubscriptionSession(ProjectionSession):
             await session.finish(connection)
 
 
-def _required(conditions: tuple[Predicate, ...]) -> tuple[Predicate, ...]:
+def _required(conditions: tuple[Criterion, ...]) -> tuple[Criterion, ...]:
     if not conditions:
         raise ConfigurationError("give at least one condition; use sqlalchemy.true() for every document")
     return conditions

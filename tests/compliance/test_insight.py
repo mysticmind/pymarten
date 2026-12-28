@@ -31,11 +31,11 @@ from pymarten import (
     SubscriptionSession,
     TenancyStyle,
     applies,
-    fields,
     projects,
 )
 from tests.compliance.tagging import ports
 from tests.database import MartenDatabases
+from tests.loose import fields
 
 STATS, EXPLORER, REGISTRATION = "AggregateStreamStats", "EventStoreExplorer", "EventProjectionRegistration"
 CREATES = StoreOptions(auto_create=AutoCreate.CREATE_ONLY)

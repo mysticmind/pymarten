@@ -1,32 +1,72 @@
-"""The fields that queries can use."""
+"""What queries are made of: the fields of models, and functions for them.
+
+Type checkers and editors take ``c = fields(Customer)`` for a `Customer`, so that they know its fields. They also take
+``c.name`` for its `str`. For what a field can do and a `str` cannot, there are `desc`, `asc` and `not_`, as in
+SQLAlchemy, and `col` for the rest, as in SQLModel::
+
+    c = fields(Customer)
+    session.query(Customer).where(c.age >= 18, col(c.city).in_(["Pune", "Chennai"])).order_by(desc(c.name))
+"""
 
 import re
+from collections.abc import Iterable
 from typing import Any, cast
 
+import sqlalchemy as sa
 from pydantic import BaseModel
 
-from pymarten.documents.expressions import DOCUMENT, EACH, Fields, Items
+from pymarten.documents.expressions import DOCUMENT, EACH, Criterion, Fields, Items, checked
 from pymarten.errors import ConfigurationError
 from pymarten.events.expressions import RECORDS
 from pymarten.events.model import Event, StreamState
 
 
-def fields(model: type[BaseModel | Event[Any] | StreamState], *, alias: str | None = None) -> Any:  # noqa: ANN401
+def fields[M: BaseModel | Event[Any] | StreamState](model: type[M], *, alias: str | None = None) -> M:
     """The fields of a document or event type, or of `Event` or `StreamState`, for use in queries.
 
     With an `alias`, they are those of a document type that is joined under this name.
+
+    The result is not really such an object, but has the same fields. So editors can suggest them.
     """
     if model in RECORDS:
         if alias is not None:
             raise ConfigurationError("events and streams cannot be joined, so they need no alias")
-        return RECORDS[model]
+        return cast("M", RECORDS[model])
     if alias is not None:
         _check_alias(alias)
-    model = cast("type[BaseModel]", model)
-    return Fields(alias or DOCUMENT, model, (), model)
+    document = cast("type[BaseModel]", model)
+    return cast("M", Fields(alias or DOCUMENT, document, (), document))
 
 
-def each(items: Any, *, alias: str | None = None) -> Any:  # noqa: ANN401
+def col(field: object) -> Any:  # noqa: ANN401
+    """The same field, for type checkers that should allow everything that a query can do with it::
+
+    col(c.city).in_(["Pune", "Chennai"])
+    col(c.address).city == "Pune"  # when `address` can be `None`
+    col(c.payment).is_type(Card)
+    """
+    return field
+
+
+def asc(field: object) -> sa.ColumnElement[Any]:
+    """Sort by this from the lowest to the highest. That is the default."""
+    return cast("sa.ColumnElement[Any]", col(field).asc())
+
+
+def desc(field: object) -> sa.ColumnElement[Any]:
+    """Sort by this from the highest to the lowest::
+
+    session.query(Customer).order_by(desc(c.joined))
+    """
+    return cast("sa.ColumnElement[Any]", col(field).desc())
+
+
+def not_(condition: Criterion) -> sa.ColumnElement[bool]:
+    """The opposite of a condition, like ``~``, which type checkers do not like for a field that is a `bool`."""
+    return cast("sa.ColumnElement[bool]", ~checked([condition])[0])
+
+
+def each[T](items: Iterable[T] | None, *, alias: str | None = None) -> T:
     """Stands for each item of a list in a document, once a query joins it::
 
         line = each(o.lines)
@@ -38,7 +78,7 @@ def each(items: Any, *, alias: str | None = None) -> Any:  # noqa: ANN401
         raise ConfigurationError("each() needs a list in a document, such as fields(Order).lines")
     if alias is not None:
         _check_alias(alias)
-    return items.each(alias)
+    return cast("T", items.each(alias))
 
 
 def _check_alias(alias: str) -> None:

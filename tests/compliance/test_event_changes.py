@@ -18,10 +18,10 @@ from pymarten import (
     StoreOptions,
     StreamIdentity,
     TenancyStyle,
-    fields,
 )
 from pymarten.errors import StreamId
 from tests.database import MartenDatabases
+from tests.loose import fields
 
 MASKED = "*****"
 e = fields(Event)

@@ -10,8 +10,9 @@ from uuid import UUID, uuid4
 import pytest
 from pydantic import BaseModel, RootModel
 
-from pymarten import AutoCreate, DocumentStore, EnumStorage, JsonOptions, StoreOptions, fields
+from pymarten import AutoCreate, DocumentStore, EnumStorage, JsonOptions, StoreOptions
 from tests.database import MartenDatabases
+from tests.loose import fields
 
 
 class Kind(IntEnum):

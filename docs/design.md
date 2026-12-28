@@ -579,8 +579,8 @@ o = fields(Order)
 orders = await (
     session.query(Order)
     .where(o.total > 100, o.customer.city == "Chennai")
-    .where(o.status.in_(["paid", "shipped"]))
-    .order_by(o.placed_at.desc())
+    .where(col(o.status).in_(["paid", "shipped"]))
+    .order_by(desc(o.placed_at))
     .limit(20)
     .to_list()
 )
@@ -588,8 +588,13 @@ orders = await (
 
 LINQ syntax is not ported, because Python has no expression trees. The goal is the same query capability and results.
 
-Python itself evaluates `and`, `or`, `not` and `in`, which would silently drop part of a query. Conditions refuse them;
-use `&`, `|`, `~` and `in_()`.
+Type checkers and editors take `fields(Order)` for an `Order`, so they know its fields, without generated code or a plugin.
+They take `o.status` for a `str`, which has no `desc()` or `in_()`. Two known idioms fill the gap: the functions `desc`,
+`asc` and `not_` of SQLAlchemy, and the `col(field)` of SQLModel, which allows every method of a field. A condition has the type `bool`
+then, so signatures accept that, but a real `True` or `False` is refused when the query is built.
+
+Python itself evaluates `and`, `or`, `not`, `in` and `is`, which would silently drop part of a query. Conditions refuse
+them; use `&`, `|`, `not_()`, `in_()` and `is_(None)`.
 
 Raw SQL is fully supported through template strings, which send values as parameters:
 

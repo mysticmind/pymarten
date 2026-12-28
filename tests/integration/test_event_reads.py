@@ -21,10 +21,10 @@ from pymarten import (
     StreamIdentity,
     TenancyStyle,
     applies,
-    fields,
 )
 from pymarten.events.registry import EventRegistry
 from tests.database import MartenDatabases
+from tests.loose import fields
 
 type MakeStore = Callable[..., DocumentStore]
 

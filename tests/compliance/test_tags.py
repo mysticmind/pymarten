@@ -30,7 +30,6 @@ from pymarten import (
     TagQuery,
     TenancyStyle,
     applies,
-    fields,
     has_tag,
 )
 from tests.compliance.tagging import (
@@ -50,6 +49,7 @@ from tests.compliance.tagging import (
     ports,
     tagged,
 )
+from tests.loose import fields
 
 MAIN = "DcbTagQueryAndConsistency"
 e = fields(Event)

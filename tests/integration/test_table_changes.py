@@ -22,9 +22,9 @@ from pymarten import (
     NgramIndex,
     StoreOptions,
     TextWeight,
-    fields,
 )
 from tests.database import MartenDatabases
+from tests.loose import fields
 
 SCHEMA = "DocumentDbTests.schema_migration_regressions"
 INDEXES = "DocumentDbTests.index_regressions"

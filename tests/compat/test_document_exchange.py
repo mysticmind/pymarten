@@ -19,10 +19,10 @@ from pymarten import (
     Index,
     Int64,
     StoreOptions,
-    fields,
 )
 from tests.compat.bridge import DotnetMarten
 from tests.database import MartenDatabases
+from tests.loose import fields
 
 
 class Priority(IntEnum):

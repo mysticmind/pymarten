@@ -15,9 +15,9 @@ from pymarten import (
     JsonOptions,
     ListPartitions,
     StoreOptions,
-    fields,
 )
 from tests.database import MartenDatabases
+from tests.loose import fields
 
 
 class Mood(Enum):

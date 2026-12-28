@@ -14,8 +14,9 @@ import pytest
 from pydantic import BaseModel
 from sqlalchemy import func
 
-from pymarten import AutoCreate, Casing, DocumentStore, EnumStorage, JsonOptions, StoreOptions, each, fields
+from pymarten import AutoCreate, Casing, DocumentStore, EnumStorage, JsonOptions, StoreOptions
 from tests.database import MartenDatabases
+from tests.loose import each, fields
 
 GROUPED, SORT = "LinqTests.grouped_projection_ordering", "LinqTests.ordering_regressions"
 NESTED, AGAINST = "LinqTests.Bug_5549_nested_any_containment_locator", "LinqTests.query_against_child_collections"

@@ -22,10 +22,10 @@ from pymarten import (
     StoreOptions,
     StreamState,
     applies,
-    fields,
 )
 from pymarten.errors import StreamId
 from tests.database import MartenDatabases
+from tests.loose import fields
 
 EVENTS = "EventSourcingTests"
 SAMPLES = f"{EVENTS}.read_only_event_store_samples"

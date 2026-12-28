@@ -10,8 +10,9 @@ import pytest
 from pydantic import BaseModel
 from sqlalchemy import func
 
-from pymarten import AutoCreate, DocumentStore, EnumStorage, JsonOptions, QuerySession, StoreOptions, fields
+from pymarten import AutoCreate, DocumentStore, EnumStorage, JsonOptions, QuerySession, StoreOptions
 from tests.database import MartenDatabases
+from tests.loose import fields
 
 STRINGS = "LinqTests.string_filtering"
 SUMS = "LinqTests.aggregate_functions"

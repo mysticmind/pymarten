@@ -16,10 +16,9 @@ from pymarten import (
     MultipleDocumentsError,
     NoDocumentError,
     StoreOptions,
-    each,
-    fields,
 )
 from tests.database import MartenDatabases
+from tests.loose import each, fields
 
 
 def marks(group: str, *names: str) -> pytest.MarkDecorator:

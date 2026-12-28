@@ -18,10 +18,10 @@ from pymarten import (
     ForeignKey,
     StoreOptions,
     TenancyStyle,
-    fields,
 )
 from tests.compliance.widgets import persist
 from tests.database import MartenDatabases
+from tests.loose import fields
 
 
 def compliance(*names: str) -> pytest.MarkDecorator:

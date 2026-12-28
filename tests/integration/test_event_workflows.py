@@ -28,12 +28,12 @@ from pymarten import (
     TagStorage,
     TenancyStyle,
     applies,
-    fields,
 )
 from pymarten.errors import SchemaMismatchError, StreamId, StreamVersionError
 from pymarten.events.bulk import NewStream
 from pymarten.options import Casing
 from tests.database import MartenDatabases
+from tests.loose import fields
 
 EVENTS = "EventSourcingTests"
 CONFLICTS = f"{EVENTS}.dcb_diagnostics_across_storage_modes"

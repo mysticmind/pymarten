@@ -7,8 +7,9 @@ from uuid import uuid4
 import pytest
 from pydantic import BaseModel
 
-from pymarten import AutoCreate, Casing, DocumentSession, DocumentStore, Int64, JsonOptions, StoreOptions, fields
+from pymarten import AutoCreate, Casing, DocumentSession, DocumentStore, Int64, JsonOptions, StoreOptions
 from tests.database import MartenDatabases
+from tests.loose import fields
 
 EXPRESSIONS = "PatchingTests.PatchExpressionTests"
 REGRESSIONS = "PatchingTests.patching_regressions"

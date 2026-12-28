@@ -6,7 +6,7 @@ import sqlalchemy as sa
 from pydantic import BaseModel
 from sqlalchemy.sql.compiler import SQLCompiler
 
-from pymarten.documents.expressions import Cases, Condition, Expression, Field, Fields, whole
+from pymarten.documents.expressions import Condition, Expression, Field, whole
 from pymarten.documents.indexes import SpatialType
 
 
@@ -69,7 +69,7 @@ class Spatial:
         return _Shape(self._field, kind)
 
 
-def spatial(field: Fields | Cases, kind: SpatialType = SpatialType.GEOGRAPHY) -> Spatial:
+def spatial(field: object, kind: SpatialType = SpatialType.GEOGRAPHY) -> Spatial:
     """Ask where the shape in a field is, such as a `Point`::
 
         here = Point.at(-122.33, 47.61)

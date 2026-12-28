@@ -7,8 +7,9 @@ from uuid import UUID, uuid4
 import pytest
 from pydantic import BaseModel, Field, RootModel
 
-from pymarten import AutoCreate, DocumentStore, Query, QuerySession, StoreOptions, fields
+from pymarten import AutoCreate, DocumentStore, Query, QuerySession, StoreOptions
 from tests.database import MartenDatabases
+from tests.loose import fields
 
 INCLUDES = "ValueTypeTests.include_usage"
 PAGES = "ValueTypeTests.cursor_paging_with_value_type_ids"

@@ -30,10 +30,10 @@ from pymarten import (
     TenancyStyle,
     TenantIdStyle,
     applies,
-    fields,
     text_search,
 )
 from tests.database import MartenDatabases
+from tests.loose import fields
 
 PROJECT = "DocumentDbTests"
 

@@ -21,10 +21,10 @@ from pymarten import (
     TenancyStyle,
     TextSearch,
     TextWeight,
-    fields,
     text_search,
 )
 from tests.compat.test_migrations import Schemas, schemas
+from tests.loose import fields
 
 __all__ = ["schemas"]
 

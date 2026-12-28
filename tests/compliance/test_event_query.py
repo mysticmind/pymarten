@@ -29,10 +29,10 @@ from pymarten import (
     TenancyStyle,
     UnknownEventTypeError,
     applies,
-    fields,
 )
 from pymarten.errors import StreamId
 from tests.database import MartenDatabases
+from tests.loose import fields
 
 
 def event_query(*names: str) -> pytest.MarkDecorator:

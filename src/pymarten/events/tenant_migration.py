@@ -13,7 +13,7 @@ from psycopg.rows import dict_row
 from pymarten.errors import ConfigurationError, EventMigrationError
 from pymarten.events.high_water import HIGH_WATER_MARK
 from pymarten.events.model import Event, StreamState
-from pymarten.expressions import fields
+from pymarten.expressions import col, fields
 from pymarten.liveness import OwnConnection
 from pymarten.options import TenancyStyle
 from pymarten.schema.creation import table_exists
@@ -197,7 +197,7 @@ class ConjoinedToPartitionedMigration:
             while page:
                 for each in page:
                     yield each
-                page = await query.where(stream.id > page[-1].id).limit(self._batch_size).to_list()
+                page = await query.where(col(stream.id) > page[-1].id).limit(self._batch_size).to_list()
 
     async def _events(self, tenant: str) -> AsyncGenerator[Event[Any]]:
         event = fields(Event)

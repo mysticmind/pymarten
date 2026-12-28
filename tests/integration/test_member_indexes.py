@@ -8,8 +8,9 @@ import psycopg
 import pytest
 from pydantic import BaseModel
 
-from pymarten import AutoCreate, Casing, DocumentStore, GinIndex, JsonOptions, StoreOptions, fields
+from pymarten import AutoCreate, Casing, DocumentStore, GinIndex, JsonOptions, StoreOptions
 from tests.database import MartenDatabases
+from tests.loose import fields
 
 
 class Line(BaseModel):

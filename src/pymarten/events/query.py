@@ -9,7 +9,7 @@ from psycopg import sql
 from pydantic import BaseModel
 
 from pymarten.documents.expressions import DOCUMENT, Predicate, RecordSource
-from pymarten.documents.query import Counterpart, Reader, RecordQuery, Selection, Source
+from pymarten.documents.query import Counterpart, Reader, RecordQuery, Source
 from pymarten.errors import ConfigurationError, StreamId
 from pymarten.events.context import EventStoreContext
 from pymarten.events.expressions import RECORDS
@@ -99,7 +99,7 @@ class EventQuery[T](_StoreQuery[T]):
         self._with_tags = False
 
     @override
-    def select(self, *values: Selection) -> EventQuery[Any]:
+    def select(self, *values: object) -> EventQuery[Any]:
         return cast("EventQuery[Any]", super().select(*values))
 
     def of_types(self, *event_types: type[BaseModel]) -> Self:

@@ -28,11 +28,11 @@ from pymarten import (
     StreamIdentity,
     TenancyStyle,
     applies,
-    fields,
     projects,
 )
 from pymarten.errors import StreamId
 from tests.database import MartenDatabases
+from tests.loose import fields
 
 EVENTS = "EventSourcingTests"
 GROUPS = "multi_stream_projections_should_work"
