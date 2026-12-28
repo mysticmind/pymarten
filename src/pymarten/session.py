@@ -1,6 +1,6 @@
 """Sessions: the unit of work."""
 
-from collections.abc import Awaitable, Callable, Collection, Iterable, Sequence
+from collections.abc import AsyncGenerator, Awaitable, Callable, Collection, Iterable, Sequence
 from dataclasses import replace
 from datetime import timedelta
 from enum import Enum
@@ -37,7 +37,7 @@ from pymarten.documents.query import DocumentMetadata, Query, Reader, TenantScop
 from pymarten.documents.rows import RowQuery, is_condition, with_tables
 from pymarten.documents.storage import DocumentId, DocumentStorage, check_id, known_version, show_deleted
 from pymarten.documents.tracking import Tracker, Tracking
-from pymarten.errors import ConfigurationError, StreamId
+from pymarten.errors import ConcurrencyError, ConfigurationError, StreamId
 from pymarten.events.context import EventStoreContext
 from pymarten.events.model import Event, NewEvent, PendingAppend
 from pymarten.events.operations import EventStore, QueryEventStore
@@ -89,6 +89,7 @@ class QuerySession:
         self._reader = Reader(storage, connection, tenant_id, self._loaded, scope, self._tracker)
         self._events = QueryEventStore(context, connection, self._reader.untracked, self)
         self._context = context
+        self._readers: dict[str, QuerySession] = {}
 
     @property
     def tenant_id(self) -> str:
@@ -122,7 +123,11 @@ class QuerySession:
 
     def for_stored_tenant(self, tenant: str) -> QuerySession:
         """The same for a tenant that has data in this database, so that this needs no check."""
-        return QuerySession(self._context, self._reader.storage, self._connection, tenant, listeners=self._listeners)
+        if tenant not in self._readers:
+            self._readers[tenant] = QuerySession(
+                self._context, self._reader.storage, self._connection, tenant, listeners=self._listeners
+            )
+        return self._readers[tenant]
 
     async def load[T: BaseModel](self, model: type[T], document_id: DocumentId) -> T | None:
         """A document by its id, or `None` if there is none.
@@ -267,6 +272,36 @@ class QuerySession:
         return await RowQuery(self._reader, types if isinstance(types, tuple) else (types,), query).fetch(
             bare=not isinstance(types, tuple)
         )
+
+    @overload
+    def stream_rows[A](self, types: type[A], query: Template, batch_size: int = 1000) -> AsyncGenerator[A]: ...
+    @overload
+    def stream_rows[A](
+        self, types: tuple[type[A]], query: Template, batch_size: int = 1000
+    ) -> AsyncGenerator[tuple[A]]: ...
+    @overload
+    def stream_rows[A, B](
+        self, types: tuple[type[A], type[B]], query: Template, batch_size: int = 1000
+    ) -> AsyncGenerator[tuple[A, B]]: ...
+    @overload
+    def stream_rows[A, B, C](
+        self, types: tuple[type[A], type[B], type[C]], query: Template, batch_size: int = 1000
+    ) -> AsyncGenerator[tuple[A, B, C]]: ...
+    @overload
+    def stream_rows(
+        self, types: tuple[Any, ...], query: Template, batch_size: int = 1000
+    ) -> AsyncGenerator[tuple[Any, ...]]: ...
+    def stream_rows(self, types: Any, query: Template, batch_size: int = 1000) -> AsyncGenerator[Any]:
+        """Like `query_rows`, but while more rows are still being read, so that not all have to be in memory::
+
+            async for customer, total in session.stream_rows((Customer, Decimal), t"select {Customer:c}, ..."):
+                ...
+
+        As with `Query.stream`, this uses a connection until the loop ends. The query has to be a ``select``.
+        """
+        is_tuple = isinstance(types, tuple)
+        rows = RowQuery(self._reader, types if is_tuple else (types,), query)
+        return rows.stream(batch_size, bare=not is_tuple)
 
     async def vector_projection_search(
         self,
@@ -601,7 +636,7 @@ class DocumentSession(QuerySession):
     async def save_changes(self) -> None:
         """Write every pending change in one transaction, and bring inline snapshots up to date in it.
 
-        If it fails, nothing is written and the changes stay.
+        If it fails, nothing is written and the changes stay. That is a `ConcurrencyError` if another save was faster.
         """
         if self._connection.is_batching:
             raise ConfigurationError("a batch is for reading, so save the session after it")
@@ -610,6 +645,8 @@ class DocumentSession(QuerySession):
         except psycopg.Error as error:
             if is_disconnected(error):
                 await self._connection.recover()  # Or the next save would fail as well.
+            if isinstance(error, psycopg.errors.SerializationFailure):
+                raise ConcurrencyError("Another save changed what this session has read or written.") from error
             raise
 
     async def _save_changes(self) -> None:

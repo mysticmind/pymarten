@@ -1,6 +1,7 @@
 """Whole queries in SQL, with documents, JSON and values in the result."""
 
 from collections.abc import AsyncIterator
+from contextlib import aclosing
 from enum import Enum
 from uuid import uuid4
 
@@ -114,3 +115,52 @@ async def test_wrong_types(store: DocumentStore) -> None:
             await session.query_rows(int, t"select 1, 2")
         with pytest.raises(ConfigurationError, match="Player is selected, but not at its place"):
             await session.query_rows((int, Details), t"select 1, {Player:p} from {Player} p")
+
+
+@pytest.mark.baseline(
+    f"{TESTS}.can_async_stream_multiple_documents_and_scalar",
+    "DocumentDbTests.querying_regressions.can_stream_bytea_scalar",
+)
+async def test_streams(store: DocumentStore) -> None:
+    query = t"""
+        select {Player:p}, {Details:d}, count(*) over () from {Player} p left join {Details} d on d.id = p.id
+        where p.id > {1} order by p.name
+    """
+    anne, michael = Player(id=3, name="Anne", version=1), Player(id=2, name="Michael", version=1)
+    expected = [(anne, Details(id=3, detail="hates soap operas"), 2), (michael, Details(id=2, detail="plays chess"), 2)]
+    async with store.query_session() as session:
+        for size in (1, 2, 1000):
+            assert [row async for row in session.stream_rows((Player, Details, int), query, size)] == expected
+        assert [row async for row in session.stream_rows(bytes, t"select {b'a\0b'}::bytea")] == [b"a\0b"]
+        assert [row async for row in session.stream_rows(int, t"select 1 where false")] == []
+
+
+async def test_streams_read_as_much_as_they_need(store: DocumentStore) -> None:
+    schema = store.options.schema
+    async with store.lightweight_session() as session:
+        session.queue_sql(t"create sequence {schema:i}.reads")
+        await session.save_changes()
+    async with store.query_session() as session:
+        counted = t"select nextval({f'{schema}.reads'}::regclass) from generate_series(1, 1000)"
+        async with aclosing(session.stream_rows(int, counted, 5)) as numbers:
+            async for number in numbers:
+                if number == 7:
+                    break
+        assert await session.query_rows(int, t"select last_value from {schema:i}.reads") == [10]
+
+
+async def test_streams_that_cannot_work(store: DocumentStore) -> None:
+    async with store.query_session() as session:
+        with pytest.raises(ConfigurationError, match="the query returns 2 columns, but its types need 1"):
+            [row async for row in session.stream_rows(int, t"select 1, 2")]
+        assert await session.query_rows(int, t"select 1") == [1]
+
+
+async def test_rows_in_a_batch(marten_databases: MartenDatabases) -> None:
+    async with DocumentStore(marten_databases.empty(), StoreOptions()) as store, store.query_session() as session:
+        found = await session.batch(
+            session.query_rows(int, t"select 1"), session.query_rows((int, str), t"select 2, {'x'}")
+        )
+        assert found == ([1], [(2, "x")])
+        with pytest.raises(ConfigurationError, match="returns 2 columns, but its types need 1"):
+            await session.batch(session.query_rows(int, t"select 1, 2"), session.query_rows(int, t"select 1"))

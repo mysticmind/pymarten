@@ -456,3 +456,20 @@ def test_exceptions_from_the_setting_of_the_store() -> None:
         registry.register(Shared, tenancy=TenancyStyle.SINGLE, row_level_security=True)
     registry.register(Shared, tenancy=TenancyStyle.SINGLE)
     assert registry.mapping_for(Shared).tenant_setting is None
+
+
+@pytest.mark.baseline(f"{RESET}.a_failed_reset_does_not_throw_and_does_not_return_the_connection_to_the_pool")
+async def test_a_connection_that_breaks(database: Database, store: DocumentStore) -> None:
+    """The session still ends, and nobody else gets its connection, or the tenant that was set on it."""
+    state = t"select pg_backend_pid(), coalesce(current_setting('app.tenant_id', true), '')"
+    async with store.lightweight_session(tenant="one") as session:
+        await session._connection.begin()
+        [(broken, setting)] = await session.query_rows((int, str), state)
+        assert setting == "one"
+        with psycopg.connect(database.admin, autocommit=True) as connection:
+            connection.execute("select pg_terminate_backend(%s)", (broken,))
+    for tenant in ("two", "three"):
+        async with store.query_session(tenant=tenant) as other:
+            [(pid, setting)] = await other.query_rows((int, str), state)
+            assert pid != broken
+            assert setting == tenant

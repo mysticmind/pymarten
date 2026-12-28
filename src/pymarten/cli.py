@@ -42,7 +42,7 @@ from pymarten.events.projections import AggregateSource
 from pymarten.events.stepping import AggregateStep
 from pymarten.events.subscriptions import Subscription
 from pymarten.health import partitions_of
-from pymarten.naming import type_alias
+from pymarten.naming import aggregate_alias, type_alias
 from pymarten.options import DEFAULT_TENANT, StreamIdentity, TenancyStyle
 from pymarten.schema.storage import MartenStorage
 from pymarten.serialization import JsonSerializer
@@ -686,10 +686,12 @@ async def _query_streams(store: Store, options: Namespace) -> bool:
 
     async def find() -> tuple[list[dict[str, Any]], int]:
         async with _reading(store, options) as (found, session):
-            names = {type_alias(model.__name__): model.__name__ for model in found.documents.models}
+            names = {aggregate_alias(model): model.__name__ for model in found.documents.models}
+            aliases = {name: alias for alias, name in names.items()}
+            wanted = aliases.get(options.aggregate_type) or type_alias(options.aggregate_type or "")
             search = session.events.query_stream_states()
             conditions: _Conditions = [
-                (options.aggregate_type, lambda: _S.aggregate_type == type_alias(options.aggregate_type)),
+                (options.aggregate_type, lambda: _S.aggregate_type == wanted),
                 (options.min_version, lambda: _S.version >= options.min_version),
                 (
                     options.version_above_compacted,

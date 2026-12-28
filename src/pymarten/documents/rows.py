@@ -1,11 +1,12 @@
 """Queries that are entirely SQL of the user."""
 
 import re
-from collections.abc import Callable
+from collections.abc import AsyncGenerator, Callable
 from string.templatelib import Interpolation, Template
 from typing import Any, TypeIs, get_args
+from uuid import uuid4
 
-from psycopg import sql
+from psycopg import AsyncCursor, AsyncServerCursor, sql
 from psycopg.rows import tuple_row
 from psycopg.types.string import TextLoader
 from pydantic import BaseModel, RootModel, TypeAdapter
@@ -15,6 +16,7 @@ from pymarten.errors import ConfigurationError
 from pymarten.events.model import Event, StreamState
 
 type _Read = Callable[[tuple[Any, ...]], Any]
+type _Cursor = AsyncCursor[tuple[Any, ...]] | AsyncServerCursor[tuple[Any, ...]]
 
 
 _CLAUSE = re.compile(
@@ -65,7 +67,7 @@ def is_model(value: object) -> TypeIs[type[BaseModel]]:
 
 
 class RowQuery:
-    """See `QuerySession.query_rows`."""
+    """See `QuerySession.query_rows` and `QuerySession.stream_rows`."""
 
     def __init__(self, reader: Reader, types: tuple[Any, ...], query: Template) -> None:
         self._reader = reader
@@ -76,22 +78,48 @@ class RowQuery:
 
     async def fetch(self, *, bare: bool) -> list[Any]:
         query = await self._translate(self._query)
-        readers = self._readers()
-        width = sum(count for count, _ in readers)
-        results = []
         async with self._reader.connection() as connection, connection.cursor(row_factory=tuple_row) as cursor:
-            for name in ("json", "jsonb"):
-                cursor.adapters.register_loader(name, TextLoader)
-            await cursor.execute(await with_tables(self._reader, query))
-            if (found := len(cursor.description or ())) != width:
-                raise ConfigurationError(f"the query returns {found} columns, but its types need {width}")
-            for row in await cursor.fetchall():
-                values, start = [], 0
-                for count, read in readers:
-                    values.append(read(row[start : start + count]))
-                    start += count
-                results.append(values[0] if bare else tuple(values))
-        return results
+            read = await self._run(cursor, query, bare=bare)
+            rows = await cursor.fetchall()
+            self._check_width(cursor)
+            return [read(row) for row in rows]
+
+    async def stream(self, size: int, *, bare: bool) -> AsyncGenerator[Any]:
+        """Like `fetch`, but reads this many rows at a time."""
+        if self._reader.connection.is_batching:
+            raise ConfigurationError("a batch cannot contain a stream")
+        query = await self._translate(self._query)
+        async with (
+            self._reader.connection() as connection,
+            connection.cursor(f"marten_{uuid4().hex}", row_factory=tuple_row) as cursor,
+        ):
+            read = await self._run(cursor, query, bare=bare)
+            while rows := await cursor.fetchmany(size):
+                for row in rows:
+                    yield read(row)
+
+    def _check_width(self, cursor: _Cursor) -> None:
+        found, width = len(cursor.description or ()), sum(count for count, _ in self._readers())
+        if found != width:
+            raise ConfigurationError(f"the query returns {found} columns, but its types need {width}")
+
+    async def _run(self, cursor: _Cursor, query: Template, *, bare: bool) -> _Read:
+        """Execute the query, and return what makes a result of each row."""
+        readers = self._readers()
+        for name in ("json", "jsonb"):
+            cursor.adapters.register_loader(name, TextLoader)
+        await cursor.execute(await with_tables(self._reader, query))
+        if not self._reader.connection.is_batching:  # There, this is only known once the rows are here.
+            self._check_width(cursor)
+
+        def read_row(row: tuple[Any, ...]) -> Any:  # noqa: ANN401
+            values, start = [], 0
+            for count, read in readers:
+                values.append(read(row[start : start + count]))
+                start += count
+            return values[0] if bare else tuple(values)
+
+        return read_row
 
     async def _translate(self, query: Template) -> Template:
         """Replace the document types with an alias by the columns of a document."""

@@ -25,7 +25,7 @@ from pymarten.events.model import Event, NewEvent, StreamState, SyntheticEvent, 
 from pymarten.events.projections import ProjectionRegistry
 from pymarten.events.registry import EventRegistry
 from pymarten.events.tags import Tag, TagTypes, tag_fields, text_of
-from pymarten.naming import type_alias
+from pymarten.naming import aggregate_alias
 from pymarten.options import StoreOptions, TagStorage, TenancyStyle
 from pymarten.schema.creation import table_exists
 from pymarten.schema.partitions import tenant_sequence
@@ -124,18 +124,23 @@ class EventStoreContext:
     def conjoined(self) -> bool:
         return self.options.tenancy is TenancyStyle.CONJOINED
 
+    def _stream(self) -> sql.Composable:
+        """Finds the stream `s` of an event `e`."""
+        return sql.SQL("from {} s where s.id = e.stream_id and s.is_archived = e.is_archived{}").format(
+            self.table("mt_streams"), sql.SQL(" and s.tenant_id = e.tenant_id" if self.conjoined else "")
+        )
+
+    @property
+    def type_of_stream(self) -> sql.Composable:
+        """An expression for the aggregate type of the stream of an event `e`."""
+        return sql.SQL("(select s.type {})").format(self._stream())
+
     def only_streams_of(self, stream_type: type[BaseModel] | None) -> tuple[sql.Composable, dict[str, str]]:
         """A condition for a query of events `e`, with its parameter, or nothing if streams of all types will do."""
         if stream_type is None:
             return sql.SQL(""), {}
-        condition = sql.SQL(
-            " and exists (select from {streams} s where s.id = e.stream_id and s.is_archived = e.is_archived"
-            " and s.type = %(stream_type)s{tenant})"
-        ).format(
-            streams=self.table("mt_streams"),
-            tenant=sql.SQL(" and s.tenant_id = e.tenant_id" if self.conjoined else ""),
-        )
-        return condition, {"stream_type": type_alias(stream_type.__name__)}
+        condition = sql.SQL(" and exists (select {} and s.type = %(stream_type)s)").format(self._stream())
+        return condition, {"stream_type": aggregate_alias(stream_type)}
 
     def partition_of(self, tenant: str) -> str | None:
         """The tenant, if its events have their own sequence, and projections their own progress for it."""
@@ -258,6 +263,7 @@ class EventStoreContext:
             headers=row["headers"],
             is_archived=row["is_archived"],
             is_skipped=bool(row["is_skipped"]),
+            aggregate_type=row.get("stream_type"),
         )
 
     def describe_stream(self, row: DictRow) -> StreamState:

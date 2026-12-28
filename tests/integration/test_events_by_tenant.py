@@ -3,7 +3,7 @@
 import asyncio
 from collections.abc import AsyncIterator
 from dataclasses import replace
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any
 from uuid import UUID, uuid4
 
@@ -42,6 +42,7 @@ from pymarten import (
     Subscription,
     SubscriptionController,
     SubscriptionSession,
+    TagConcurrencyError,
     TagQuery,
     TagStorage,
     TenancyStyle,
@@ -605,7 +606,11 @@ async def test_moving_a_mark_by_hand(store: DocumentStore, database: Database) -
     "rewinding_one_tenant_moves_only_that_tenant",
     "rewinding_every_tenant_to_a_sequence_number_is_refused_and_changes_nothing",
 )
-@baseline("rewind_subscription_per_tenant_pin", "per_tenant_RewindSubscriptionAsync_replays_only_that_tenant")
+@baseline(
+    "rewind_subscription_per_tenant_pin",
+    "per_tenant_RewindSubscriptionAsync_replays_only_that_tenant",
+    "tenantless_RewindSubscriptionAsync_does_NOT_throw_under_partitioning",
+)
 async def test_rewinding_a_subscription(database: Database) -> None:
     store, recorder = database.store(), Recorder()
     store.projections.subscribe(recorder)
@@ -1054,7 +1059,10 @@ HYPHENS = "CoreTests.Bug_4924_hyphenated_tenant_id_sequence_name"
     f"{HYPHENS}.re_applying_schema_does_not_reset_a_hyphenated_tenants_sequence",
     f"{HYPHENS}.schema_apply_handles_a_partition_suffix_that_needs_quoting",
 )
-@pytest.mark.parametrize("tenant", ["tenant-a", "Tenant.B"])
+@pytest.mark.baseline(
+    "CoreTests.sql_injection_via_tenant_id_partition_suffix.quoted_sequence_name_resolves_in_both_sql_positions"
+)
+@pytest.mark.parametrize("tenant", ["tenant-a", "Tenant.B", "6f1a3c2e-5b1d-4f0a-9c3e-8d7b6a5f4e3c"])
 async def test_a_partition_name_that_needs_quotes(database: Database, tenant: str) -> None:
     """`add_tenants` refuses such names, but an older store of .NET can have left some."""
     async with database.store() as store:
@@ -1072,3 +1080,228 @@ async def test_a_partition_name_that_needs_quotes(database: Database, tenant: st
         assert database.sequences() == before
         await append(store, tenant, 3)
     assert database.events() == [(tenant, 1), (tenant, 2), (tenant, 3)]
+
+
+@baseline("cross_tenant_event_regressions", "the_tenantless_overload_must_not_skip_another_tenants_event")
+async def test_skipping_an_event_needs_its_tenant(store: DocumentStore) -> None:
+    ours, theirs = [await append(store, tenant, 1) for tenant in ("acme", "beta")]
+    with pytest.raises(ConfigurationError, match="name the tenant"):
+        await store.mark_events_as_skipped([1])
+
+    async def lengths() -> list[int]:
+        found = []
+        for tenant, stream in (("acme", ours), ("beta", theirs)):
+            async with store.query_session(tenant=tenant) as session:
+                found.append(len(await session.events.fetch_stream(stream)))
+        return found
+
+    assert await lengths() == [1, 1]
+    await store.mark_events_as_skipped([1], tenant="acme")
+    assert await lengths() == [0, 1]
+
+
+@baseline("dcb_diagnostics_under_partitioning", "a_lost_boundary_names_its_own_tenants_conflicting_event")
+@pytest.mark.parametrize("tag_storage", TagStorage)
+async def test_a_conflict_names_the_event_of_the_tenant(database: Database, tag_storage: TagStorage) -> None:
+    class Seen(BaseModel):
+        total: int = 0
+
+        @applies
+        def raised(self, event: Raised) -> None:
+            self.total += event.by
+
+    store = database.store(tag_storage=tag_storage)
+    store.events.register_tag(Region, "region")
+    store.events.register_tag(Code, "code")
+
+    async def tag(tenant: str, *tags: RootModel[str]) -> int:
+        async with store.lightweight_session(tenant=tenant) as session:
+            stream = uuid4()
+            session.events.append(stream, NewEvent(Raised(by=1), tags=tags))
+            await session.save_changes()
+            [event] = await session.events.fetch_stream(stream)
+            return event.sequence
+
+    async with store:
+        await store.storage.add_tenants(["acme", "beta"])
+        await tag("acme", Region("north"), Code("a"))
+        await tag("beta", Region("north"))
+        async with store.lightweight_session(tenant="acme") as session:
+            query = TagQuery(Region("north")) | TagQuery(Code("a"))
+            boundary = await session.events.fetch_for_writing_by_tags(Seen, query)
+            await tag("beta", Region("north"))
+            await tag("beta", Region("north"))
+            conflicting = await tag("acme", Region("north"), Code("b"))
+            boundary.append(NewEvent(Raised(by=5), tags=[Code("a")]))
+            with pytest.raises(TagConcurrencyError) as raised:
+                await session.save_changes()
+    assert conflicting == 2
+    assert raised.value.conflicting_sequence == conflicting
+    assert raised.value.conflicting_event_type == "raised"
+    assert raised.value.conflicting_tags == (Region("north"),)
+
+
+@pytest.mark.parametrize("schema_first", [False, True])
+async def test_the_first_tenant_comes_while_the_daemon_runs(database: Database, *, schema_first: bool) -> None:
+    store = database.store()
+    store.projections.snapshot(Counter, SnapshotLifecycle.ASYNC)
+    async with store:
+        if schema_first:
+            await store.storage.apply_all_configured_changes_to_database()
+        async with store.projection_daemon(QUICK) as daemon:
+            await asyncio.sleep(0.2)
+            assert daemon.running == []
+            await store.storage.add_tenants(["first"])
+            stream = await append(store, "first", 1, 2, 4)
+            await store.wait_for_non_stale_projection_data(SOON)
+            assert await total(store, "first", stream) == 7
+            assert daemon.running == ["Counter:All:first"]
+    assert database.progress()["Counter:All:first"] == 3
+
+
+@baseline(
+    "rewriting_stored_events_per_tenant",
+    "a_job_run_for_the_whole_database_goes_tenant_by_tenant_with_its_own_ceiling_and_cursor",
+)
+async def test_rewriting_the_events_of_all_tenants(store: DocumentStore) -> None:
+    """Each tenant has events with the same numbers, and one has more of them."""
+    streams = {"acme": await append(store, "acme", 1, 2), "beta": await append(store, "beta", 3, 4)}
+    await append(store, "beta", 5, stream=streams["beta"])
+
+    async def amounts() -> dict[str, list[int]]:
+        found = {}
+        for tenant, stream in streams.items():
+            async with store.query_session(tenant=tenant) as session:
+                found[tenant] = [event.data.by for event in await session.events.fetch_stream(stream)]
+        return found
+
+    def larger(event: Raised) -> Raised:
+        return Raised(by=event.by + 100)
+
+    done = await store.rewrite_stored_events(transforms={Raised: larger}, batch_size=1)
+    assert (done.visited, done.rewritten) == (5, 5)
+    assert await amounts() == {"acme": [101, 102], "beta": [103, 104, 105]}
+    again = await store.rewrite_stored_events(transforms={Raised: larger}, batch_size=1, resume_from=done.cursor)
+    assert again.rewritten == 0
+
+
+@baseline("timestamp_source_per_append_mode", "QuickWithServerTimestamps_mode_honors_caller_supplied_timestamp")
+async def test_a_moment_of_your_own(store: DocumentStore) -> None:
+    moment, stream = datetime(2020, 1, 2, 3, 4, 5, tzinfo=UTC), uuid4()
+    async with store.lightweight_session(tenant="acme") as session:
+        session.events.append(stream, NewEvent(Raised(by=1), timestamp=moment), Raised(by=2))
+        await session.save_changes()
+        own, usual = await session.events.fetch_stream(stream)
+        assert own.timestamp == moment
+        assert abs(usual.timestamp - datetime.now(UTC)) < timedelta(minutes=5)
+
+
+@baseline("Bug_4867_per_tenant_high_water_advancement", "a_persisted_mark_is_never_rewound_below_itself")
+async def test_a_mark_does_not_go_back(store: DocumentStore, database: Database) -> None:
+    await append(store, "acme", 1, 2, 3)
+    await store.projection_daemon(QUICK).catch_up()
+    assert database.progress()["HighWaterMark:acme"] == 3
+    database.execute("update mt_event_progression set last_seq_id = 99 where name = 'HighWaterMark:acme'")
+    async with store.projection_daemon(QUICK):
+        await append(store, "acme", 1)
+        await asyncio.sleep(0.5)
+    assert database.progress()["HighWaterMark:acme"] == 99
+
+
+@baseline("vectorized_high_water_detection", "per_tenant_high_water_comes_from_max_seq_id_not_the_tenant_sequence")
+@baseline(
+    "Bug_4867_per_tenant_high_water_advancement", "tenant_with_no_progression_row_still_seeds_from_committed_max_seq_id"
+)
+async def test_the_first_mark_comes_from_the_events(store: DocumentStore, database: Database) -> None:
+    """Not from the sequence, which can be behind after a restored backup."""
+    stream = await append(store, "acme", *[1] * 7)
+    database.execute("select setval('mt_events_sequence_acme', 1, false)")
+    assert "HighWaterMark:acme" not in database.progress()
+    await store.projection_daemon(QUICK).catch_up()
+    assert database.progress()["HighWaterMark:acme"] == 7
+    assert await total(store, "acme", stream) == 7
+
+
+@baseline("Bug_5268_concurrent_tag_index_under_partitioning", "the_out_of_band_index_survives_under_partitioning")
+async def test_a_tag_index_can_be_built_partition_by_partition(database: Database) -> None:
+    """Without a lock on the whole table, which PostgreSQL would need otherwise."""
+    index = "idx_mt_events_tags"
+    async with database.store() as before:
+        await before.storage.add_tenants(["acme", "beta"])
+        await append(before, "acme", 1)
+
+    def state() -> list[Any]:
+        return database.execute(
+            f"select i.indisvalid, (select count(*) from pg_inherits where inhparent = i.indexrelid)"  # noqa: S608
+            f" from pg_index i where i.indexrelid = to_regclass('{index}')"
+        )
+
+    store = database.store(tag_storage=TagStorage.HSTORE, ignored_event_indexes=frozenset({index}))
+    store.events.register_tag(Region, "region")
+    async with store:
+        await store.storage.apply_all_configured_changes_to_database()
+        assert state() == []
+        database.execute(f"create index {index} on only mt_events using gin (tags)")
+        for tenant in ("acme", "beta"):
+            database.execute(f"create index {index}_{tenant} on mt_events_{tenant} using gin (tags)")
+            database.execute(f"alter index {index} attach partition {index}_{tenant}")
+        assert state() == [(True, 2)]
+        assert not await store.storage.apply_all_configured_changes_to_database()
+        await store.storage.assert_database_matches_configuration()
+        assert state() == [(True, 2)]
+        async with store.lightweight_session(tenant="acme") as session:
+            session.events.append(uuid4(), NewEvent(Raised(by=5), tags=[Region("north")]))
+            await session.save_changes()
+            [event] = await session.events.query_by_tags(TagQuery(Region("north")))
+            assert event.data == Raised(by=5)
+
+
+@baseline("per_tenant_events_flag_guards", "defaults_to_false")
+def test_events_have_no_partitions_by_default() -> None:
+    assert not StoreOptions().partition_events_by_tenant
+
+
+@baseline(
+    "removing_a_tenant_clears_its_projection_floors",
+    "RemoveMartenManagedTenantsAsync_removes_the_tenants_event_range_marks",
+)
+async def test_removing_a_tenant_forgets_its_marks(store: DocumentStore, database: Database) -> None:
+    """A tenant that is added again under the same name starts from 1, so they would be wrong."""
+    async with store.lightweight_session(tenant="acme") as session:
+        session.events.append(uuid4(), Raised(by=1))
+        await session.save_changes()
+    for tenant, mark in (("acme", 100), ("beta", 200), ("", 300)):
+        database.execute(f"insert into mt_event_range_marks (name, tenant_id, mark) values ('job', '{tenant}', {mark})")  # noqa: S608
+    await store.storage.remove_tenants(["acme"])
+    assert database.execute("select tenant_id, mark from mt_event_range_marks order by 1") == [("", 300), ("beta", 200)]
+
+
+@baseline("Bug_5062_empty_quick_append", "function_returns_a_non_null_version_for_an_empty_event_array")
+async def test_appending_nothing_with_the_function(store: DocumentStore, database: Database) -> None:
+    """.NET calls it for streams without events."""
+    stream = await append(store, "acme", 1, 2)
+    [(found,)] = database.execute(
+        f"select mt_quick_append_events('{stream}', null, 'acme', '{{}}'::uuid[], '{{}}'::varchar[], '{{}}'::varchar[],"
+        " '{}'::jsonb[], '{}'::bytea[], '{}'::timestamptz[])"
+    )
+    assert found == [2]
+    assert database.events() == [("acme", 1), ("acme", 2)]
+
+
+@baseline("admin_api_tenant_overloads", "find_event_store_floor_at_time_scopes_to_one_tenant_when_tenantId_is_non_null")
+async def test_repeating_since_a_time_finds_the_place_of_each_tenant(database: Database) -> None:
+    recorder = Recorder()
+    store = database.store()
+    store.projections.subscribe(recorder)
+    async with store:
+        await store.storage.add_tenants(["acme", "beta"])
+        await append(store, "acme", 1, 2)
+        await append(store, "beta", 1)
+        daemon = store.projection_daemon(QUICK)
+        await daemon.catch_up()
+        recorder.seen.clear()
+        for tenant, expected in (("beta", [("beta", 1)]), ("acme", [("acme", 1), ("acme", 2)])):
+            await daemon.rewind_subscription(Recorder, since=datetime.now(UTC) - timedelta(days=1), tenant=tenant)
+            await daemon.catch_up()
+            assert recorder.seen == expected
+            recorder.seen.clear()

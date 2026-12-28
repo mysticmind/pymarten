@@ -15,7 +15,7 @@ from pymarten.events.progress import last_issued
 from pymarten.events.projections import AggregateSource, IdentityAccess, ProjectionLifecycle, Runnable, members_of
 from pymarten.events.subscriptions import Subscription
 from pymarten.metadata import EVENT_METADATA
-from pymarten.naming import type_alias
+from pymarten.naming import aggregate_alias
 
 
 @dataclass(frozen=True, slots=True)
@@ -112,7 +112,7 @@ async def fetch_stream_stats(
                 found = StreamLength(row["id"], row["tenant_id"], row["version"])
                 streams.setdefault(row["type"], []).append(found)
         await cursor.execute(grouped, values)
-        types = {type_alias(each.__name__): each for each in context.projections.aggregate_types}
+        types = {aggregate_alias(each): each for each in context.projections.aggregate_types}
         return [
             AggregateStreamStats(
                 alias=row["type"],

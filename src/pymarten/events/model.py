@@ -55,6 +55,9 @@ class Event[T: BaseModel]:
     is_archived: bool = False
     is_skipped: bool = False
     """Whether the daemon was told to pass over this event."""
+    aggregate_type: str | None = field(default=None, compare=False)
+    """The alias of the aggregate type its stream was started with, if any. Only the daemon tells this, to projections
+    and subscriptions."""
     tags: tuple[RootModel[Any], ...] | None = None
     """All tags of the event, or `None` if they were not read. Queries only do that if you ask for it."""
     references: tuple[References[Any], ...] = ()

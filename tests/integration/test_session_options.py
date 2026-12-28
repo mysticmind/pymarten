@@ -122,8 +122,9 @@ async def test_serializable(store: DocumentStore) -> None:
             assert sum(await session.query(Account).select(a.balance).to_list()) == 2
             session.store(Account(id=name, balance=-1))
         await one.save_changes()
-        with pytest.raises(psycopg.errors.SerializationFailure):
+        with pytest.raises(ConcurrencyError) as refused:
             await two.save_changes()
+        assert isinstance(refused.value.__cause__, psycopg.errors.SerializationFailure)
         # Afterwards, a new transaction sees what has happened.
         assert await two.query(Account).order_by(a.id).select(a.balance).to_list() == [-1, 1]
     assert await balances(store) == [-1, 1]

@@ -222,7 +222,8 @@ class VectorProjection(TableProjection):
         cursor = await connection.execute(query.format(table, self._of_tenant), {"keys": list(texts), "tenant": tenant})
         known: dict[Any, str] = dict(await cursor.fetchall())
         hashes = {key: hashlib.sha256(text.encode()).hexdigest() for key, text in texts.items()}
-        changed = [key for key in texts if known.get(key) != hashes[key]]
+        # Older versions of .NET wrote them in upper case.
+        changed = [key for key in texts if known.get(key, "").lower() != hashes[key]]
         if not changed:
             return
         vectors = await self._embed([texts[key] for key in changed])

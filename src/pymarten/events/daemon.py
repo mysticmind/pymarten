@@ -100,13 +100,13 @@ _GATHERING = 0.01
 _PURGE_CHECK = timedelta(minutes=1)
 
 _LOAD = """
-select e.*, e.data::text as json from {events} e
+select e.*, e.data::text as json, {stream_type} as stream_type from {events} e
 where e.seq_id > %(after)s and e.seq_id <= %(up_to)s and e.type = any(%(types)s)
     and (%(archived)s or not e.is_archived) and not e.is_skipped {own}{filter}
 order by e.seq_id limit %(limit)s
 """
 _LOAD_STREAM = """
-select e.*, e.data::text as json from {events} e
+select e.*, e.data::text as json, {stream_type} as stream_type from {events} e
 where e.stream_id = %(stream)s and e.tenant_id = %(tenant)s and e.seq_id <= %(up_to)s and e.type = any(%(types)s)
     and (%(archived)s or not e.is_archived) and not e.is_skipped{filter}
 order by e.seq_id
@@ -1056,9 +1056,10 @@ class ProjectionDaemon:
         only, stream_type = self._context.only_streams_of(source.stream_type)
         unreadable: list[Failure] = []
         async with connection.cursor(row_factory=dict_row) as cursor:
-            await cursor.execute(
-                sql.SQL(_LOAD_STREAM).format(events=self._context.table("mt_events"), filter=only), values | stream_type
+            query = sql.SQL(_LOAD_STREAM).format(
+                events=self._context.table("mt_events"), stream_type=self._context.type_of_stream, filter=only
             )
+            await cursor.execute(query, values | stream_type)
             return await self._read(await cursor.fetchall(), unreadable), unreadable
 
     async def _answer_requests(self, connect: _Connect, shard: _Shard) -> None:
@@ -1568,7 +1569,9 @@ class ProjectionDaemon:
             "tenant": tenant,
         }
         own = sql.SQL("" if tenant is None else "and e.tenant_id = %(tenant)s")
-        query = sql.SQL(_LOAD).format(events=self._context.table("mt_events"), filter=only, own=own)
+        query = sql.SQL(_LOAD).format(
+            events=self._context.table("mt_events"), stream_type=self._context.type_of_stream, filter=only, own=own
+        )
         async with connection.cursor(row_factory=dict_row) as cursor:
             up_to = await self._execute_within_limits(cursor, query, values, shard_name(projection, tenant))
             rows = await cursor.fetchall()

@@ -31,7 +31,7 @@ from pymarten.events.side_effects import EventSlice
 from pymarten.events.signatures import event_option, signature_of
 from pymarten.events.starting import FROM_BEGINNING, StartFrom, StartKind
 from pymarten.events.subscriptions import Subscription
-from pymarten.naming import type_alias
+from pymarten.naming import aggregate_alias
 from pymarten.options import StoreOptions, StreamIdentity
 
 if TYPE_CHECKING:
@@ -1066,7 +1066,7 @@ class ProjectionRegistry:
         sources = [source for source in self._aggregates.values() if source.is_global]
         if not sources:
             return False
-        if aggregate_type in {type_alias(source.aggregate_type.__name__) for source in sources}:
+        if aggregate_type in {aggregate_alias(source.aggregate_type) for source in sources}:
             return True
         kinds = tuple(kind for source in sources for kind in source.aggregator.event_types)
         # Any stream can end with `Archived`, so that does not tell, even if one of these aggregates handles it.

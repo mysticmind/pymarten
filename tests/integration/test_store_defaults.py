@@ -217,7 +217,7 @@ async def test_indexes_that_start_with_the_tenant(make: MakeStore, conninfo: str
         )
         await store.storage.apply_all_configured_changes_to_database()
         definitions = (
-            "select indexdef from pg_indexes where schemaname = %s and indexname like 'by_%%' or indexname like %s"
+            "select indexdef from pg_indexes where schemaname = %s and (indexname like 'by_%%' or indexname like %s)"
         )
         found = [str(each) for each in await column(conninfo, definitions, store.options.schema, "one_name%")]
         columns = {each.split()[each.split().index("INDEX") + 1]: each.split(" USING btree ")[1] for each in found}

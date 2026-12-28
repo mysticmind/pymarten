@@ -27,7 +27,7 @@ from pymarten.events.notifications import notify_appended
 from pymarten.events.tag_storage import TagStore, hstore_text
 from pymarten.events.tags import text_of
 from pymarten.metadata import EVENT_METADATA
-from pymarten.naming import type_alias
+from pymarten.naming import aggregate_alias
 from pymarten.options import DEFAULT_TENANT, StreamIdentity, TagStorage
 from pymarten.schema.tenants import hold_tenant
 
@@ -75,7 +75,7 @@ class BulkEvents:
                 if not stream.events:
                     raise EmptyEventStreamError(stream_id)
                 self._check_id(stream_id)
-                aggregate = type_alias(stream.aggregate.__name__) if stream.aggregate else None
+                aggregate = aggregate_alias(stream.aggregate) if stream.aggregate else None
                 if aggregate is None and self.context.options.mandatory_stream_types:
                     raise StreamTypeMissingError(stream_id)
                 headers.append(_Header(stream_id, len(stream.events), aggregate))

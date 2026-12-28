@@ -374,3 +374,31 @@ async def test_a_store_without_tenants_has_none_to_delete(marten_databases: Mart
     async with DocumentStore(marten_databases.empty(), StoreOptions(schema="nothing")) as store:
         with pytest.raises(ConfigurationError, match="no tables with tenants"):
             await store.clean.delete_all_tenant_data("one")
+
+
+async def test_tenants_of_a_program_that_knows_no_documents(database: Database) -> None:
+    """Even when tenants share a partition, and refer to documents of each other in it."""
+    application = database.store()
+    await application.storage.add_tenants({"a": "small", "big": "big"})
+    await application.storage.apply_all_configured_changes_to_database()
+    database.execute(
+        "create table rest (tenant_id varchar) partition by list (tenant_id);"
+        "create table rest_all partition of rest default"
+    )
+    options = StoreOptions(
+        schema=database.schema,
+        tenancy=TenancyStyle.CONJOINED,
+        partition_tenants=ManagedTenantPartitions(database.tenants),
+    )
+    async with application:
+        await fill(application, "a", "big")
+        for _ in range(2):
+            async with DocumentStore(database.conninfo, options) as tool:
+                await tool.storage.add_tenants({"b": "small", "c'd": "other"})
+        await fill(application, "b", "c'd")
+        for tenant in ("a", "b", "big", "c'd"):
+            assert await count(application, tenant) == [2, 1, 1]
+        for table in ("mt_doc_user", "mt_doc_issue"):
+            assert database.partitions(table) == ["big", "other", "small"]
+        assert database.partitions("rest") == ["all"]
+        await application.storage.assert_database_matches_configuration()

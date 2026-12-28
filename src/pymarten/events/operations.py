@@ -59,7 +59,7 @@ from pymarten.events.tag_storage import NEVER, BoundaryRead, Captured, TagStore,
 from pymarten.events.tags import Tag, TagQuery, text_of
 from pymarten.events.write_cache import AggregateKey, CachedAggregate
 from pymarten.listeners import ChangeLog
-from pymarten.naming import type_alias
+from pymarten.naming import aggregate_alias, type_alias
 from pymarten.options import DEFAULT_TENANT, StreamIdentity, TagStorage
 from pymarten.retries import repeatable
 from pymarten.schema.tags import HSTORE_PARAMETER
@@ -702,7 +702,7 @@ class EventStore(QueryEventStore):
                 id=stream_id,
                 events=[self._new_event(event) for event in events],
                 is_new=True,
-                aggregate_type=type_alias(aggregate.__name__) if aggregate else None,
+                aggregate_type=aggregate_alias(aggregate) if aggregate else None,
                 expected_version=0,
             )
         )
@@ -1032,7 +1032,7 @@ class EventStore(QueryEventStore):
         if pending.expected_version is None or not (pending.events or pending.always_enforce_consistency):
             pending.expected_version = version
         if pending.aggregate_type is None and version == 0:
-            pending.aggregate_type = type_alias(aggregate_type.__name__)
+            pending.aggregate_type = aggregate_alias(aggregate_type)
         return EventStream(pending, aggregate, version, self._new_event, self._pending_stream)
 
     async def _fetch_row_for_writing(self, stream_id: StreamId, *, lock: bool) -> DictRow | None:

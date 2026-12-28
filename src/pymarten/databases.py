@@ -145,7 +145,8 @@ class MultiDatabaseStore:
         """Give a tenant a database of a `DatabasePool`, and its partitions there. Returns the identifier of that.
 
         Without this, it happens with the first session, unless there is `ExplicitAssignment`. A tenant that has a
-        database keeps it, unless you name another. **Its data is not moved.**
+        database keeps it, unless you name another. **Its data is not moved.** Partitions
+        that somebody has dropped are made again, which also happens when a process first meets a tenant.
         """
         pool, tenant = self._pool, self.documents.session_tenant(tenant)
         check_tenant_name(tenant)

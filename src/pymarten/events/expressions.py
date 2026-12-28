@@ -11,7 +11,7 @@ from pymarten.documents.expressions import DOCUMENT, Expression, Field, Instant,
 from pymarten.errors import ConfigurationError
 from pymarten.events.model import Event, StreamState
 from pymarten.events.tags import NamedTag, Tag
-from pymarten.naming import type_alias
+from pymarten.naming import aggregate_alias
 from pymarten.options import StreamIdentity
 
 
@@ -46,7 +46,7 @@ class _AggregateType(sa.TypeDecorator[Any]):
 
     @override
     def process_bind_param(self, value: object, dialect: Dialect) -> object:
-        return type_alias(value.__name__) if isinstance(value, type) else value
+        return aggregate_alias(value) if isinstance(value, type) else value
 
 
 class RecordField(Field):

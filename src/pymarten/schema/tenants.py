@@ -199,6 +199,132 @@ async def register_tenants(
             )
 
 
+_SPLIT_BY_TENANT = """
+select n.nspname, c.relname from pg_class c join pg_namespace n on n.oid = c.relnamespace
+where n.nspname = any(%s) and c.relkind = 'p' and not c.relispartition and pg_get_partkeydef(c.oid) = %s
+order by 1, 2
+"""
+
+
+_LOST = """
+select n.nspname, c.relname, c.relname || '_' || s.suffix from pg_class c join pg_namespace n on n.oid = c.relnamespace
+cross join unnest(%s::text[]) as s(suffix)
+join pg_class p on p.relnamespace = c.relnamespace and p.relname = c.relname || '_' || s.suffix and p.relkind = 'r'
+where n.nspname = any(%s) and c.relkind = 'p' and not c.relispartition and pg_get_partkeydef(c.oid) = %s
+and not p.relispartition order by 1, 2, 3
+"""
+
+
+async def lost_partitions(
+    connection: AsyncConnection[Any], options: StoreOptions, schemas: Collection[str]
+) -> list[str]:
+    """What attaches the partitions of tenants again that somebody has detached, with what is in them."""
+    bounds = tenant_bounds(await registered_tenants(connection, options))
+    rows = await (await connection.execute(_LOST, (list(bounds), list(schemas), BY_TENANT))).fetchall()
+    return [
+        f"alter table {sql.Identifier(schema, table).as_string(connection)} attach partition"
+        f" {sql.Identifier(schema, partition).as_string(connection)} {bounds[partition.removeprefix(f'{table}_')]}"
+        for schema, table, partition in rows
+    ]
+
+
+async def lacks_partitions(connection: AsyncConnection[Any], schemas: Collection[str], tenant: str) -> bool:
+    """Whether some table with a partition for each tenant has none for this one."""
+    rows = await (await connection.execute(_SPLIT_BY_TENANT, (list(schemas), BY_TENANT))).fetchall()
+    placed = {
+        (schema, table)
+        for schema, table, _, bound in await _partitions(connection, rows)
+        if bound == "DEFAULT" or tenant in listed_values(bound)
+    }
+    return not placed.issuperset(rows)
+
+
+async def missing_sequences(
+    connection: AsyncConnection[Any], options: StoreOptions, tenants: Mapping[str, str]
+) -> dict[str, list[str]]:
+    """The names of the sequences that are not there, each with its tenants."""
+    query = "select sequencename from pg_sequences where schemaname = %s"
+    rows = await (await connection.execute(query, (options.schema_of_events,))).fetchall()
+    found = {name for (name,) in rows}
+    result: dict[str, list[str]] = defaultdict(list)
+    for tenant, suffix in tenants.items():
+        if (name := tenant_sequence(suffix)) not in found:
+            result[name].append(tenant)
+    return dict(result)
+
+
+async def continue_sequences(
+    connection: AsyncConnection[Any], options: StoreOptions, made: Mapping[str, Collection[str]]
+) -> None:
+    """Let new sequences go on after the events that their tenants have already, because another one was lost."""
+    events = sql.Identifier(options.schema_of_events, "mt_events")
+    query = sql.SQL(
+        "select setval(%s::regclass, last) from (select max(seq_id) as last from {} where tenant_id = any(%s)) e"
+        " where last is not null"
+    ).format(events)
+    for name, tenants in made.items():
+        sequence = sql.Identifier(options.schema_of_events, name).as_string(connection)
+        await connection.execute(query, (sequence, list(tenants)))
+
+
+_REFERENCES = """
+select n.nspname, c.relname, k.conname, pg_get_constraintdef(k.oid) from pg_constraint k
+join pg_class c on c.oid = k.conrelid join pg_namespace n on n.oid = c.relnamespace
+join pg_class r on r.oid = k.confrelid join pg_namespace s on s.oid = r.relnamespace
+where k.contype = 'f' and k.conparentid = 0
+and (s.nspname, r.relname) in (select * from unnest(%s::text[], %s::text[]))
+order by 1, 2, 3
+"""
+
+
+async def missing_partitions(
+    connection: AsyncConnection[Any], options: StoreOptions, schemas: Collection[str], known: Collection[Location]
+) -> list[str]:
+    """What gives all tenants partitions in tables that this store does not know, but another one does.
+
+    A program that only adds tenants may know no document types at all. A table with a partition for all that have none
+    is left alone, because it needs no others.
+    """
+    rows = await (await connection.execute(_SPLIT_BY_TENANT, (list(schemas), BY_TENANT))).fetchall()
+    tables = [table for table in rows if table not in known]
+    tenants = await registered_tenants(connection, options)
+    found: dict[Location, dict[str, str]] = {table: {} for table in tables}
+    for schema, name, partition, bound in await _partitions(connection, tables):
+        found[schema, name][partition] = bound
+    statements: list[str] = []
+    wider: list[Location] = []
+    for table, partitions in found.items():
+        if "DEFAULT" in partitions.values():
+            continue
+        parent = sql.Identifier(*table).as_string(connection)
+        placed = {tenant for bound in partitions.values() for tenant in listed_values(bound)}
+        for suffix, group in bounds_of(tenants).items():
+            if placed.issuperset(group):
+                continue
+            name = f"{table[1]}_{suffix}"
+            own = sql.Identifier(table[0], name).as_string(connection)
+            together = {*listed_values(partitions.get(name, "")), *(set(group) - placed)}
+            values = ", ".join(map(_literal, sorted(together)))
+            if name in partitions:
+                wider.append(table)
+                statements.append(f"alter table {parent} detach partition {own}")
+                statements.append(f"alter table {parent} attach partition {own} for values in ({values})")
+            else:
+                statements.append(f"create table {own} partition of {parent} for values in ({values})")
+    if not wider:
+        return statements
+    # PostgreSQL does not let go of a partition that other rows refer to.
+    parents = [schema for schema, _ in wider], [name for _, name in wider]
+    drop, restore = [], []
+    references = await (await connection.execute(_REFERENCES, parents)).fetchall()
+    for schema, name, constraint, definition in references:
+        change = f"alter table {sql.Identifier(schema, name).as_string(connection)}"
+        key = sql.Identifier(constraint).as_string(connection)
+        drop.append(f"{change} drop constraint {key}")
+        restore.append(f"{change} add constraint {key} {definition}")
+    return [*drop, *statements, *restore]
+
+
 async def drop_partitions(
     connection: AsyncConnection[Any], options: StoreOptions, suffixes: Collection[str], tables: Sequence[Location]
 ) -> None:
@@ -315,7 +441,8 @@ def bounds_of(tenants: Mapping[str, str]) -> dict[str, list[str]]:
 def tenant_bounds(tenants: Mapping[str, str]) -> dict[str, str]:
     """What belongs in each partition, as PostgreSQL wants it."""
 
-    def quoted(tenant: str) -> str:
-        return "'" + tenant.replace("'", "''") + "'"
+    return {name: f"FOR VALUES IN ({', '.join(map(_literal, group))})" for name, group in bounds_of(tenants).items()}
 
-    return {name: f"FOR VALUES IN ({', '.join(map(quoted, group))})" for name, group in bounds_of(tenants).items()}
+
+def _literal(tenant: str) -> str:
+    return "'" + tenant.replace("'", "''") + "'"

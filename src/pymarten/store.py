@@ -197,9 +197,8 @@ class DocumentStore:
         return database_uri(self._conninfo, self.options.schema)
 
     async def __aenter__(self) -> Self:
-        if self.database is not None:
-            # The pool would go on trying for a while, and not tell what is wrong.
-            await (await OwnConnection.connect(self._conninfo)).close()
+        # The pool would go on trying for a while, and not tell what is wrong.
+        await (await OwnConnection.connect(self._conninfo)).close()
         await self._pool.open(wait=True)
         if self._reading_pool is not self._pool:
             await self._reading_pool.open()

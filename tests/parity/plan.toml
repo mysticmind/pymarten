@@ -516,6 +516,7 @@ tests = [
     "LinqTests.compiled_query_regressions",
     "LinqTests.validating_and_making_unique_query_class",
     "LinqTests.when_using_open_generic_compiled_query",
+    "LinqTests.count_for_child_collections.two_levels_of_child_collections_in_compiled_query",
 ]
 
 [[baseline.not_applicable]]
@@ -720,6 +721,7 @@ tests = [
     "DocumentDbTests.query_by_sql.query_by_one_parameter_async_custom_placeholder",
     "DocumentDbTests.query_by_sql.query_with_matches_sql_custom_placeholder",
     "DocumentDbTests.query_by_sql.stream_query_by_one_parameter_custom_placeholder",
+    "LinqTests.matches_sql_queries.mismatched_json_path_placeholder_count_is_reported",
 ]
 
 [[baseline.not_applicable]]
@@ -745,6 +747,8 @@ tests = [
     "DaemonTests.projection_progression_operations.update_sad_path",
     "DaemonTests.projection_progression_operations.Bug_2201_update_successfully_but_have_deletion_next",
     "DaemonTests.AsyncOptionsTests.teardown_by_view_type_1",
+    "TenantPartitionedEventsTests.per_tenant_progression_keying.tenantless_shard_name_writes_a_single_row_with_the_legacy_identity",
+    "TenantPartitionedEventsTests.admin_api_tenant_overloads.delete_projection_progress_with_null_tenant_id_keeps_legacy_drop_all_behavior",
 ]
 
 [[baseline.not_applicable]]
@@ -1169,6 +1173,8 @@ tests = [
     "CoreTests.Bug_5562_identity_probe_side_effects.an_int_backed_strong_typed_id_is_still_registered",
     "CoreTests.Bug_5562_identity_probe_side_effects.the_shape_predicate_accepts_exactly_what_the_effectful_one_accepts",
     "CoreTests.Bug_5562_identity_probe_side_effects.the_shape_predicate_registers_nothing",
+    "LinqTests.Bug_6292_concurrent_union_case_queries.concurrent_parses_share_one_member_per_case",
+    "LinqTests.Bug_6292_concurrent_union_case_queries.concurrent_union_case_queries_return_the_right_documents",
 ]
 
 [[baseline.not_applicable]]
@@ -1505,6 +1511,9 @@ tests = [
     "EventSourcingTests.append_events_optimistic_or_exclusive_with_string_identity.append_optimistic_happy_path",
     "EventSourcingTests.append_events_optimistic_or_exclusive_with_string_identity.append_optimistic_sad_path_with_concurrency_issue",
     "EventSourcingTests.mandatory_stream_type_behavior.append_optimistic_to_a_missing_stream_still_names_append_optimistic",
+    "TenantPartitionedEventsTests.Optimistic_concurrency_under_partitioned_events_guid.AppendOptimistic_on_non_existent_stream_throws_NonExistentStreamException",
+    "TenantPartitionedEventsTests.Optimistic_concurrency_under_partitioned_events_string.AppendOptimistic_on_non_existent_stream_throws_NonExistentStreamException",
+    "TenantPartitionedEventsTests.Optimistic_concurrency_under_partitioned_events_string.AppendOptimistic_with_correct_expected_version_succeeds",
 ]
 
 [[baseline.not_applicable]]
@@ -1631,6 +1640,9 @@ tests = [
     "EventSourcingTests.Bug_6098_rich_appends_reserve_sequences_after_reading_versions.an_append_committed_right_after_another_reserves_its_sequence_numbers_never_lands_under_them",
     "EventSourcingTests.strict_stream_identity_enforcement.rich_append_mode_with_strict_identity_and_partitioning",
     "EventSourcingTests.SingleStreamProjectionTests.set_mapping_to_UseVersionFromMatchingStream_when_quick_append",
+    "TenantPartitionedEventsTests.per_tenant_events_flag_guards.validate_succeeds_with_quick_modes",
+    "TenantPartitionedEventsTests.per_tenant_events_flag_guards.validate_throws_when_combined_with_rich_append_mode",
+    "TenantPartitionedEventsTests.timestamp_source_per_append_mode.Quick_mode_uses_server_now_and_ignores_caller_timestamp",
 ]
 
 [[baseline.not_applicable]]
@@ -1696,6 +1708,14 @@ reason = "The service container and the host of a .NET application"
 tests = [
     "EventSourcingTests.Bug_4904_force_catch_up_under_externally_managed.force_catch_up_under_externally_managed_does_not_resolve_a_coordinator",
     "EventSourcingTests.determining_the_event_store_identity.use_correct_identities",
+    "TenantPartitionedEventsTests.sharded_tenancy_per_tenant_events.IDynamicTenantSource_is_NOT_registered_when_tenancy_is_default",
+    "TenantPartitionedEventsTests.sharded_tenancy_per_tenant_events.IDynamicTenantSource_is_registered_in_the_container_when_tenancy_is_sharded",
+    "DaemonTests.ManualOnly.AsyncDaemonHealthCheckExtensionsTests.should_add_healthcheck_to_services",
+    "DaemonTests.ManualOnly.AsyncDaemonHealthCheckExtensionsTests.should_add_projectionstatetracker_to_services",
+    "DaemonTests.ManualOnly.AsyncDaemonHealthCheckExtensionsTests.should_add_settings_to_services",
+    "DaemonTests.ManualOnly.AsyncDaemonHealthCheckExtensionsTests.should_add_timeprovider_to_services",
+    "DaemonTests.ManualOnly.HighWaterHealthCheckTests.registers_settings_timeprovider_tracker_and_check",
+    "DaemonTests.ManualOnly.HighWaterHealthCheckTests.scoped_overload_registers_the_settings_through_a_factory_carrying_the_filter",
 ]
 
 [[baseline.not_applicable]]
@@ -1820,4 +1840,239 @@ reason = "CustomProjectionStorageProviders, with which something other than Mart
 tests = [
     "DaemonTests.AsyncOptionsTests.teardown_for_tenant_skips_view_types_that_are_not_stored_by_marten",
     "DaemonTests.AsyncOptionsTests.teardown_skips_view_types_that_are_not_stored_by_marten",
+]
+
+[[baseline.not_applicable]]
+reason = "Asking a monitoring tool for documents by metadata that is not recorded. Conditions use fields of the model here, and a field that is annotated with `Metadata` makes the type record it"
+tests = [
+    "DocumentDbTests.document_diagnostics_metadata_filter_tests.an_uncaptured_filter_beside_captured_ones_refuses_the_whole_query",
+    "DocumentDbTests.document_diagnostics_metadata_filter_tests.filter_is_refused_when_causation_id_column_is_disabled",
+    "DocumentDbTests.document_diagnostics_metadata_filter_tests.filter_is_refused_when_correlation_id_column_is_disabled",
+    "DocumentDbTests.document_diagnostics_metadata_filter_tests.filter_is_refused_when_last_modified_by_column_is_disabled",
+]
+
+[[baseline.not_applicable]]
+reason = "An `as` cast within a lambda. Here `is_type` says the same, and has tests of its own"
+tests = ["LinqTests.union_member_linq_tests.a_cast_compared_to_null_is_a_type_test"]
+
+[[baseline.not_applicable]]
+reason = "Renaming a mapping after an index was added to it. Here a registered type does not change, and its indexes are named when the table is"
+tests = ["DocumentDbTests.Bug_4367_ngram_index_tracks_versioned_alias.ngram_index_name_picks_up_alias_mutation_after_construction"]
+
+[[baseline.not_applicable]]
+reason = "Which class inside of Marten serves a session or listens to it, depending on the telemetry. Here what is reported is tested instead"
+tests = [
+    "CoreTests.SessionOptionsTests.Session_Should_Not_Track_Open_Telemetry_Events_By_Default",
+    "CoreTests.SessionOptionsTests.Session_Should_Not_Track_Open_Telemetry_Events_When_Asked_To_Do_So_If_No_Listeners_Are_configured",
+    "CoreTests.SessionOptionsTests.Session_Should_Track_Open_Telemetry_Events_When_Asked_To_Do_So_If_Listeners_Are_configured",
+    "CoreTests.applying_metrics.should_apply_commit_metrics_if_any",
+    "CoreTests.applying_metrics.should_not_apply_commit_metrics_when_the_event_counters_are_off",
+]
+
+[[baseline.not_applicable]]
+reason = "Classes inside of the .NET daemon, called on their own: what loads events, finds gaps and high water marks, holds advisory locks, and tells a coordinator how to share out the work. What they are for is tested with a daemon"
+tests = [
+    "TenantPartitionedEventsTests.event_loader_tenant_filter.event_loader_applies_tenant_filter_only_when_shard_carries_tenant_AND_partitioned_events_is_on",
+    "TenantPartitionedEventsTests.event_loader_tenant_filter.event_loader_does_not_apply_tenant_filter_when_partitioned_events_is_off",
+    "TenantPartitionedEventsTests.distributes_agents_per_tenant_gating.off_by_default_on_a_plain_single_database_store",
+    "TenantPartitionedEventsTests.distributes_agents_per_tenant_gating.off_for_a_sharded_store_without_per_tenant_partitioning",
+    "TenantPartitionedEventsTests.distributes_agents_per_tenant_gating.on_for_a_sharded_per_tenant_partitioned_store",
+    "TenantPartitionedEventsTests.vectorized_high_water_detection.detect_for_tenants_async_returns_empty_vector_when_no_tenants_polled",
+    "TenantPartitionedEventsTests.vectorized_high_water_detection.detect_for_tenants_async_returns_one_reading_per_polled_tenant_in_one_roundtrip",
+    "TenantPartitionedEventsTests.vectorized_high_water_detection.find_rebuild_tenants_async_returns_every_registered_tenant_partition",
+    "TenantPartitionedEventsTests.vectorized_high_water_detection.monitor_polls_only_assigned_tenants_and_advances_ceiling_per_tenant",
+    "TenantPartitionedEventsTests.vectorized_high_water_detection.polled_set_deactivate_removes_tenant_from_subsequent_polls",
+    "TenantPartitionedEventsTests.vectorized_high_water_flag_off.detect_for_tenants_async_falls_back_to_global_when_per_tenant_flag_is_off",
+    "TenantPartitionedEventsTests.vectorized_high_water_flag_off.find_rebuild_tenants_async_returns_empty_when_tenant_partitions_not_configured",
+    "DaemonTests.event_loader_regressions.probe_does_not_join_streams_when_no_filter_references_them",
+    "DaemonTests.event_loader_regressions.probe_does_not_prune_streams_when_including_archived_events",
+    "DaemonTests.event_loader_regressions.probe_does_not_prune_streams_when_it_does_not_join",
+    "DaemonTests.event_loader_regressions.probe_prunes_the_archived_stream_partition_when_it_joins",
+    "DaemonTests.event_loader_regressions.probe_still_joins_streams_when_a_filter_references_them",
+    "DaemonTests.event_loader_regressions.probe_takes_the_first_row_in_seq_id_order_rather_than_aggregating",
+    "DaemonTests.skip_ahead_regressions.skip_ahead_probe_finds_events_without_the_streams_join",
+    "DaemonTests.skip_ahead_regressions.skip_ahead_probe_joins_streams_when_filtering_on_aggregate_type",
+    "DaemonTests.skip_ahead_regressions.skip_ahead_probe_returns_an_empty_page_when_nothing_matches",
+    "DaemonTests.skip_ahead_regressions.the_ceiling_is_unchanged_by_reporting_the_requested_floor",
+    "DaemonTests.basic_functionality.event_fetcher_simple_case",
+    "DaemonTests.fetching_events.simple_fetch_with_string_identifiers",
+    "DaemonTests.advisory_lock_release_tests.dispose_releases_every_held_lock",
+    "DaemonTests.advisory_lock_release_tests.dispose_with_nothing_held_is_a_no_op",
+    "DaemonTests.advisory_lock_release_tests.releasing_one_lock_leaves_the_others_held",
+    "DaemonTests.Bug_4953_outstanding_sequence_gap_skips.gap_detector_command_is_a_single_statement_for_a_single_snapshot",
+    "DaemonTests.Bug_4953_outstanding_sequence_gap_skips.statistics_detector_command_is_a_single_statement_for_a_single_snapshot",
+    "DaemonTests.ManualOnly.AdvisoryLocksTest.get_exclusive_lock",
+    "DaemonTests.ManualOnly.AdvisoryLocksTest.get_lock_smoke_test",
+    "DaemonTests.ManualOnly.AdvisoryLocksTest.get_multiple_locks",
+]
+
+[[baseline.not_applicable]]
+reason = "Which object .NET puts into its options for the tenants of a store, before the store exists. Here the options stay as they were given"
+tests = [
+    "TenantPartitionedEventsTests.tenancy_swap_for_tenant_partitioned_single_database.plain_single_database_store_keeps_default_tenancy",
+    "TenantPartitionedEventsTests.tenancy_swap_for_tenant_partitioned_single_database.tenant_partitioned_single_database_store_gets_the_dedicated_tenancy",
+    "TenantPartitionedEventsTests.tenancy_swap_for_tenant_partitioned_single_database.user_supplied_custom_tenancy_is_never_replaced",
+    "TenantPartitionedEventsTests.schema_groundwork_for_partitioned_events.validate_auto_creates_tenant_partitions_when_flag_is_on",
+    "TenantPartitionedEventsTests.schema_groundwork_for_partitioned_events.validate_keeps_user_supplied_tenant_partitions_when_already_configured",
+]
+
+[[baseline.not_applicable]]
+reason = "Threads of .NET that read the list of partitions while another one fills it. Here a store runs on one thread"
+tests = ["TenantPartitionedEventsTests.Bug_5364_concurrent_apply_partition_race.enumerating_schema_object_names_while_the_partition_initializer_runs"]
+
+[[baseline.not_applicable]]
+reason = "With which settings adding a tenant leaves the event store to the first save. Here it always brings the whole event store up to date"
+tests = ["TenantPartitionedEventsTests.autocreate_matrix_under_partitioning.admin_call_installs_events_feature_eagerly_only_under_None_intentional_asymmetry"]
+
+[[baseline.not_applicable]]
+reason = "How the .NET daemon collects the operations for one commit, and when it sends them with COPY because of RebuildWithBulkCopy. That option does not exist here. What a rebuild leaves behind is tested"
+tests = [
+    "DaemonTests.rebuild_with_bulk_copy_inserts.continuous_mode_batches_never_opt_in",
+    "DaemonTests.rebuild_with_bulk_copy_inserts.copy_flush_handles_multiple_tenants_in_one_batch",
+    "DaemonTests.rebuild_with_bulk_copy_inserts.insert_only_rebuild_batch_flushes_through_copy_not_command_pages",
+    "DaemonTests.rebuild_with_bulk_copy_inserts.inserts_arriving_after_demotion_stay_on_the_per_row_path",
+    "DaemonTests.rebuild_with_bulk_copy_inserts.mixed_batch_drains_back_to_the_per_row_path_in_order",
+    "DaemonTests.rebuild_with_bulk_copy_inserts.rebuild_mode_batches_without_the_flag_keep_the_per_row_path",
+    "DaemonTests.async_projection_regressions.queries_on_projection_session_do_not_touch_session_versions",
+]
+
+[[baseline.not_applicable]]
+reason = "Options that leave columns out of mt_event_progression. Here the table always has all of them, so no store takes them away from another"
+tests = [
+    "DaemonTests.progression_regressions.a_store_with_optimized_rebuilds_off_does_not_strip_the_rebuild_columns",
+    "DaemonTests.progression_regressions.a_store_with_tracking_off_does_not_strip_the_extended_columns",
+    "DaemonTests.progression_regressions.last_seq_id_survives_the_strip",
+    "DaemonTests.progression_regressions.the_tracked_store_still_matches_its_configuration_afterwards",
+]
+
+[[baseline.not_applicable]]
+reason = "Settings that choose the databases that one health check of .NET looks at. Here a check is for one store, so you create it for those that you want"
+tests = [
+    "DaemonTests.ManualOnly.HighWaterHealthCheckTests.database_filter_excluding_the_database_reports_healthy_despite_stuck_mark",
+    "DaemonTests.ManualOnly.HighWaterHealthCheckTests.database_filter_including_the_database_still_detects_stuck_mark",
+    "DaemonTests.ManualOnly.HighWaterHealthCheckTests.scoped_database_filter_excluding_the_database_reports_healthy_despite_stuck_mark",
+    "DaemonTests.ManualOnly.HighWaterHealthCheckTests.scoped_database_filter_is_re_evaluated_on_every_probe",
+]
+
+[[baseline.not_applicable]]
+reason = "How the mode of the daemon in the options of a .NET store changes its health check. Here the mode belongs to a daemon and not to the store, so the check does not know it"
+tests = [
+    "DaemonTests.ManualOnly.HighWaterHealthCheckTests.healthy_when_daemon_mode_is_disabled_even_if_mark_is_stuck",
+    "DaemonTests.ManualOnly.HighWaterHealthCheckTests.externally_managed_opted_in_does_not_use_the_store_global_gap_heuristic",
+    "DaemonTests.ManualOnly.HighWaterHealthCheckTests.healthy_under_externally_managed_by_default_even_if_per_tenant_poll_stale",
+    "DaemonTests.ManualOnly.HighWaterHealthCheckTests.unhealthy_under_externally_managed_when_opted_in_and_per_tenant_poll_stale",
+]
+
+[[baseline.not_applicable]]
+reason = "The obsolete API of Marten.PgVector, and which overloads and option objects .NET has beside it. Only the recommended surface is ported, and there is one method for each search"
+tests = [
+    "Marten.PgVector.Tests.legacy_api_compatibility.the_legacy_call_shape_still_works",
+    "Marten.PgVector.Tests.legacy_api_compatibility.the_legacy_embedding_provider_is_still_accepted",
+    "Marten.PgVector.Tests.legacy_api_compatibility.the_two_enums_convert_by_name_not_by_value",
+    "Marten.PgVector.Tests.neutral_contract_search.the_two_overloads_are_the_same_search",
+    "Marten.PgVector.Tests.distance_default_is_the_index_metric.the_extension_method_still_defaults_to_cosine",
+    "Marten.PgVector.Tests.distance_default_is_the_index_metric.the_shared_options_no_longer_default_to_cosine",
+    "Marten.PgVector.Tests.shared_search_surface.reachable_from_the_store_agnostic_session",
+    "Marten.PgVector.Tests.hybrid_search_tests.column_weights_are_refused_by_name_rather_than_ignored",
+]
+
+[[baseline.not_applicable]]
+reason = "In .NET you build the table of a vector projection yourself, with or without tenants. Here the projection builds it for the store that it is in"
+tests = [
+    "Marten.PgVector.Tests.conjoined_vector_projection_validation_tests.a_conjoined_store_refuses_a_table_built_without_tenant_id",
+    "Marten.PgVector.Tests.conjoined_vector_projection_validation_tests.a_single_tenant_store_still_accepts_the_schema_name_overload",
+]
+
+[[baseline.not_applicable]]
+reason = "There is no version for each tag and type of event, which .NET can keep. Whether the types in a query conflict is found by looking at the events themselves"
+tests = [
+    "EventSourcingTests.dcb_boundary_regressions.a_per_event_type_version_goes_with_the_last_event_of_its_type",
+    "EventSourcingTests.dcb_conflict_scope_by_event_type.skipping_the_rollout_step_misses_a_conflict",
+]
+
+[[baseline.not_applicable]]
+reason = "In .NET, an extra result between those of a batch would be taken for the next one. Here, each statement has a result of its own, so notifying daemons with a select is safe"
+tests = [
+    "EventSourcingTests.daemon_and_rebuild_regressions.notify_statement_produces_no_result_set_but_still_notifies",
+]
+
+[[baseline.not_applicable]]
+reason = "Here, a projection has no lifecycle until it is registered, and that always says which"
+tests = [
+    "DaemonTests.multi_stream_projections.lifecycle_is_async_by_default",
+]
+
+[[baseline.not_applicable]]
+reason = "A value type is a root model of Pydantic, which says itself how to make and to read it. There is no member or method to find, and nothing to register"
+tests = [
+    "ValueTypeTests.registration.picks_builder_whose_return_type_matches_value_type",
+    "ValueTypeTests.registration.register_happy_path",
+    "ValueTypeTests.registration.register_happy_path_with_static_method",
+    "ValueTypeTests.registration.sad_path_registration",
+    "ValueTypeTests.applicability_of_identity_types.ValueTypeIdGeneration_IsCandidate",
+    "ValueTypeTests.value_type_regressions.can_generate_ddl_for_index_over_value_type_with_nullable_sibling_factory",
+]
+
+[[baseline.not_applicable]]
+reason = "F# types"
+tests = [
+    "ValueTypeTests.applicability_of_identity_types.FSharpIdGeneration_IsCandidate",
+]
+
+[[baseline.not_applicable]]
+reason = "Compiling .NET code ahead of time, where it cannot make types while it runs"
+tests = [
+    "ValueTypeTests.unregistered_value_type_id_under_aot.a_jit_still_builds_the_select_clause_reflectively",
+    "ValueTypeTests.unregistered_value_type_id_under_aot.names_the_registration_call_when_dynamic_code_is_unavailable",
+    "ValueTypeTests.unregistered_value_type_id_under_aot.the_inner_type_in_the_suggested_call_follows_the_id",
+]
+
+[[baseline.not_applicable]]
+reason = "Compares two ways in which .NET Marten itself has written the bytes of a patch"
+tests = [
+    "PatchingTests.PatchFragmentByteEquivalenceTests.mixed_patch_set_emits_byte_identical_array",
+    "PatchingTests.PatchFragmentByteEquivalenceTests.no_value_patch_emits_clean_json_bytes",
+    "PatchingTests.PatchFragmentByteEquivalenceTests.value_patch_non_polymorphic_emits_spliced_bytes",
+    "PatchingTests.PatchFragmentByteEquivalenceTests.value_patch_polymorphic_emits_with_types_bytes",
+]
+
+[[baseline.not_applicable]]
+reason = "Newtonsoft.Json, which is not the serializer that Marten recommends"
+tests = [
+    "PatchingTests.patching_regressions.set_on_an_aliased_member_under_newtonsoft",
+]
+
+[[baseline.not_applicable]]
+reason = "The transaction that surrounds a .NET thread with a TransactionScope"
+tests = [
+    "StressTests.ability_to_use_an_existing_connection_and_transaction.can_query_async_with_session_enlisted_in_transaction_scope",
+    "StressTests.ability_to_use_an_existing_connection_and_transaction.can_query_with_session_enlisted_in_transaction_scope",
+    "StressTests.ability_to_use_an_existing_connection_and_transaction.enlist_in_transaction_scope",
+    "StressTests.ability_to_use_an_existing_connection_and_transaction.enlist_in_transaction_scope_by_transaction",
+]
+
+[[baseline.not_applicable]]
+reason = "The service container and the host of a .NET application, which make several stores and reset their data. Here an application makes as many stores as it wants, and calls their methods"
+tests = [
+    "StressTests.additional_document_store_registration_and_optimized_artifact_workflow.apply_changes_on_startup",
+    "StressTests.additional_document_store_registration_and_optimized_artifact_workflow.bootstrap_async_daemon_for_secondary_store",
+    "StressTests.additional_document_store_registration_and_optimized_artifact_workflow.can_resolve_all_stores",
+    "StressTests.additional_document_store_registration_and_optimized_artifact_workflow.jasperfx_options_usage_with_ancillary_stores",
+    "StressTests.additional_document_store_registration_and_optimized_artifact_workflow.use_secondary_options_configure_against_additional_store",
+    "StressTests.using_multiple_document_stores_in_same_host.all_stores_are_registered_as_master_table_tenancy",
+    "StressTests.using_multiple_document_stores_in_same_host.can_build_both_stores",
+    "StressTests.using_multiple_document_stores_in_same_host.get_all_document_stores",
+    "StressTests.using_multiple_document_stores_in_same_host.has_a_registration_for_IDatabaseSource_for_tenancy",
+    "StressTests.using_multiple_document_stores_in_same_host.should_have_a_single_SecondaryDocumentStores_registration",
+    "StressTests.using_multiple_document_stores_in_same_host.should_have_a_single_registration_for_each_secondary_stores",
+    "StressTests.using_multiple_document_stores_in_same_host.use_a_single_tenanted_document_in_multi_tenancy_ancillary_store",
+    "StressTests.using_multiple_document_stores_in_same_host.use_the_generated_store",
+    "StressTests.reset_all_data_usage_ihost.can_reset_all_data_on_ihost",
+    "StressTests.reset_all_data_usage_ihost.can_reset_all_data_on_ihost_for_specific_marten_database",
+]
+
+[[baseline.not_applicable]]
+reason = "Sessions that open without await. Here all sessions are async"
+tests = [
+    "StressTests.ability_to_use_an_existing_connection_and_transaction.can_not_open_serializable_sync",
 ]

@@ -27,6 +27,7 @@ from pymarten import (
 )
 from pymarten.errors import StreamLockedError
 from pymarten.events.write_cache import RecentlyUsedAggregates
+from tests.compliance.test_write_cache import RecordingCache
 from tests.database import MartenDatabases
 
 EVENTS = "EventSourcingTests"
@@ -385,3 +386,59 @@ async def test_checking_the_version_of_one_tenant(conninfo: str) -> None:
                         await session.save_changes()
                 else:
                     await session.save_changes()
+
+
+CACHING = f"{EVENTS}.natural_key_caching_and_identity_map"
+
+
+@pytest.mark.baseline(f"{CACHING}.events_appended_since_a_fetch_are_folded_once")
+@pytest.mark.parametrize("lifecycle", [None, SnapshotLifecycle.ASYNC])
+@pytest.mark.parametrize("by_id", [False, True])
+async def test_events_of_the_session_are_not_kept(
+    conninfo: str, lifecycle: SnapshotLifecycle | None, *, by_id: bool
+) -> None:
+    async with DocumentStore(conninfo, options()) as store:
+        if lifecycle is None:
+            store.projections.live_stream_aggregation(Shipment)
+        else:
+            store.projections.snapshot(Shipment, lifecycle)
+        store.events.cache_for_writing(Shipment)
+        own, code = uuid4(), Code("folded")
+        async with store.lightweight_session() as session:
+            session.events.start_stream(own, Opened(code=code), Updated(code=None, note="first"))
+            await session.save_changes()
+        async with store.lightweight_session() as session:
+            stream = await session.events.fetch_for_writing(Shipment, code)
+            stream.append(Updated(code=None, note="second"))
+            projected = await session.events.project_latest(Shipment, code)
+            assert projected is not None
+            assert projected.notes == ["first", "second"]
+            stored = await session.events.fetch_latest(Shipment, own if by_id else code)
+            assert stored == Shipment(id=own, code=code, notes=["first"])
+            await session.save_changes()
+        async with store.lightweight_session() as session:
+            stream = await session.events.fetch_for_writing(Shipment, code)
+            assert stream.current_version == 3
+            assert stream.aggregate == Shipment(id=own, code=code, notes=["first", "second"])
+
+
+@pytest.mark.baseline(f"{CACHING}.an_async_aggregate_is_taken_from_the_cache_by_its_mapped_key")
+async def test_the_cache_is_used_with_a_key(conninfo: str) -> None:
+    cache, own, code = RecordingCache(), uuid4(), Code("cached")
+    async with DocumentStore(conninfo, options(aggregate_write_cache=cache)) as store:
+        store.projections.snapshot(Shipment, SnapshotLifecycle.ASYNC)
+        store.events.cache_for_writing(Shipment)
+        async with store.lightweight_session() as session:
+            session.events.start_stream(own, Opened(code=code), Updated(code=None, note="1"))
+            await session.save_changes()
+            (await session.events.fetch_for_writing(Shipment, code)).append(Updated(code=None, note="2"))
+            await session.save_changes()
+        async with store.lightweight_session() as session:
+            session.events.append(own, Updated(code=None, note="3"))
+            await session.save_changes()
+        hits = cache.hits
+        async with store.lightweight_session() as session:
+            stream = await session.events.fetch_for_writing(Shipment, code)
+        assert cache.hits == hits + 1
+        assert (stream.id, stream.current_version) == (own, 4)
+        assert stream.aggregate == Shipment(id=own, code=code, notes=["1", "2", "3"])

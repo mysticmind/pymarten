@@ -73,7 +73,7 @@ class SessionOptions:
     """Do everything in one transaction with this isolation, from the first use until the changes are saved.
 
     All reads then see the same data. `IsolationLevel.SERIALIZABLE` also refuses to save what is based on data that has
-    changed since, with `psycopg.errors.SerializationFailure`. Sessions that only read cannot write anything then.
+    changed since, with `ConcurrencyError`. Sessions that only read cannot write anything then.
     """
     connection: AsyncConnection[Any] | None = None
     """Your own connection, to do something else in the same transaction.
@@ -337,6 +337,10 @@ class SessionConnection:
             try:
                 if not held.connection.closed:
                     await held.connection.rollback()
+            except psycopg.OperationalError:
+                # Without a connection, PostgreSQL undoes the transaction by itself.
+                if not held.connection.closed:
+                    raise
             finally:
                 await held.stack.aclose()
 

@@ -5,6 +5,7 @@ import pytest
 from psycopg import errors
 from psycopg_pool import PoolTimeout
 
+from pymarten.errors import SessionUnusableError
 from pymarten.retries import can_read_again, can_save_again
 
 READS = "CoreTests.read_retry_classification"
@@ -90,3 +91,15 @@ def test_only_reads_are_repeated_without_a_connection(error: psycopg.Error) -> N
 def test_temporary_errors(error: psycopg.Error) -> None:
     assert can_read_again(error)
     assert can_save_again(error)
+
+
+@pytest.mark.baseline(
+    "CoreTests.Bug_6360_no_write_retry_inside_a_caller_owned_transaction"
+    ".an_unusable_transaction_is_never_replayed_whatever_caused_it"
+)
+def test_a_session_that_cannot_go_on_is_not_worth_it() -> None:
+    """Only errors of the database are, and this is none, whatever has caused it."""
+    unusable = SessionUnusableError("something in its transaction has failed")
+    unusable.__cause__ = errors.DeadlockDetected()
+    assert can_save_again(unusable.__cause__)
+    assert not isinstance(unusable, psycopg.Error)

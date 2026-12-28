@@ -36,7 +36,12 @@ from pymarten.schema.tenants import (
     check_reserved,
     check_suffixes,
     check_tenant_name,
+    continue_sequences,
     drop_partitions,
+    lacks_partitions,
+    lost_partitions,
+    missing_partitions,
+    missing_sequences,
     open_registry,
     register_tenants,
     registered_tenants,
@@ -204,6 +209,9 @@ class MartenStorage:
 
         This also brings the tables that have such partitions up to date, whatever `auto_create` says. With events,
         that is the whole event store. If there are global projections, their events get a partition as well.
+
+        Tables of document types that are not registered here get the partitions too, if they are in a schema of this
+        store. So a program that adds tenants need not know what an application stores.
         """
         await self._add_tenants(with_suffixes(self._options, tenants))
 
@@ -215,7 +223,8 @@ class MartenStorage:
             if tenant in await registered_tenants(connection, self._options):
                 sequence = sql.Identifier(self._options.schema_of_events, tenant_sequence(tenant)).as_string(connection)
                 found = await connection.execute("select to_regclass(%s) is not null", (sequence,))
-                if not self._options.partition_events_by_tenant or await found.fetchone() == (True,):
+                complete = not self._options.partition_events_by_tenant or await found.fetchone() == (True,)
+                if complete and not await lacks_partitions(connection, self._documents.schemas, tenant):
                     return
         await self._add_tenants({tenant: tenant}, any_character=True)
 
@@ -237,15 +246,21 @@ class MartenStorage:
                 await check_can_update(connection, self._options, self._tags)
                 await check_can_partition(connection, self._options)
             await register_tenants(connection, self._options, wanted, tables)
+            role, schemas = self._options.schema_role, self._documents.schemas
+            lost = await lost_partitions(connection, self._options, schemas)
+            await apply(connection, Migration(updates=tuple(lost), role=role))
             if by_events:
                 tenants = await registered_tenants(connection, self._options)
+                made = await missing_sequences(connection, self._options, tenants)
                 parts = _event_parts(
                     self._options, self._documents, self._tags, self._projections.natural_keys, tenants
                 )
-                await bring_up_to_date(
-                    connection, self._options.schema, parts, AutoCreate.CREATE_OR_UPDATE, self._options.schema_role
-                )
+                await bring_up_to_date(connection, self._options.schema, parts, AutoCreate.CREATE_OR_UPDATE, role)
+                await continue_sequences(connection, self._options, made)
             await self._update(connection, managed)
+            known = [self._documents.mapping_for(model).location for model in self._documents.models]
+            updates = await missing_partitions(connection, self._options, schemas, [*known, *tables])
+            await apply(connection, Migration(updates=tuple(updates), role=role))
 
     async def remove_tenants(self, suffixes: Iterable[str]) -> None:
         """Drop the partitions that `add_tenants` made, **with all documents and events in them**, and their tenants.

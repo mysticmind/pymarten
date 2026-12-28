@@ -6,6 +6,7 @@ from uuid import UUID, uuid4
 
 import psycopg
 import pytest
+from psycopg import sql
 from psycopg.conninfo import make_conninfo
 from pydantic import BaseModel
 
@@ -301,3 +302,47 @@ async def test_live_aggregates_have_no_table(marten_databases: MartenDatabases) 
     with psycopg.connect(conninfo) as connection:
         tables = connection.execute("select to_regclass('mt_doc_user') is null, to_regclass('mt_doc_tally') is null")
         assert tables.fetchone() == (False, True)
+
+
+@pytest.mark.baseline(
+    f"{SINGLE}.explorer_status_read_still_resolves_a_registered_tenant",
+    f"{SINGLE}.explorer_status_read_throws_for_an_unknown_tenant",
+    f"{TENANCY}.using_static_database_multitenancy.creates_databases_from_apply",
+    f"{TENANCY}.single_server_command_line_database_creation.resource_setup_on_startup_creates_the_tenant_database",
+)
+async def test_applying_the_schema_creates_the_databases(marten_databases: MartenDatabases) -> None:
+    server, prefix = marten_databases.empty(), f"apply_{uuid4().hex[:8]}"
+    shared, own = f"{prefix}_shared", f"{prefix}_own"
+    try:
+        async with MultiDatabaseStore(
+            SingleServer(server, {shared: ["acme", "globex"]}, tenants=[own]), OPTIONS
+        ) as store:
+            store.documents.register(User)
+            assert (await store.apply_all_configured_changes_to_databases()).keys() == {shared, own}
+            for tenant in ("globex", own):
+                found = await store.find_for_tenant(tenant)
+                assert found is not None
+                await found.storage.assert_database_matches_configuration()
+                assert await found.projection_statuses() == []
+            assert await store.find_for_tenant(f"{prefix}_unknown") is None
+        with psycopg.connect(server) as connection:
+            query = "select datname::text from pg_database where datname like %s order by 1"
+            assert connection.execute(query, (f"{prefix}%",)).fetchall() == [(own,), (shared,)]
+    finally:
+        with psycopg.connect(server, autocommit=True) as connection:
+            for name in (shared, own):
+                connection.execute(sql.SQL("drop database if exists {} with (force)").format(sql.Identifier(name)))
+
+
+@pytest.mark.baseline(
+    f"{TENANCY}.sharded_tenancy_remove_lifecycle_tests.RemoveMartenManagedTenantsAsync_routes_to_the_sharded_removal_path"
+)
+async def test_a_removed_tenant_is_nowhere(marten_databases: MartenDatabases) -> None:
+    pool = Pool(marten_databases)
+    async with pool.store() as store:
+        await store.add_tenant("gone", "shard_03")
+        assert holders(pool, "gone") == ["shard_03"]
+        await store.remove_tenant("gone")
+        assert await store.find_for_tenant("gone") is None
+        assert holders(pool, "gone") == []
+        assert all("gone" not in each.tenants for each in await store.tenancy.databases())

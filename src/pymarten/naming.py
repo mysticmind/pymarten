@@ -54,6 +54,11 @@ def event_alias(event_type: type[BaseModel]) -> str:
     return _csharp_name(event_type)
 
 
+def aggregate_alias(aggregate_type: type[BaseModel]) -> str:
+    """The name .NET Marten stores for the type of a stream. The rules are those of events."""
+    return event_alias(aggregate_type)
+
+
 def nested_event_alias(event_type: type[BaseModel]) -> str:
     """The name .NET Marten stores with `EventNamingStyle.SmarterTypeName`: `user_events.created` for a nested class.
 

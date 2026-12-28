@@ -14,26 +14,30 @@ Counted without the tests that only concern .NET. Those are in `tests/parity/pla
 
 | Tests | Covered | Of | Open |
 |---|---|---|---|
-| Daemon | 265 | 390 | 125 |
-| Event sourcing | 1562 | 1645 | 83 |
-| Events partitioned by tenant | 194 | 285 | 91 |
-| LINQ | 1002 | 1074 | 72 |
-| Documents | 1052 | 1121 | 69 |
-| Core | 383 | 446 | 63 |
-| Multi-tenancy | 191 | 223 | 32 |
-| Stress | 0 | 30 | 30 |
-| Value types | 183 | 194 | 11 |
-| Patching | 102 | 109 | 7 |
+| Daemon | 311 | 344 | 33 |
+| Event sourcing | 1575 | 1642 | 67 |
+| Events partitioned by tenant | 228 | 256 | 28 |
+| LINQ | 1018 | 1069 | 51 |
+| Documents | 1079 | 1116 | 37 |
+| Core | 412 | 441 | 29 |
+| Multi-tenancy | 198 | 223 | 25 |
+| Stress | 5 | 10 | 5 |
+| Value types | 183 | 184 | 1 |
+| Patching | 102 | 104 | 2 |
 | Several hosts | 0 | 4 | 4 |
+| Extensions: vectors, PostGIS, TimescaleDB | 85 | 88 | 3 |
 
-That is 587 open. Some of them only concern .NET, but are not recorded as such yet.
+That is 291 open. Some of them only concern .NET, but are not recorded as such yet.
 
 ## The last batch
 
-- Async projections can be rewound like subscriptions, and `projections parked --wait` waits for another process.
-- `fetch_for_writing` answers at the version of what it has read, also if an event arrives between its reads.
-- Tests of the event store, the daemon and events partitioned by tenant. A marker is only given if the test shows the
-  same as that of .NET; `audit.py` prints the .NET code behind each marker of a file, to check that.
+- Adding a tenant gives it partitions in every table that has them for each tenant, also in those of document types that
+  the program does not know. What somebody has dropped or detached is repaired, and a lost event sequence goes on after
+  the events that are there.
+- `session.stream_rows` reads the rows of an SQL query one after another, like `AdvancedSql.StreamAsync`.
+- A session whose connection is lost can be closed without another error.
+- Tests of everyday queries, metadata, indexes, health checks, several daemons, and tenants in a pool of databases.
+- `RebuildWithBulkCopy` has no counterpart. It would only make rebuilds faster.
 
 ## Where to go on
 
@@ -56,3 +60,14 @@ Open on purpose, because Python behaves differently:
 - `fetch_for_writing` with a cached aggregate reads only the version of the stream. If an event arrives just after
   that, the save reports a conflict, while .NET already answers with that event.
 - Marking events of a tenant as skipped is refused in a store without tenants. .NET ignores the tenant.
+- `order_by` twice adds a second order, like SQLAlchemy. In .NET the later one leads.
+- A `VectorProjection` with `map_from_aggregate` can be inline. .NET refuses that.
+- Configuring the same full-text index twice is an error, because two indexes would have one name. .NET keeps one.
+- `HighWaterCheck` looks for events after the mark of each tenant. .NET only looks at when that was last written.
+- The revision of a snapshot is always a `bigint`. .NET makes an `integer` for aggregates that implement `IRevisioned`,
+  which a model cannot say, and accepts a `bigint` for them as well.
+- Members of an enum are stored under the names that they have in .NET by default. Other naming policies for them, such as
+  snake case, are not supported.
+- `StoreOptions.auto_create` is `NONE` by default. .NET creates and updates.
+- `add_tenants` refuses names that are no partition names, such as `tenant-a`, unless you give a suffix.
+- `MultiDatabaseStore.add_tenant` always repairs lost partitions. .NET does that once in each process.
