@@ -365,6 +365,7 @@ store = DocumentStore(
 |---|---|---|
 | Casing | `DEFAULT`, `CAMEL`, `SNAKE` | `DEFAULT`: .NET member names, usually PascalCase |
 | Enums | `INTEGER`, `STRING` | `INTEGER` |
+| Enums in columns (`column_enums`, .NET's `DuplicatedFieldEnumStorage`) | `INTEGER`, `STRING` | As in the JSON |
 
 **Write strictly, read leniently.** Writes use exactly the configured format. Reads accept unambiguous alternatives,
 such as an enum as an integer or a name, or a decimal as a number or a string.
@@ -694,7 +695,7 @@ missing.
 | Options of the event store | `EnableUniqueIndexOnEventId`, `EnableEventTypeIndex`, `UseMandatoryStreamTypeDeclaration` | `unique_event_ids`, `index_event_types`, `mandatory_stream_types` | Bulk inserts also refuse streams without a type, which .NET lets pass |
 | Session options | `SessionOptions` with `Timeout`, `IsolationLevel`, `ForTransaction()`, `ConcurrencyChecks`; every command may take 5 seconds | `SessionOptions` with `timeout`, `isolation`, `connection`, `check_versions`; no limit by default | A limit that nobody asked for surprises. A save that fails undoes itself, but not the rest of the caller's transaction |
 | Own schema objects | `Storage.ExtendedSchemaObjects` and `FeatureSchemaBase`, with the classes of Weasel | `StoreOptions.schema_objects`, with tables of SQLAlchemy, and SQL for functions and sequences; `TenantTable` for `PartitionPerTenant()` | SQL needs no model of its own, because PostgreSQL does the comparison |
-| Columns of fields | `Duplicate(x => x.Status, pgType:, notNull:)` | `duplicated=[Duplicate("status", type=…, not_null=True)]` | A plain name is enough without these |
+| Columns of fields | `Duplicate(x => x.Status, pgType:, configure:, notNull:)` | `duplicated=[Duplicate("status", type=…, not_null=True, indexed=False)]` | A plain name is enough without these. In place of `configure:`, leave out the index and give one of your own |
 | Indexes by tenant | `StartIndexesByTenantId`, for a type or as a policy | `start_indexes_by_tenant`, for a type or in `document_defaults` | |
 | Rights on tables | `Migrator.Role`, and templates with `GRANT` | `schema_role`, and `alter default privileges` | PostgreSQL does what the templates are for, also for tables that come later |
 | Changes for other tenants | `AnyTenant()` or `TenantIsOneOf()` in the condition | `tenants=None` for all, or `tenants=["a", "b"]`, for `delete_where`, `patch_where` and so on | |

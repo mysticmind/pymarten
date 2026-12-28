@@ -22,7 +22,7 @@ import sqlalchemy as sa
 from pydantic import BaseModel, RootModel
 from pydantic.fields import FieldInfo
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
-from sqlalchemy.dialects.postgresql.psycopg import PGDialect_psycopg
+from sqlalchemy.dialects.postgresql.psycopg import PGCompiler_psycopg, PGDialect_psycopg
 from sqlalchemy.engine.interfaces import Dialect
 from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.sql import operators
@@ -46,10 +46,31 @@ _TWO_VALUED = {operators.eq: operators.is_not_distinct_from, operators.ne: opera
 """What the aliases of joined items of lists start with."""
 
 
+class _Compiler(PGCompiler_psycopg):
+    @override
+    def visit_binary(self, binary: sa.BinaryExpression[Any], *args: Any, **kw: Any) -> str:
+        field, value = binary.left, binary.right
+        if (
+            isinstance(field, Field)
+            and isinstance(value, sa.BindParameter)
+            and isinstance(value.value, Enum)
+            and (column := field.column_of_enum(**kw))
+        ):
+            in_column = _EnumType(in_column=True)
+            sides = sa.literal_column(column, in_column), sa.literal(value.value, in_column)
+            binary = sa.BinaryExpression(*sides, binary.operator, type_=binary.type, negate=binary.negate)
+        return cast("str", super().visit_binary(binary, *args, **kw))  # type: ignore[no-untyped-call]
+
+    @override
+    def order_by_clause(self, select: Any, **kw: Any) -> str:
+        return cast("str", super().order_by_clause(select, **{**kw, "in_order": True}))  # type: ignore[no-untyped-call]
+
+
 class MartenDialect(PGDialect_psycopg):
     """PostgreSQL, with the settings of one store."""
 
     supports_statement_cache = False
+    statement_compiler = _Compiler
 
     def __init__(
         self,
@@ -74,15 +95,22 @@ class _EnumType(sa.TypeDecorator[Any]):
     impl = sa.Integer
     cache_ok = False
 
+    def __init__(self, *, in_column: bool = False) -> None:
+        super().__init__()
+        self._in_column = in_column
+
+    def _storage(self, dialect: Dialect) -> EnumStorage:
+        assert isinstance(dialect, MartenDialect)  # noqa: S101
+        return dialect.serializer.column_enums if self._in_column else dialect.serializer.enums
+
     @override
     def load_dialect_impl(self, dialect: Dialect) -> sa.types.TypeEngine[Any]:
-        assert isinstance(dialect, MartenDialect)  # noqa: S101
-        return sa.String() if dialect.serializer.enums is EnumStorage.STRING else sa.Integer()
+        return sa.String() if self._storage(dialect) is EnumStorage.STRING else sa.Integer()
 
     @override
     def process_bind_param(self, value: object, dialect: Dialect) -> object:
         assert isinstance(dialect, MartenDialect)  # noqa: S101
-        return dialect.serializer.enum_value(value) if isinstance(value, Enum) else value
+        return dialect.serializer.enum_value(value, self._storage(dialect)) if isinstance(value, Enum) else value
 
 
 class _ValueType(sa.TypeDecorator[Any]):
@@ -255,7 +283,7 @@ def column_type(mapping: DocumentMapping[Any], field: str, serializer: JsonSeria
         return chosen
     _, python_type, big = _resolve(mapping.owner_of(field), field)
     if _is_plain_type(python_type):
-        return _scalar(python_type, big=big, enums=serializer.enums).column
+        return _scalar(python_type, big=big, enums=serializer.column_enums).column
     if get_origin(python_type) in _ARRAYS:
         item_type, big = unwrap(get_args(python_type)[0])
         if _is_plain_type(item_type) and not (isinstance(item_type, type) and issubclass(item_type, Enum | bytes)):
@@ -269,9 +297,16 @@ def copy_sql(mapping: DocumentMapping[Any], field: str, serializer: JsonSerializ
     data = json_sql(mapping, field, serializer)
     if column in JSON_TYPES:
         return f"nullif({data}, 'null')" if column == "jsonb" else f"nullif({data}, 'null')::{column}"
+    path, python_type, _ = _resolve(mapping.owner_of(field), field)
     if not column.endswith("[]"):
+        if _is_enum(python_type) and serializer.column_enums is not serializer.enums:
+            members = " ".join(
+                f"WHEN {_quote(str(serializer.enum_value(member)))}"
+                f" THEN {_quote(serializer.enum_value(member, serializer.column_enums))}"
+                for member in python_type
+            )
+            return f"CASE {_json_text(None, path, serializer)} {members} END"
         return value_sql(mapping, field, serializer, schema)
-    _, python_type, _ = _resolve(mapping.owner_of(field), field)
     item_type, big = unwrap(get_args(python_type)[0]) if get_args(python_type) else (str, False)
     item = _scalar(item_type, big=big, enums=serializer.enums).convert("e.item", schema)
     items = f"jsonb_array_elements_text({data}) with ordinality as e(item, position)"
@@ -279,6 +314,10 @@ def copy_sql(mapping: DocumentMapping[Any], field: str, serializer: JsonSerializ
         f"case when jsonb_typeof({data}) = 'array' "
         f"then array(select {item} from {items} order by e.position)::{column} end"
     )
+
+
+def _is_enum(python_type: Any) -> bool:  # noqa: ANN401
+    return isinstance(python_type, type) and issubclass(python_type, Enum)
 
 
 JSON_TYPES = ("jsonb", "json")
@@ -426,6 +465,22 @@ class Condition(Expression):
         return self._template.format(*(compiler.process(part, **kw) for part in self._parts))
 
 
+class _OneOf(Condition):
+    inherit_cache = False
+
+    def __init__(self, value: Field, options: list[Any]) -> None:
+        super().__init__("({} = ANY ({}))", value, sa.bindparam(None, options, ARRAY(value.type), unique=True))
+        self._value = value
+        self._options = options
+
+    @override
+    def write(self, compiler: SQLCompiler, **kw: Any) -> str:
+        if all(isinstance(option, Enum) for option in self._options) and (column := self._value.column_of_enum(**kw)):
+            options = sa.bindparam(None, self._options, ARRAY(_EnumType(in_column=True)), unique=True)
+            return f"({column} = ANY ({compiler.process(options, **kw)}))"
+        return super().write(compiler, **kw)
+
+
 class NgramMatch(Condition):
     """Whether a text has parts of words."""
 
@@ -529,12 +584,23 @@ class Field(Expression):
         alias, contents = locate(self._alias, owner, kw.get("contents"))
         if self._root is not None and contents is None and kw.get("contents") is not None:
             raise ConfigurationError(f"nothing in this query has the alias {alias!r}; join it")
-        if column := self._column(contents):
+        # If columns have enums in another form than the JSON, only comparisons with a value and the order use them.
+        differs = _is_enum(self.annotation) and dialect.serializer.column_enums is not dialect.serializer.enums
+        if (column := self._column(contents)) and (kw.get("in_order") or not differs):
             return f"{alias}.{column}"
         text = self.text(compiler, **kw)
         scalar = _scalar(self.annotation, big=self._big, enums=dialect.serializer.enums)
         converted = scalar.convert(text, dialect.marten_schema)
         return f"({converted})" if converted is text else converted
+
+    def column_of_enum(self, **kw: Any) -> str | None:  # noqa: ANN401
+        """The column of this enum, if it has one."""
+        if not _is_enum(self.annotation):
+            return None
+        owner = self._path[0].model if self._path else self._root
+        alias, contents = locate(self._alias, owner, kw.get("contents"))
+        column = self._column(contents)
+        return f"{alias}.{column}" if column else None
 
     def text(self, compiler: SQLCompiler, **kw: Any) -> str:  # noqa: ANN401
         """The value as it is written in the JSON."""
@@ -586,7 +652,7 @@ class Field(Expression):
             raise TypeError("in_() needs a list of values; use join() to compare with other documents")
         options = _values_of(other, "in_()")
         given = [self._same_type(value) for value in options if value is not None]
-        found = Condition("({} = ANY ({}))", self, sa.bindparam(None, given, ARRAY(self.type), unique=True))
+        found = _OneOf(self, given)
         return found if len(given) == len(options) else Condition("({} OR {} IS NULL)", found, self)
 
     def _same_type(self, value: object) -> object:

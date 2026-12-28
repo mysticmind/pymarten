@@ -97,6 +97,10 @@ async def everything[T: BaseModel](store: DocumentStore, model: type[T], tenant:
     f"{BULK}.load_with_small_batch_and_overwrites_smoke_test",
     "DocumentDbTests.bulk_insert_regressions"
     ".load_with_batch_larger_than_batch_size_and_overwrite_existing_on_empty_database",
+    "DocumentDbTests.bulk_loading_Tests.load_with_multiple_batches_async",
+    "DocumentDbTests.bulk_loading_Tests.load_with_small_batch_async",
+    "DocumentDbTests.bulk_loading_Tests.load_with_small_batch_and_ignore_duplicates_smoke_test_async",
+    "DocumentDbTests.bulk_loading_Tests.load_with_small_batch_and_overwrites_smoke_test_async",
 )
 @EVERY
 async def test_more_than_one_batch(store: DocumentStore, mode: BulkInsertMode) -> None:
@@ -118,6 +122,9 @@ async def test_more_than_one_batch(store: DocumentStore, mode: BulkInsertMode) -
     f"{BULK}.load_with_ignore_duplicates",
     f"{BULK}.load_with_overwrite_duplicates",
     "DocumentDbTests.bulk_insert_regressions.inserts_only_duplicate_raises_document_already_exists",
+    "DocumentDbTests.bulk_loading_Tests.load_with_ignore_duplicates_async",
+    "DocumentDbTests.bulk_loading_Tests.load_with_overwrite_duplicates_async",
+    "DocumentDbTests.bulk_loading_Tests.load_across_multiple_tenants_async",
 )
 @pytest.mark.parametrize("tenancy", list(TenancyStyle), ids=lambda tenancy: tenancy.name.lower())
 async def test_what_is_there_already(marten_databases: MartenDatabases, tenancy: TenancyStyle) -> None:
@@ -203,6 +210,12 @@ async def test_ids_are_assigned(store: DocumentStore, mode: BulkInsertMode) -> N
     f"{BULK}.can_bulk_insert_soft_deletable_documents_when_using_overwrite_mode",
     "DocumentDbTests.bulk_insert_regressions.two_sub_classes_of_one_hierarchy",
     "DocumentDbTests.bulk_insert_regressions.bulk_insert_a_duplicated_string_array",
+    "DocumentDbTests.bulk_loading_Tests.load_with_small_batch_and_duplicated_data_field",
+    "DocumentDbTests.bulk_loading_Tests.load_with_small_batch_and_duplicated_data_field_async",
+    "DocumentDbTests.bulk_loading_Tests.load_with_small_batch_and_duplicated_fields_async",
+    "DocumentDbTests.bulk_loading_Tests.can_bulk_insert_mixed_list_of_objects_by_objects",
+    "DocumentDbTests.bulk_insert_regressions.can_do_a_bulk_insert_against_the_child_type",
+    "DocumentDbTests.bulk_insert_regressions.can_do_a_bulk_insert_against_the_parent",
 )
 @EVERY
 async def test_all_kinds_of_documents(
@@ -274,6 +287,9 @@ async def test_foreign_keys_and_unique_indexes(store: DocumentStore) -> None:
     f"{BULK}.load_enlist_transaction",
     f"{BULK}.load_enlist_transaction_no_commit",
     f"{BULK}.can_bulk_insert_mixed_list_of_objects_enlist_transaction",
+    "DocumentDbTests.bulk_loading_Tests.load_enlist_transaction_async",
+    "DocumentDbTests.bulk_loading_Tests.load_enlist_transaction_async_no_commit",
+    "DocumentDbTests.bulk_loading_Tests.can_bulk_insert_mixed_list_of_objects_enlist_transaction_async",
 )
 @EVERY
 async def test_a_transaction_of_your_own(

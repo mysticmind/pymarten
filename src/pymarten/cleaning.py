@@ -10,6 +10,7 @@ from pymarten.documents.mapping import DocumentRegistry
 from pymarten.errors import ConfigurationError
 from pymarten.liveness import OwnConnection
 from pymarten.options import StoreOptions
+from pymarten.row_security import access_of, apply_access, settings_in_use
 from pymarten.schema.migration import lock_schema
 from pymarten.schema.partitions import tenant_sequence
 from pymarten.schema.tenants import TENANTS_TABLE, delete_tenant, registered_tenants, tenant_registry
@@ -75,19 +76,36 @@ class DatabaseCleaner:
             await self._truncate(connection, await self._find_tables(connection))
 
     async def delete_documents(self, *models: type[BaseModel]) -> None:
-        """Delete all documents of these types, with those of their subclasses, and any that refer to them."""
+        """Delete all documents of these types, with those of their subclasses.
+
+        Documents that refer to them go as well, unless a type shares its table with other classes. Then the foreign
+        keys decide, as for any deletion.
+        """
         await self._prepare()
-        names = {self._table_of(model) for model in models}
+        mappings = [self._documents.mapping_for(model) for model in models]
+        whole = {mapping.table for mapping in mappings if mapping.narrowed_to is None}
         async with await OwnConnection.connect(self._conninfo) as connection:
-            await self._truncate(connection, [name for name in await self._find_tables(connection) if name in names])
+            found = await self._find_tables(connection)
+            await self._truncate(connection, [name for name in found if name in whole])
+            for mapping in mappings:
+                if mapping.narrowed_to is not None and mapping.table in {*found} - whole:
+                    await self._delete_classes(connection, mapping.table, mapping.narrowed_to)
 
     async def delete_documents_except(self, *models: type[BaseModel]) -> None:
         """Delete the documents of all registered types but these. Any that refer to deleted ones go as well."""
         await self._prepare()
-        kept = {self._table_of(model) for model in models}
-        names = {self._table_of(model) for model in self._documents.models} - kept
+        kept: dict[str, list[str] | None] = {}
+        for mapping in map(self._documents.mapping_for, models):
+            earlier = kept.get(mapping.table, [])
+            classes = mapping.narrowed_to
+            kept[mapping.table] = None if earlier is None or classes is None else [*earlier, *classes]
+        names = {self._table_of(model) for model in self._documents.models} - {*kept}
         async with await OwnConnection.connect(self._conninfo) as connection:
-            await self._truncate(connection, [name for name in await self._find_tables(connection) if name in names])
+            found = await self._find_tables(connection)
+            await self._truncate(connection, [name for name in found if name in names])
+            for name, classes in kept.items():
+                if classes is not None and name in found:
+                    await self._delete_classes(connection, name, classes, others=True)
 
     async def delete_all_event_data(self) -> None:
         """Delete all events and streams, and what is known about the progress of projections.
@@ -158,3 +176,13 @@ class DatabaseCleaner:
         if names:
             tables = sql.SQL(", ").join(sql.Identifier(self._options.schema, name) for name in names)
             await connection.execute(sql.SQL("truncate {} cascade").format(tables))
+
+    async def _delete_classes(
+        self, connection: AsyncConnection[Any], name: str, classes: list[str], *, others: bool = False
+    ) -> None:
+        """Delete the documents of some classes that share a table, or of the others."""
+        # With row level security, PostgreSQL then refuses instead of leaving out the documents of tenants.
+        await apply_access(connection, access_of(await settings_in_use(connection, self._options.schema), None))
+        condition = sql.SQL("mt_doc_type <> all(%s)" if others else "mt_doc_type = any(%s)")
+        table = sql.Identifier(self._options.schema, name)
+        await connection.execute(sql.SQL("delete from {} where {}").format(table, condition), (classes,))

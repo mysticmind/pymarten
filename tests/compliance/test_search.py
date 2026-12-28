@@ -11,6 +11,7 @@ from psycopg.rows import scalar_row
 from pydantic import BaseModel
 
 from pymarten import (
+    AutoCreate,
     ConfigurationError,
     DocumentAlreadyExistsError,
     DocumentStore,
@@ -21,6 +22,8 @@ from pymarten import (
     IndexMethod,
     Metadata,
     NgramIndex,
+    StoreOptions,
+    TenancyStyle,
     TextSearch,
     TextWeight,
     fields,
@@ -29,6 +32,7 @@ from pymarten import (
 from pymarten.documents.indexes import DocumentIndex
 from pymarten.documents.query import table_clause
 from tests.compliance.widgets import persist
+from tests.database import MartenDatabases
 
 
 class Author(BaseModel):
@@ -65,6 +69,18 @@ async def ids(store: DocumentStore, match: Any) -> list[str]:  # noqa: ANN401
         return await session.query(Article).where(match).order_by(a.id).select(a.id).to_list()
 
 
+@pytest.mark.baseline(
+    "DocumentDbTests.full_text_index.using_full_text_query_through_query_session",
+    "DocumentDbTests.full_text_index.search_in_query_sample",
+    "DocumentDbTests.full_text_index.plain_text_search_in_query_sample",
+    "DocumentDbTests.full_text_index.phrase_search_in_query_sample",
+    "DocumentDbTests.full_text_index.web_search_in_query_sample",
+    "DocumentDbTests.full_text_index.should_search_with_store_options_for_specific_members",
+    "DocumentDbTests.full_text_index.prefix_search_matches_partial_enum_value_GH_1327",
+    "DocumentDbTests.full_text_index.prefix_search_async_convenience_matches_the_linq_form",
+    "DocumentDbTests.full_text_index.prefix_search_tolerates_tsquery_operators_in_the_term",
+    "DocumentDbTests.full_text_index.prefix_search_with_only_operators_matches_nothing_without_throwing",
+)
 @pytest.mark.parametrize(
     ("text", "mode", "found"),
     [
@@ -81,6 +97,10 @@ async def ids(store: DocumentStore, match: Any) -> list[str]:  # noqa: ANN401
         ("'); drop -- & | ! : \\ \" (", TextSearch.WEB, []),
         ("fox's & | !( :* \\", TextSearch.PREFIX, ["2"]),
         ("100% %s {0}", TextSearch.PLAIN, []),
+        ("rain & mos", TextSearch.PREFIX, ["3"]),
+        ("rain | mos", TextSearch.PREFIX, ["3"]),
+        ("rain ! ( mos )", TextSearch.PREFIX, ["3"]),
+        ("& | ! ( ) : *", TextSearch.PREFIX, []),
         ("", TextSearch.PREFIX, []),
     ],
 )
@@ -90,6 +110,12 @@ async def test_text_search(documents: DocumentStore, text: str, mode: TextSearch
     assert await ids(documents, text_search(a, text, mode=mode)) == found
 
 
+@pytest.mark.baseline(
+    "DocumentDbTests.full_text_rank_ordering.a_title_match_outranks_a_body_match",
+    "DocumentDbTests.full_text_rank_ordering.the_search_term_is_parameterized",
+    "DocumentDbTests.full_text_rank_ordering.the_rank_uses_the_same_vector_as_the_filter",
+    "DocumentDbTests.full_text_rank_ordering.then_by_text_rank_composes_after_another_ordering",
+)
 async def test_rank(documents: DocumentStore) -> None:
     documents.documents.register(Article, indexes=[ENGLISH])
     title, body = Article(id="title", title="A fox"), Article(id="body", body="A fox and another fox and a third fox")
@@ -102,12 +128,23 @@ async def test_rank(documents: DocumentStore) -> None:
         assert ranks == sorted(ranks, reverse=True)
         assert ranks[1] > ranks[2] > 0
         assert await query.where(match.rank > ranks[2]).count() == 2
+        by_title = await session.query(Article).where(match).order_by(a.title, match.rank.desc()).to_command()
+        assert "'fox'" not in by_title.sql
+        assert "fox" in by_title.parameters.values()
+        order = by_title.sql.split("ORDER BY ")[1]
+        assert order.index("Title") < order.index("ts_rank(")
+        vector = by_title.sql.split(" @@ ")[0].split("WHERE ")[1]
+        assert "setweight" in vector
+        assert f"ts_rank({vector}," in order
 
 
 @pytest.mark.baseline(
     f"{SEARCHES}.warns_when_an_index_exists_but_none_matches_the_regconfig",
     f"{SEARCHES}.warns_once_per_document_type_and_regconfig",
     f"{SEARCHES}.no_warning_when_the_regconfig_matches_an_index",
+    "DocumentDbTests.full_text_index.text_search_with_non_default_regConfig_sample",
+    "DocumentDbTests.full_text_index.should_search_with_store_options_with_multipleIndexes",
+    "DocumentDbTests.full_text_index.creating_multiple_full_text_index_with_different_regConfigs_and_custom_data_config_should_create_the_indexes_with_different_recConfigs",
 )
 async def test_other_languages(documents: DocumentStore, caplog: pytest.LogCaptureFixture) -> None:
     documents.documents.register(Article, indexes=[ENGLISH, FullTextIndex("italian", config="italian")])
@@ -146,6 +183,10 @@ async def test_search_in_a_hierarchy_and_a_join(documents: DocumentStore) -> Non
         assert await pairs.order_by(a.id).select(a.id, other.id).to_list() == [("article", "essay"), ("essay", "essay")]
 
 
+@pytest.mark.baseline(
+    "DocumentDbTests.NgramSearchTests.test_ngram_search_returns_data",
+    "DocumentDbTests.NgramSearchTests.test_ngram_on_nested_prop_search_returns_data",
+)
 async def test_ngrams(documents: DocumentStore) -> None:
     documents.documents.register(Article, indexes=[NgramIndex("title"), NgramIndex("author.name")])
     await persist(documents, *ARTICLES)
@@ -168,6 +209,9 @@ async def plan(store: DocumentStore, condition: sa.ColumnElement[bool]) -> str:
             return "\n".join(await cursor.fetchall())
 
 
+@pytest.mark.baseline(
+    "DocumentDbTests.computed_indexes.specify_a_different_mechanism_to_customize_the_index",
+)
 async def test_postgres_uses_the_indexes(documents: DocumentStore) -> None:
     documents.documents.register(
         Article,
@@ -193,6 +237,9 @@ async def test_postgres_uses_the_indexes(documents: DocumentStore) -> None:
         assert index in await plan(documents, condition)
 
 
+@pytest.mark.baseline(
+    "DocumentDbTests.UniqueIndexTests.given_two_documents_with_the_same_value_for_unique_field_with_single_property_when_created_then_throws_exception",
+)
 async def test_unique(documents: DocumentStore) -> None:
     documents.documents.register(
         Article,
@@ -231,6 +278,9 @@ async def test_mistakes(documents: DocumentStore, indexes: list[DocumentIndex], 
         await register_and_use()
 
 
+@pytest.mark.baseline(
+    "DocumentDbTests.weighted_full_text_index.a_uniform_weighting_is_refused",
+)
 def test_mistakes_in_one_index() -> None:
     with pytest.raises(ConfigurationError, match="either all fields"):
         FullTextIndex("title", {"body": TextWeight.A})
@@ -289,7 +339,10 @@ def test_configurations_are_names(config: str) -> None:
         text_search(a, "fox", config=config)
 
 
-@pytest.mark.baseline(f"{SEARCHES}.two_explicitly_named_indexes_sharing_a_regconfig_are_refused_at_query_time")
+@pytest.mark.baseline(
+    f"{SEARCHES}.two_explicitly_named_indexes_sharing_a_regconfig_are_refused_at_query_time",
+    "DocumentDbTests.NgramSearchTests.test_ngram_search_throws_exception_on_non_string_prop",
+)
 async def test_mistakes_in_searches(documents: DocumentStore) -> None:
     documents.documents.register(Article, indexes=[FullTextIndex("title"), FullTextIndex("body", name="second")])
     with pytest.raises(ConfigurationError, match="cannot be the name of a text search configuration"):
@@ -322,3 +375,49 @@ async def test_a_second_index_needs_a_name(documents: DocumentStore) -> None:
     documents.documents.register(Article, indexes=[FullTextIndex("title"), FullTextIndex("body")])
     with pytest.raises(ConfigurationError, match="two indexes of Article are called mt_doc_article_idx_fts"):
         await persist(documents, *ARTICLES)
+
+
+@pytest.mark.baseline(
+    "DocumentDbTests.full_text_index.should_search_with_store_options_default_configuration",
+    "DocumentDbTests.full_text_index.should_search_by_tenant_with_tenancy_conjoined",
+    "DocumentDbTests.full_text_index.creating_a_full_text_index_should_create_the_index_on_the_table",
+    "DocumentDbTests.NgramSearchTests.test_ngram_search_returns_data_using_db_schema",
+)
+async def test_each_tenant_searches_its_own(marten_databases: MartenDatabases) -> None:
+    options = StoreOptions(
+        schema=f"search_{uuid4().hex}", auto_create=AutoCreate.CREATE_OR_UPDATE, tenancy=TenancyStyle.CONJOINED
+    )
+    async with DocumentStore(marten_databases.empty(), options) as store:
+        store.documents.register(Article, indexes=[FullTextIndex(), NgramIndex("title")])
+        for tenant in ("one", "two"):
+            async with store.lightweight_session(tenant=tenant) as session:
+                session.store(Article(id="1", title=f"Snow of {tenant}"), Article(id="2", title="Rain"))
+                await session.save_changes()
+        for tenant in ("one", "two"):
+            async with store.query_session(tenant=tenant) as session:
+                for match in (text_search(a, "snow"), a.title.ngram_search("now")):
+                    found = await session.query(Article).where(match).to_list()
+                    assert [article.title for article in found] == [f"Snow of {tenant}"]
+
+
+@pytest.mark.baseline(
+    "DocumentDbTests.full_text_index.wholedoc_fts_index_comparison_works",
+    "DocumentDbTests.full_text_index.fts_index_comparison_must_take_into_account_automatic_cast",
+    "DocumentDbTests.full_text_index.multifield_fts_index_comparison_must_take_into_account_automatic_cast",
+    "DocumentDbTests.full_text_index.modified_fts_index_comparison_must_generate_drop",
+)
+async def test_a_changed_index(marten_databases: MartenDatabases) -> None:
+    options = StoreOptions(schema=f"search_{uuid4().hex}", auto_create=AutoCreate.CREATE_OR_UPDATE)
+
+    async def changes(*indexes: DocumentIndex) -> str:
+        async with DocumentStore(marten_databases.empty(), options) as store:
+            store.documents.register(Article, indexes=indexes)
+            migration = await store.storage.create_migration()
+            await store.storage.apply_all_configured_changes_to_database()
+            await store.storage.assert_database_matches_configuration()
+            return "\n".join(migration.updates)
+
+    for index in (FullTextIndex(), FullTextIndex("title"), FullTextIndex("title", "body"), ENGLISH):
+        assert "mt_doc_article_idx_fts" in await changes(index)
+        assert not await changes(index)
+    assert "drop index" in (await changes(FullTextIndex("body"))).lower()

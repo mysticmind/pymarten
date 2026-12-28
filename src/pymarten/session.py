@@ -31,7 +31,7 @@ from pymarten.documents.indexes import VectorDistance
 from pymarten.documents.mapping import Concurrency
 from pymarten.documents.patching import Patch
 from pymarten.documents.query import DocumentMetadata, Query, Reader, TenantScope, only_one
-from pymarten.documents.rows import RowQuery
+from pymarten.documents.rows import RowQuery, with_tables
 from pymarten.documents.storage import DocumentId, DocumentStorage, check_id, known_version, show_deleted
 from pymarten.documents.tracking import Tracker, Tracking
 from pymarten.errors import ConfigurationError, StreamId
@@ -209,8 +209,9 @@ class QuerySession:
 
             await session.query_sql(Order, t"where d.data ->> 'Carrier' = {carrier} order by d.id limit 10")
 
-        Values in braces are sent as parameters. The results include soft-deleted documents, as in .NET, but never those
-        of other tenants.
+        Values in braces are sent as parameters, and ``{Customer}`` stands for the table of another document type. The
+        results include soft-deleted documents, as in .NET, but never those of other tenants. A table that you join has
+        the documents of all tenants, so compare its `tenant_id`.
         """
         table = await self._reader.table(model)
         columns = sql.SQL(", ").join([sql.SQL("d.data::text"), *(sql.Identifier("d", c) for c in table.selected)])
@@ -223,7 +224,7 @@ class QuerySession:
                 conditions.append(sql.SQL("d.tenant_id = any({})").format(sql.Literal(list(tenants))))
         if conditions:
             source = sql.SQL("(select * from {} as d where {})").format(source, sql.SQL(" and ").join(conditions))
-        clauses = t"" if clauses is None else clauses
+        clauses = await with_tables(self._reader, t"" if clauses is None else clauses)
         async with self._connection() as connection, connection.cursor(row_factory=tuple_row) as cursor:
             await cursor.execute(t"select {columns:q} from {source:q} as d {clauses:q}")
             return [self._reader.read(table, row) for row in await cursor.fetchall()]
@@ -567,7 +568,8 @@ class DocumentSession(QuerySession):
 
             session.queue_sql(t"update stock set count = count - 1 where item = {item}")
 
-        Values in braces are sent as parameters. Listeners are not told about it.
+        Values in braces are sent as parameters, and ``{Order}`` stands for the table of a document type. Listeners are
+        not told about it.
         """
         self._changes.add(RunSql(statement))
 

@@ -208,7 +208,7 @@ def _literal(serializer: JsonSerializer, value: object) -> str:
     """A value as it is in the column of a field. PostgreSQL finds out the type."""
     value = plain(value)
     if isinstance(value, Enum):
-        value = serializer.enum_value(value)
+        value = serializer.enum_value(value, serializer.column_enums)
     if isinstance(value, datetime):
         if value.tzinfo is None:
             raise ConfigurationError(f"{value} needs a time zone to be the limit of a partition")

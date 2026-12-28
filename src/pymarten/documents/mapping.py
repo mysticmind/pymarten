@@ -15,7 +15,7 @@ from pydantic import BaseModel, RootModel
 from pymarten.documents.indexes import DocumentIndex, FullTextIndex, Index
 from pymarten.errors import ConfigurationError, SchemaMismatchError
 from pymarten.metadata import INFORMATIONAL, OPTIONAL_METADATA, Metadata
-from pymarten.naming import MAX_IDENTIFIER, type_alias
+from pymarten.naming import MAX_IDENTIFIER, document_name, runtime_name, type_alias
 from pymarten.options import UNNAMED_TENANT, Hilo, StoreOptions, TenancyStyle
 from pymarten.partitioning import BY_DELETION, Hypertable, ManagedTenantPartitions, Partitions, RollingPartitions
 from pymarten.row_security import tenant_setting
@@ -82,6 +82,8 @@ class Duplicate:
     array, and models, dictionaries and other lists become `jsonb`."""
     not_null: bool = False
     """Refuse documents without a value."""
+    indexed: bool = True
+    """`False` leaves out the plain index that columns get. Do this if an `Index` of your own takes its place."""
 
     def __post_init__(self) -> None:
         if self.type is not None and not _COLUMN_TYPE.fullmatch(self.type):
@@ -383,7 +385,7 @@ class DocumentMapping[T: BaseModel]:
     @property
     def sequence_name(self) -> str:
         """What numeric ids are counted under."""
-        return self.hilo.sequence_name or self.root.__name__
+        return self.hilo.sequence_name or runtime_name(self.root)
 
     @property
     def version_type(self) -> str:
@@ -625,7 +627,7 @@ class DocumentRegistry:
         if partitions and isinstance(partitions.field, str) and partitions.field != id_field:
             referring.append(partitions.field)
             external.add(partitions.field)
-        not_indexed = external - internal - set(copied)
+        not_indexed = external - internal - set(copied) | {given.field for given in chosen if not given.indexed}
         copied = tuple(dict.fromkeys((*copied, *referring)))
         metadata_fields = _metadata_fields(models)
         requirements = {
@@ -694,7 +696,9 @@ class DocumentRegistry:
             if field_type(model, version_field)[0] is not expected:
                 raise ConfigurationError(f"{model.__name__}.{version_field} must be of type {expected.__name__}")
 
-        alias = (alias or _qualified_name(model)).lower()
+        alias = (alias or document_name(model)).lower()
+        if not re.fullmatch(r"\w+", alias):
+            raise ConfigurationError(f"{alias!r} cannot be the name of a table; give {model.__name__} an alias")
         if (version := self._projected.get(model, 1)) > 1:
             alias = f"{alias.removesuffix(f'_{version}')}_{version}"
         mapping = DocumentMapping(
@@ -739,6 +743,8 @@ class DocumentRegistry:
         id_type = mapping.id_type  # This also checks the id field.
         if identity_key and id_type != "varchar":
             raise ConfigurationError(f"{model.__name__} needs a str as its id for `identity_key`")
+        if hilo and not identity_key and id_type not in ("integer", "bigint"):
+            raise ConfigurationError(f"{model.__name__} does not count its ids, so `hilo` has no meaning for it")
         self._mappings[model] = mapping
         shared: DocumentMapping[Any] = mapping
         self._subclasses |= {
@@ -797,7 +803,7 @@ class DocumentRegistry:
                 raise ConfigurationError(f"{member.__name__} is not a subclass of {model.__name__}")
             if member in self._mappings or member in self._subclasses:
                 raise ConfigurationError(f"{member.__name__} is already registered or in use")
-            name = given_name or type_alias(_qualified_name(member))
+            name = given_name or type_alias(member.__name__ if "[" in member.__name__ else document_name(member))
             if not re.fullmatch(r"\w+", name):
                 raise ConfigurationError(f"{name!r} cannot be the name of a subclass")
             if name.lower() in {other.lower() for _, other in members}:
@@ -821,11 +827,6 @@ class DocumentRegistry:
                     )
             self.register(model)
         return self._mappings[model]
-
-
-def _qualified_name(model: type) -> str:
-    # Marten puts the names of enclosing classes first.
-    return model.__qualname__.rpartition("<locals>.")[2].replace(".", "_")
 
 
 def _owner_of(models: Iterable[type[BaseModel]], path: str) -> type[BaseModel]:

@@ -1,5 +1,6 @@
 """Names as Marten derives them."""
 
+import re
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from itertools import pairwise
@@ -41,6 +42,37 @@ def nested_event_alias(event_type: type[BaseModel]) -> str:
     *_, outer, _ = ["", *_nesting(event_type)]
     return f"{type_alias(outer)}.{event_alias(event_type)}" if outer else event_alias(event_type)
 
+
+def document_name(model: type[BaseModel]) -> str:
+    """What .NET Marten names a table after: the class, and only the innermost of those around it."""
+    *_, outer, _ = ["", *_nesting(model)]
+    name = re.sub(r"[<>]", "", _dotnet_name(model)).replace(",", "_")
+    return f"{outer}_{name}" if outer else name
+
+
+def runtime_name(model: type[BaseModel]) -> str:
+    """The name of a class in .NET, where that of a generic one only tells how many arguments it has."""
+    generic = model.__pydantic_generic_metadata__
+    if generic["origin"] is None:
+        return model.__name__
+    return f"{generic['origin'].__name__}`{len(generic['args'])}"
+
+
+def _dotnet_name(value: Any) -> str:  # noqa: ANN401
+    """The name of a type in .NET, which C# calls something else at times."""
+    if get_origin(value) is Annotated:
+        plain, *markers = get_args(value)
+        return "Int64" if plain is int and markers else _dotnet_name(plain)
+    if name := _DOTNET.get(value) or _CSHARP.get(value):
+        return name
+    generic = getattr(value, "__pydantic_generic_metadata__", None)
+    args = generic["args"] if generic else get_args(value)
+    origin = get_origin(value)
+    name = _CSHARP.get(origin) or _nesting(origin or value)[-1]
+    return f"{name}<{','.join(map(_dotnet_name, args))}>" if args else name
+
+
+_DOTNET: dict[object, str] = {str: "String", int: "Int32", bool: "Boolean"}
 
 _CSHARP: dict[object, str] = {
     str: "string",

@@ -128,6 +128,8 @@ class JsonOptions:
 
     casing: Casing = Casing.DEFAULT
     enums: EnumStorage = EnumStorage.INTEGER
+    column_enums: EnumStorage | None = None
+    """How columns have enums, if not like the JSON: those of duplicated fields and of flat tables."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

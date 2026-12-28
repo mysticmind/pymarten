@@ -101,13 +101,17 @@ class JsonSerializer:
     def enums(self) -> EnumStorage:
         return self._options.enums
 
+    @property
+    def column_enums(self) -> EnumStorage:
+        return self._options.column_enums or self._options.enums
+
     def name_of(self, model: type[BaseModel], field: str) -> str:
         """The JSON name of a field."""
         return self._field_names(model).get(field) or self._computed_names(model)[field]
 
-    def enum_value(self, value: Enum) -> str | int:
-        """The stored form of an enum."""
-        if self._options.enums is EnumStorage.STRING:
+    def enum_value(self, value: Enum, storage: EnumStorage | None = None) -> str | int:
+        """The stored form of an enum, in the JSON unless told otherwise."""
+        if (storage or self._options.enums) is EnumStorage.STRING:
             return pascal(value.name)
         if isinstance(value.value, int):
             return int(value.value)

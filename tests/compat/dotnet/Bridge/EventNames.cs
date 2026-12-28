@@ -27,8 +27,59 @@ public record Renamed<T>(T Name);
 
 public record UserRemoved(string Name);
 
+public class Outer
+{
+    public class Kept
+    {
+        public string Id { get; set; } = "";
+    }
+
+    public class Inner
+    {
+        public class Kept
+        {
+            public string Id { get; set; } = "";
+        }
+
+        public class Held<T>
+        {
+            public string Id { get; set; } = "";
+            public T? Value { get; set; }
+        }
+    }
+}
+
+public class Pair<TA, TB>
+{
+    public string Id { get; set; } = "";
+    public TA? First { get; set; }
+    public TB? Second { get; set; }
+}
+
+public class Counted<T>
+{
+    public int Id { get; set; }
+    public T? Value { get; set; }
+}
+
 public static class EventNames
 {
+    public static async Task<JsonNode> CountAsync(IDocumentSession session)
+    {
+        var counted = new Counted<string> { Value = "dotnet" };
+        session.Store(counted);
+        await session.SaveChangesAsync();
+        return new JsonObject { ["id"] = counted.Id };
+    }
+
+    public static JsonNode Tables(IDocumentStore store) => new JsonArray(new[]
+    {
+        typeof(Outer.Kept), typeof(Outer.Inner.Kept), typeof(Outer.Inner.Held<int>), typeof(Pair<string, int>),
+        typeof(Pair<long, bool>), typeof(Pair<double, decimal>), typeof(Pair<Guid, DateTimeOffset>),
+        typeof(Pair<DateOnly, TimeOnly>), typeof(Pair<TimeSpan, UserRemoved>),
+        typeof(Pair<List<string>, Dictionary<string, UserRemoved>>), typeof(Pair<Outer.Kept, Outer.Inner.Held<string>>),
+    }.Select(x => (JsonNode)store.Options.FindOrResolveDocumentType(x).TableName.Name).ToArray());
+
     public static void Configure(StoreOptions opts, Request request)
     {
         opts.DatabaseSchemaName = request.Schema!;

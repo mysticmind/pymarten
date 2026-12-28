@@ -128,6 +128,30 @@ async def test_streams(store: DocumentStore) -> None:
     f"{STREAMING}.single_throws_when_more_than_one_found",
     f"{STREAMING}.single_or_default_returns_default_when_none_found",
     f"{STREAMING}.use_select_to_another_type_as_json",
+    f"{STREAMING}.stream_one_with_linq_miss",
+    f"{STREAMING}.stream_one_with_linq_hit",
+    f"{STREAMING}.try_stream_single_with_linq_miss",
+    f"{STREAMING}.try_stream_single_with_linq_hit",
+    f"{STREAMING}.try_stream_single_with_more_than_one_hit_throws",
+    f"{STREAMING}.to_list",
+    f"{STREAMING}.to_list_async",
+    f"{STREAMING}.first_returns_first",
+    f"{STREAMING}.first_async_returns_first",
+    f"{STREAMING}.first_or_default_returns_first_async",
+    f"{STREAMING}.first_or_default_async_returns_default",
+    f"{STREAMING}.single_returns_first_and_only",
+    f"{STREAMING}.single_async_returns_only_match",
+    f"{STREAMING}.single_async_returns_first_and_only",
+    f"{STREAMING}.single_async_throws_when_none_returned",
+    f"{STREAMING}.single_async_throws_when_more_than_one_returned",
+    f"{STREAMING}.single_or_default_returns_first",
+    f"{STREAMING}.single_or_default_returns_first_async",
+    f"{STREAMING}.single_or_default_throws_when_more_than_one_found",
+    f"{STREAMING}.single_or_default_async_returns_default_when_none_found",
+    f"{STREAMING}.use_select_to_anonymous_type_with_first_as_json",
+    f"{STREAMING}.stream_json_single_throws_like_to_json_single_when_more_than_one_matches",
+    f"{STREAMING}.stream_json_single_throws_like_to_json_single_when_nothing_matches",
+    f"{STREAMING}.stream_json_single_writes_the_only_match",
     f"{STREAMING}.select_many_with_select_and_as_json",
     f"{JSON}.stream_array_of_enum_as_string_projection_emits_valid_json",
     f"{JSON}.stream_array_of_string_projection_emits_valid_json",
@@ -150,17 +174,22 @@ async def test_json(store: DocumentStore) -> None:
             assert streamed.decode() == await some.json().to_text()
         assert await query.json().first() == text
         assert await query.where(i.id == 1).json().one() == text
+        assert await query.where(i.id == 1).json().one_or_none() == text
         assert await query.where(i.id == 99).json().one_or_none() is None
+        assert await query.where(i.id == 99).json().first() is None
         with pytest.raises(NoDocumentError):
             await query.where(i.id == 99).json().one()
         with pytest.raises(MultipleDocumentsError):
             await query.json().one()
+        with pytest.raises(MultipleDocumentsError):
+            await query.json().one_or_none()
         third = query.where(i.id == 3)
         assert await third.select(i.color).json().to_text() == ('["DarkBlue"]' if is_camel else "[1]")
         assert json.loads(await third.select(i.id, i.name, i.price).json().one()) == [3, ITEMS[2].name, 0.75]
         summary = await third.select_as(dict, item_name=i.name, how_long=i.span, tags=i.tags).json().one()
         names = ("itemName", "howLong", "tags") if is_camel else ("ItemName", "HowLong", "Tags")
         assert summary == serialized(dict(zip(names, (ITEMS[2].name, "03:00:00", ["a", "b", "c"]), strict=True)))
+        assert await query.select_as(dict, item_name=i.name).json().first() == serialized({names[0]: ITEMS[0].name})
         tag = each(i.tags)
         assert await third.join(tag).select(tag).json().to_text() == '["a","b","c"]'
         colors = session.query(Item).select(i.color).distinct().order_by(i.color)
@@ -178,6 +207,10 @@ def serialized(value: Any) -> str:  # noqa: ANN401
     f"{STREAMING}.stream_paged_json_array_middle_page",
     f"{STREAMING}.stream_paged_json_array_last_partial_page",
     f"{STREAMING}.stream_paged_json_array_no_hits",
+    f"{STREAMING}.stream_paged_json_array_page_beyond_end_of_nonempty_set",
+    f"{STREAMING}.stream_paged_json_array_single_page",
+    f"{STREAMING}.stream_paged_json_array_no_hits_beyond_first_page_has_previous_page",
+    f"{STREAMING}.stream_paged_json_array_throws_for_page_size_below_one",
     f"{STREAMING}.stream_paged_json_array_throws_for_page_number_below_one",
 )
 async def test_pages_of_json(store: DocumentStore) -> None:
@@ -191,8 +224,17 @@ async def test_pages_of_json(store: DocumentStore) -> None:
         assert (last["items"], last["hasNextPage"]) == ([5], False)
         none = json.loads(await session.query(Item).where(i.id > 99).json().to_page(1, size=2))
         assert (none["items"], none["totalItemCount"], none["pageCount"], none["hasNextPage"]) == ([], 0, 0, False)
-        with pytest.raises(ValueError, match="start at 1"):
-            await query.to_page(0, size=2)
+        beyond = json.loads(await query.to_page(9, size=2))
+        assert (beyond["items"], beyond["totalItemCount"], beyond["pageCount"]) == ([], 5, 3)
+        assert (beyond["hasNextPage"], beyond["hasPreviousPage"]) == (False, True)
+        single = json.loads(await query.to_page(1, size=5))
+        assert (single["items"], single["pageCount"]) == ([1, 2, 3, 4, 5], 1)
+        assert (single["hasNextPage"], single["hasPreviousPage"]) == (False, False)
+        nothing = json.loads(await session.query(Item).where(i.id > 99).json().to_page(3, size=2))
+        assert (nothing["totalItemCount"], nothing["hasNextPage"], nothing["hasPreviousPage"]) == (0, False, True)
+        for number, size in ((0, 2), (1, 0), (1, -1)):
+            with pytest.raises(ValueError, match=r"at 1|at least 1"):
+                await query.to_page(number, size=size)
 
 
 ORDERS = {

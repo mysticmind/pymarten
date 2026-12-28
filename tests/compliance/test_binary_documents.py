@@ -2,6 +2,9 @@
 
 import random
 from collections.abc import AsyncIterator
+from dataclasses import replace
+from datetime import datetime
+from typing import Any
 from uuid import UUID, uuid4
 
 import pytest
@@ -10,12 +13,15 @@ from pydantic import BaseModel, Field
 from pymarten import (
     AutoCreate,
     BinaryData,
+    Casing,
     Concurrency,
     ConfigurationError,
     DocumentStore,
     Index,
+    JsonOptions,
     SchemaMismatchError,
     StoreOptions,
+    TenancyStyle,
     fields,
 )
 from tests.compliance.widgets import persist
@@ -52,6 +58,13 @@ async def load(store: DocumentStore, *ids: UUID) -> list[StoredFile]:
         return await session.load_many(StoredFile, ids)
 
 
+@pytest.mark.baseline(
+    "DocumentDbTests.binary_documents.store_and_load_round_trip",
+    "DocumentDbTests.binary_documents.a_null_payload_is_stored_as_null_and_loads_as_null",
+    "DocumentDbTests.binary_documents.an_empty_payload_is_not_null",
+    "DocumentDbTests.binary_documents.large_payload_round_trip",
+    "DocumentDbTests.binary_documents.load_many_and_linq_queries_carry_the_payload",
+)
 @ports(
     "the_payload_round_trips_with_the_document",
     "a_null_payload_loads_as_null",
@@ -67,6 +80,13 @@ async def test_bytes_are_loaded_with_their_document(store: DocumentStore) -> Non
     assert [found[file.id] for file in files] == files
 
 
+@pytest.mark.baseline(
+    "DocumentDbTests.binary_documents.insert_update_and_store_all_write_the_payload",
+    "DocumentDbTests.binary_documents.patching_leaves_the_payload_alone",
+    "DocumentDbTests.binary_documents.soft_deleted_binary_documents_keep_their_payload",
+    "DocumentDbTests.binary_documents.works_with_numeric_revisions",
+    "DocumentDbTests.binary_documents.works_with_optimistic_concurrency",
+)
 @pytest.mark.parametrize("concurrency", Concurrency)
 @ports("storing_again_replaces_and_clears_the_payload")
 async def test_changing_the_bytes(store: DocumentStore, concurrency: Concurrency) -> None:
@@ -89,6 +109,10 @@ async def test_changing_the_bytes(store: DocumentStore, concurrency: Concurrency
         assert (deleted.name, deleted.content) == ("patched", b"v3")
 
 
+@pytest.mark.baseline(
+    "DocumentDbTests.binary_documents.linq_can_filter_on_whether_there_is_a_payload",
+    "DocumentDbTests.binary_documents.a_select_projection_of_the_metadata_never_reads_the_payload",
+)
 @ports("a_linq_query_for_the_document_carries_the_payload", "a_projection_of_the_metadata_still_reads")
 async def test_queries(store: DocumentStore) -> None:
     await persist(
@@ -105,6 +129,9 @@ async def test_queries(store: DocumentStore) -> None:
         assert await query.where(f.content == b"B").select(f.name, f.content).to_list() == [("b", b"B")]
 
 
+@pytest.mark.baseline(
+    "DocumentDbTests.binary_documents.hierarchies_store_the_payload_on_the_root_table",
+)
 async def test_a_subclass(store: DocumentStore) -> None:
     class Photo(StoredFile):
         width: int = 0
@@ -115,6 +142,10 @@ async def test_a_subclass(store: DocumentStore) -> None:
     assert await load(store, photo.id) == [photo]
 
 
+@pytest.mark.baseline(
+    "DocumentDbTests.binary_documents.the_column_is_added_to_an_existing_table_by_a_migration",
+    "DocumentDbTests.binary_documents.the_mapping_has_the_column_only_for_a_binary_document",
+)
 async def test_adding_the_column_later(conninfo: str, store: DocumentStore) -> None:
     class Plain(BaseModel):
         id: UUID
@@ -132,6 +163,9 @@ async def test_adding_the_column_later(conninfo: str, store: DocumentStore) -> N
             await persist(without, old)
 
 
+@pytest.mark.baseline(
+    "DocumentDbTests.binary_documents.a_sub_class_cannot_be_binary_under_a_root_that_is_not",
+)
 async def test_mistakes(store: DocumentStore) -> None:
     class Two(BaseModel):
         id: UUID
@@ -153,3 +187,102 @@ async def test_mistakes(store: DocumentStore) -> None:
     async with store.lightweight_session() as session:
         with pytest.raises(ConfigurationError, match="a patch cannot change it"):
             session.patch(StoredFile, uuid4()).set(f.content, b"")
+
+
+BINARY = "DocumentDbTests.binary_documents"
+
+
+class Invoice(BaseModel):
+    id: str
+    file_id: UUID
+
+
+@pytest.mark.baseline(
+    *(
+        f"{BINARY}.{name}"
+        for name in (
+            "the_bytes_are_stored_in_mt_binary_and_never_in_the_json",
+            "camel_casing_does_not_let_the_bytes_into_the_json",
+            "bulk_insert_writes_the_payload",
+            "batched_queries_carry_the_payload",
+            "include_carries_the_payload_of_the_included_document",
+        )
+    )
+)
+@pytest.mark.parametrize("casing", Casing)
+async def test_where_the_bytes_go(marten_databases: MartenDatabases, casing: Casing) -> None:
+    conninfo = marten_databases.new(options := StoreOptions(json=JsonOptions(casing=casing)))
+    async with DocumentStore(conninfo, replace(options, auto_create=AutoCreate.CREATE_OR_UPDATE)) as store:
+        file = StoredFile(name="a", content=b"%PDF")
+        await store.bulk_insert([file])
+        await persist(store, Invoice(id="1", file_id=file.id))
+        async with store.query_session() as session:
+            [(data, content)] = await session.query_rows(
+                (dict[str, Any], bytes), t"select data, mt_binary from mt_doc_storedfile"
+            )
+            assert {key.lower() for key in data} == {"id", "name", "tags"}
+            assert content == b"%PDF"
+            files: list[StoredFile] = []
+            await session.query(Invoice).include(StoredFile, files, on=fields(Invoice).file_id).to_list()
+            assert files == [file]
+            assert await session.batch(session.load(StoredFile, file.id), session.query(StoredFile).to_list()) == (
+                file,
+                [file],
+            )
+
+
+@pytest.mark.baseline(
+    *(
+        f"{BINARY}.{name}"
+        for name in (
+            "identity_map_returns_the_same_instance_with_the_payload",
+            "dirty_tracking_saves_a_change_to_the_payload_alone",
+            "dirty_tracking_writes_nothing_when_nothing_changed",
+            "dirty_tracking_follows_the_payload_after_a_save",
+        )
+    )
+)
+async def test_sessions_that_remember_documents(store: DocumentStore) -> None:
+    file = StoredFile(name="a", content=b"1")
+    await persist(store, file)
+    async with store.identity_session() as identity:
+        first = await identity.load(StoredFile, file.id)
+        assert first is await identity.load(StoredFile, file.id)
+        assert first == file
+
+    async def changed() -> datetime | None:
+        async with store.query_session() as query:
+            found = await query.metadata_for(file)
+            return found.last_modified if found else None
+
+    async with store.dirty_tracked_session() as session:
+        tracked = await session.load(StoredFile, file.id)
+        assert tracked is not None
+        before = await changed()
+        await session.save_changes()
+        assert await changed() == before
+        for content in (b"2", None, b"3"):
+            tracked.content = content
+            await session.save_changes()
+            assert [each.content for each in await load(store, file.id)] == [content]
+        before = await changed()
+        await session.save_changes()
+        assert await changed() == before
+
+
+@pytest.mark.baseline(
+    f"{BINARY}.conjoined_tenancy_keeps_each_tenants_payload", f"{BINARY}.works_with_a_string_identity"
+)
+async def test_bytes_of_tenants(store: DocumentStore) -> None:
+    class Page(BaseModel):
+        id: str
+        content: BinaryData = None
+
+    store.documents.register(Page, tenancy=TenancyStyle.CONJOINED)
+    for tenant in ("a", "b"):
+        async with store.lightweight_session(tenant=tenant) as session:
+            session.store(Page(id="home", content=tenant.encode()))
+            await session.save_changes()
+    for tenant in ("a", "b"):
+        async with store.query_session(tenant=tenant) as query:
+            assert await query.query(Page).to_list() == [Page(id="home", content=tenant.encode())]

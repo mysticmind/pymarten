@@ -75,6 +75,7 @@ public static class Bridge
             else if (request.Command == "binary") BinaryEvents.Configure(opts);
             else if (request.Command == "binary_documents") BinaryDocuments.Configure(opts, request);
             else if (request.Command == "shapes") Shapes.Configure(opts, request);
+            else if (request.Command == "enums") Enums.Configure(opts, request);
             else if (request.Command == "gaps") Gaps.Configure(opts, request);
             else if (request.Command == "racks") Racks.Configure(opts, request);
             else if (request.Command == "natural_keys") NaturalKeys.Configure(opts, request);
@@ -312,6 +313,8 @@ public static class Bridge
 
             case "shapes":
                 return await Shapes.HandleAsync(session, request);
+            case "enums":
+                return await Enums.HandleAsync(store, session, request);
 
             case "gaps":
                 return await Gaps.HandleAsync(session);
@@ -335,6 +338,12 @@ public static class Bridge
 
             case "event_options":
                 return await EventOptions.HandleAsync(session, request);
+
+            case "count_generic":
+                return await EventNames.CountAsync(session);
+
+            case "table_names":
+                return EventNames.Tables(store);
 
             case "event_names":
                 return await EventNames.HandleAsync(session, request);

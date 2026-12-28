@@ -3,6 +3,7 @@
 from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
 from functools import partial
+from typing import Any
 from uuid import UUID, uuid4
 
 import psycopg
@@ -100,3 +101,60 @@ async def test_names(dotnet_marten: DotnetMarten, marten_databases: MartenDataba
         async with store.query_session() as query_session:
             found = await query_session.events.fetch_stream("dotnet")
             assert [event.data for event in found[: len(EVENTS)]] == EVENTS
+
+
+class Outer:
+    class Kept(BaseModel):
+        id: str = ""
+
+    class Inner:
+        class Kept(BaseModel):
+            id: str = ""
+
+        class Held[T](BaseModel):
+            id: str = ""
+            value: T | None = None
+
+
+class Pair[A, B](BaseModel):
+    id: str = ""
+    first: A | None = None
+    second: B | None = None
+
+
+MODELS: list[type[BaseModel]] = [
+    Outer.Kept,
+    Outer.Inner.Kept,
+    Outer.Inner.Held[int],
+    Pair[str, int],
+    Pair[Int64, bool],
+    Pair[float, Decimal],
+    Pair[UUID, datetime],
+    Pair[date, time],
+    Pair[timedelta, UserRemoved],
+    Pair[list[str], dict[str, UserRemoved]],
+    Pair[Outer.Kept, Outer.Inner.Held[str]],
+]
+
+
+def test_tables_of_nested_and_generic_documents(dotnet_marten: DotnetMarten, marten_databases: MartenDatabases) -> None:
+    store = DocumentStore("", StoreOptions())
+    ours = [store.documents.mapping_for(model).table for model in MODELS]
+    theirs: Any = dotnet_marten("table_names", marten_databases.empty(), StoreOptions())
+    assert ours == theirs
+
+
+class Counted[T](BaseModel):
+    id: int = 0
+    value: T
+
+
+async def test_numeric_ids_of_generic_documents(dotnet_marten: DotnetMarten, marten_databases: MartenDatabases) -> None:
+    conninfo = marten_databases.new(options := StoreOptions(auto_create=AutoCreate.CREATE_OR_UPDATE))
+    async with DocumentStore(conninfo, options) as store, store.lightweight_session() as session:
+        session.store(first := Counted[str](value="python"))
+        await session.save_changes()
+        theirs: Any = dotnet_marten("count_generic", conninfo, options)
+        assert (first.id, theirs["id"]) == (1, 1001)
+        found = await session.query(Counted[str]).to_list()
+        assert {each.id: each.value for each in found} == {1: "python", 1001: "dotnet"}

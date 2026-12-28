@@ -294,7 +294,7 @@ def _sent(value: object, serializer: JsonSerializer, *, is_json: bool = False) -
     """A value as psycopg can send it."""
     value = plain(value)
     if isinstance(value, Enum):
-        return serializer.enum_value(value)
+        return serializer.enum_value(value, serializer.column_enums)
     if isinstance(value, BaseModel | dict) or (is_json and isinstance(value, list | tuple)):
         return serializer.dumps(value)
     return value
