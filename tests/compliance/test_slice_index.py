@@ -245,6 +245,9 @@ async def park_one(world: World, daemon: ProjectionDaemon) -> tuple[UUID, UUID]:
     return parked, other
 
 
+@pytest.mark.baseline(
+    "EventSourcingTests.parking_failing_identities.a_side_effect_can_append_events_in_a_store_with_dcb_tag_types",
+)
 @ports(SUITE, "a_failing_identity_parks_holds_its_events_and_a_replay_unparks_it")
 @ports(SUITE, "a_replay_that_fails_again_leaves_the_identity_parked_with_the_new_error")
 @ports(SUITE, "side_effects_of_the_held_events_fire_exactly_once_on_replay")

@@ -93,6 +93,12 @@ async def fetch(store: DocumentStore, stream_id: UUID) -> list[Event[Any]]:
 BURST = TelemetryBurst(channel="wideband", samples=list(range(512)))
 
 
+@pytest.mark.baseline(
+    "EventSourcingTests.binary_event_serializer_promotion.a_serializer_implementing_only_the_core_contract_can_be_registered",
+    "EventSourcingTests.binary_event_serializer_promotion.an_unmarked_event_type_stays_on_the_json_path",
+    "EventSourcingTests.binary_event_serializer_promotion.the_default_serializer_may_be_registered_after_the_event_type",
+    "EventSourcingTests.binary_event_serializer_promotion.the_promoted_jasperfx_binary_event_attribute_is_honored",
+)
 @ports(
     "a_binary_event_round_trips_through_the_registered_serializer",
     "the_registered_serializer_is_actually_the_one_that_ran",
@@ -184,6 +190,9 @@ async def test_upcasting_binary_events(conninfo: str, store: DocumentStore) -> N
             await fetch(later, stream_id)
 
 
+@pytest.mark.baseline(
+    "EventSourcingTests.binary_event_serializer_promotion.a_marked_event_type_with_no_serializer_anywhere_still_throws_on_use",
+)
 async def test_mistakes(store: DocumentStore) -> None:
     with pytest.raises(ConfigurationError, match="ProbeSeparated is a binary event, but there is nothing"):
         await append(store, ProbeSeparated(stage=1))

@@ -139,6 +139,11 @@ def progress(conninfo: str) -> dict[str, int]:
 MARK = StartFrom.prior_version("history")
 
 
+@pytest.mark.baseline(
+    "EventSourcingTests.refusing_subscribe_from_prior_version_mark.a_version_bumped_single_stream_projection_is_refused",
+    "EventSourcingTests.refusing_subscribe_from_prior_version_mark"
+    ".a_version_bumped_composite_projecting_an_aggregate_is_refused",
+)
 @ports(VALIDATION, "a_version_bumped_single_stream_projection_on_the_prior_mark_is_refused")
 @ports(VALIDATION, "a_version_bumped_multi_stream_projection_on_the_prior_mark_is_refused")
 @pytest.mark.parametrize(("projection", "document"), [(Towers(2, MARK), "Tower"), (Bells(2, MARK), "Bell")])

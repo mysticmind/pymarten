@@ -14,6 +14,7 @@ from types import get_original_bases
 from typing import TYPE_CHECKING, Any, get_args, get_origin, override
 from uuid import UUID, uuid7
 
+import sqlalchemy as sa
 from pydantic import BaseModel, RootModel
 
 from pymarten.documents.mapping import DocumentRegistry, field_type, plain, value_type_of
@@ -684,6 +685,7 @@ class AggregateSource[T: BaseModel]:
     stream_type: type[BaseModel] | None = None
     is_global: bool = False
     """Whether the streams belong to all tenants."""
+    schema_objects: Sequence[sa.Table | str] = ()
 
     @property
     def event_types(self) -> list[type]:
@@ -969,6 +971,7 @@ class ProjectionRegistry:
                     include_archived_events=projection.include_archived_events,
                     stream_type=projection.stream_type,
                     is_global=is_global,
+                    schema_objects=projection.schema_objects,
                 )
                 return self._add_aggregate(source, projection, synthetic=synthetic and grouping is not None)
             case _:
@@ -993,11 +996,13 @@ class ProjectionRegistry:
         if source.lifecycle is ProjectionLifecycle.ASYNC:
             _check_start(source.name, source, source.start_from)
         _check_synthetic(source.name, source.event_types, synthetic=synthetic)
-        if source.grouping is None:
+        # What is never stored does not need an id.
+        is_nameless = source.lifecycle is ProjectionLifecycle.LIVE and "id" not in model.model_fields
+        if source.grouping is None and not is_nameless:
             expected = UUID if self._options.stream_identity is StreamIdentity.GUID else str
             if field_type(model, "id")[0] is not expected:
                 raise ConfigurationError(f"{model.__name__}.id must be a {expected.__name__}, as stream ids are")
-        elif source.is_global:
+        if source.grouping is not None and source.is_global:
             raise ConfigurationError(f"{model.__name__} is built from many streams, so it cannot be global")
         if model in self._aggregates:
             raise ConfigurationError(f"{model.__name__} already has a projection")
@@ -1066,9 +1071,26 @@ class ProjectionRegistry:
         return any(issubclass(event_type, kinds) for event_type in event_types if not issubclass(event_type, Archived))
 
     @property
+    def schema_objects(self) -> list[sa.Table | str]:
+        """What the projections need, without that of the store."""
+        found: list[sa.Table | str] = []
+        for runnable in (*self.inline, *self.asynchronous):
+            for member in () if isinstance(runnable, Subscription) else members_of(runnable):
+                # Several can use the same.
+                found += [each for each in member.schema_objects if not any(each is other for other in found)]
+        return found
+
+    @property
     def natural_keys(self) -> list[LookupKey]:
         """Those that have a table."""
         return [source.natural_keys.own for source in self._aggregates.values() if source.natural_keys.own]
+
+    def key_of_streams(self, name: str, version: int) -> LookupKey | None:
+        """The natural key of the streams that a projection builds its documents from: its own, or the first it uses."""
+        for source in self._aggregates.values():
+            if (source.name, source.version) == (name, version) and source.grouping is None:
+                return source.natural_keys.own or next(iter(source.natural_keys.lookups.values()), None)
+        return None
 
     def _schedule(self, projection: SingleProjection, lifecycle: ProjectionLifecycle | SnapshotLifecycle) -> None:
         if lifecycle in (ProjectionLifecycle.INLINE, SnapshotLifecycle.INLINE):

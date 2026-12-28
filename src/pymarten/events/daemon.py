@@ -35,7 +35,7 @@ from pymarten.events.context import EventStoreContext
 from pymarten.events.document_events import find_events, slice_index_of
 from pymarten.events.flat_tables import TableProjection
 from pymarten.events.high_water import HighWaterDetector, TenantMarks
-from pymarten.events.key_lookup import KeyLookup, open_lookups
+from pymarten.events.key_lookup import KeyLookup, open_lookups, with_natural_keys
 from pymarten.events.late_events import LateEventLog, OwedRepair
 from pymarten.events.model import Event
 from pymarten.events.natural_keys import LookupKey
@@ -887,7 +887,9 @@ class ProjectionDaemon:
         found = None if projection is None else self._context.projections.find(projection)
         await self._context.prepare()
         async with self._context.connect() as connection:
-            return await self._parking.fetch(connection, found, tenant)
+            return await with_natural_keys(
+                self._context, connection, await self._parking.fetch(connection, found, tenant)
+            )
 
     async def replay_parked_identity(
         self, projection: str | type, identity: DocumentId, *, tenant: str = DEFAULT_TENANT

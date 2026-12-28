@@ -460,7 +460,7 @@ async def _parked(store: Store, options: Namespace) -> bool:
         if not rows:
             print("Nothing is parked." if options.identity is None else "This is not parked.")
             return not changes
-        _table(["Database", "Projection", "Tenant", "Identity", "Event", "Since", "Reason"], rows)
+        _table(["Database", "Projection", "Tenant", "Identity", "Natural key", "Event", "Since", "Reason"], rows)
         if not changes:
             return True
         if not await _confirmed(f"{'replay' if options.replay else 'discard'} {len(rows)} parked documents", options):
@@ -482,6 +482,7 @@ def _parked_row(database: str, parked: ParkedIdentity) -> list[object]:
         parked.projection_name,
         parked.tenant_id,
         plain(parked.identity),
+        parked.natural_key or "",
         parked.first_failing_sequence,
         _moment(parked.parked_at),
         f"{parked.exception_type or parked.failure_category}: {parked.exception_message or ''}".rstrip(": "),

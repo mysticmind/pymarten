@@ -1,10 +1,10 @@
 """What the sessions of a store share about documents."""
 
 import asyncio
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from datetime import UTC, date, datetime
-from typing import Any
+from typing import Any, Protocol
 from uuid import UUID
 
 import psycopg
@@ -53,6 +53,11 @@ class _Sequence:
             return self._next - 1
 
 
+class _Creator(Protocol):
+    def own_objects(self) -> Sequence[object]: ...
+    async def create_own_objects(self) -> None: ...
+
+
 class DocumentStorage:
     """Finds the table of each document type, and converts between rows and documents."""
 
@@ -62,7 +67,7 @@ class DocumentStorage:
         options: StoreOptions,
         registry: DocumentRegistry,
         serializer: JsonSerializer,
-        create_own_objects: Callable[[], Awaitable[None]],
+        creator: _Creator,
     ) -> None:
         self.options = options
         self.registry = registry
@@ -76,8 +81,9 @@ class DocumentStorage:
         self._flat_tables: set[sa.Table] = set()
         self._key_tables: set[str] = set()
         self._slice_indexes: set[str] = set()
-        self._create_own_objects = create_own_objects
-        self._has_own_objects = not options.schema_objects
+        self._creator = creator
+        self._own_objects: Sequence[object] = ()
+        """Those that are known to exist."""
         self._sequences: dict[str, _Sequence] = {}
 
     async def table[T: BaseModel](self, model: type[T]) -> DocumentTable[T]:
@@ -104,7 +110,7 @@ class DocumentStorage:
         self._flat_tables.clear()
         self._key_tables.clear()
         self._slice_indexes.clear()
-        self._has_own_objects = not self.options.schema_objects
+        self._own_objects = ()
 
     async def flat_table(self, table: sa.Table, hypertable: Hypertable | None = None) -> None:
         """Create or check the table of a projection, when it is first needed."""
@@ -115,13 +121,13 @@ class DocumentStorage:
                 self._flat_tables.add(table)
 
     async def own_objects(self) -> None:
-        """Create or update `StoreOptions.schema_objects`, before SQL that could need them is first run."""
-        if self._has_own_objects:
+        """Create or update `schema_objects` of the store and of projections, before SQL that could need them runs."""
+        if self._own_objects == (wanted := self._creator.own_objects()):
             return
         async with self._lock:
-            if not self._has_own_objects:
-                await self._create_own_objects()
-                self._has_own_objects = True
+            if self._own_objects != wanted:
+                await self._creator.create_own_objects()
+                self._own_objects = wanted
 
     async def key_table(self, name: str, column_type: str) -> None:
         """Create or check the table of a natural key, when it is first needed."""

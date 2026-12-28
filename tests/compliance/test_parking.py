@@ -173,6 +173,9 @@ async def park_one(world: World, daemon: ProjectionDaemon) -> tuple[StreamId, St
     return parked, bystander
 
 
+@pytest.mark.baseline(
+    "EventSourcingTests.parking_failing_identities.the_parked_count_is_written_with_the_heartbeat_and_read_back",
+)
 @ports("a_failing_identity_parks_and_a_replay_unparks_it", "the_shard_reports_how_many_identities_it_holds_parked")
 @pytest.mark.parametrize("identity", StreamIdentity)
 async def test_parking_and_replaying(new_world: NewWorld, identity: StreamIdentity) -> None:

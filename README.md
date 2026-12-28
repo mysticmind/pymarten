@@ -454,7 +454,7 @@ projection is fixed, replay it, or give up the events that still fail:
 
 ```python
 for parked in await daemon.parked_identities(Order):
-    print(parked.identity, parked.exception_message)
+    print(parked.identity, parked.natural_key, parked.exception_message)
 await daemon.replay_parked_identity(Order, order_id)  # or discard_parked_identity
 ```
 
@@ -752,6 +752,7 @@ This is for tests and development. It deletes data for good, of all tenants. Sto
 await store.clean.delete_all_documents()
 await store.clean.delete_documents(Customer)  # or delete_documents_except(Customer)
 await store.clean.delete_all_event_data()
+await store.clean.delete_single_event_stream(order_id, tenant="acme")  # without a tenant, that of each
 await store.clean.completely_remove_all()  # drops the tables and functions, too
 ```
 

@@ -1,6 +1,6 @@
 """Keeps the database in step with the configuration of the store."""
 
-from collections.abc import AsyncGenerator, Awaitable, Callable, Iterable, Mapping
+from collections.abc import AsyncGenerator, Awaitable, Callable, Iterable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from pathlib import Path
@@ -133,6 +133,10 @@ class MartenStorage:
         if migration:
             await self._changed()
         return migration
+
+    def own_objects(self) -> Sequence[object]:
+        """What users have declared, for the store and for projections."""
+        return (*self._options.schema_objects, *self._projections.schema_objects)
 
     async def create_own_objects(self) -> None:
         """Do that for SQL of the user, which can need any of `StoreOptions.schema_objects`, if the options allow."""
@@ -356,7 +360,7 @@ class MartenStorage:
                     if part not in parts
                 ]
         parts += [replace(part, schema=schema) for schema, part in tenant_registry(options).items()]
-        for found in options.schema_objects:
+        for found in (*options.schema_objects, *self._projections.schema_objects):
             if isinstance(found, str):
                 parts.append(SchemaPart((found.replace("{schema}", TEMPORARY),)))
             elif isinstance(found, TenantTable):

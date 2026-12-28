@@ -68,6 +68,8 @@ class ParkedIdentity:
     last_attempt_error: str | None
     requested_action: ParkedAction | None
     """What a daemon was asked to do, and has not done yet."""
+    natural_key: str | None = None
+    """The natural key of the stream it is built from, as text, if there is one."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

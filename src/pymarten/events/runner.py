@@ -77,6 +77,8 @@ async def open_tables(storage: DocumentStorage, projection: Runnable) -> None:
     for member in members_of(projection):
         if isinstance(member, TableProjection):
             await storage.flat_table(member.table, member.hypertable)
+        if member.schema_objects:
+            await storage.own_objects()
         for model in member.teardown_documents():
             await storage.table(model)
 

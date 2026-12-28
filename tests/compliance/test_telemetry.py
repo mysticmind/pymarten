@@ -123,6 +123,9 @@ def events_of(span: ReadableSpan) -> list[str]:
     return [event.name for event in span.events]
 
 
+@pytest.mark.baseline(
+    "EventSourcingTests.fetch_for_writing_metrics.nothing_is_recorded_after_opting_out",
+)
 async def test_what_can_be_turned_off(telemetry: Collected, marten_databases: MartenDatabases) -> None:
     options = StoreOptions(
         auto_create=AutoCreate.CREATE_OR_UPDATE,
@@ -137,6 +140,11 @@ async def test_what_can_be_turned_off(telemetry: Collected, marten_databases: Ma
     assert telemetry.spans == ()
 
 
+@pytest.mark.baseline(
+    "EventSourcingTests.fetch_for_writing_metrics.a_live_aggregate_replays_its_whole_stream_on_every_fetch",
+    "EventSourcingTests.fetch_for_writing_metrics.an_inline_aggregate_replays_nothing",
+    "EventSourcingTests.fetch_for_writing_metrics.recorded_by_default",
+)
 async def test_how_much_is_replayed(telemetry: Collected, store: DocumentStore) -> None:
     class InlineQuest(Quest):
         pass

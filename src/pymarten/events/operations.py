@@ -1524,7 +1524,13 @@ def _translate(error: DatabaseError, stream: PendingStream, tenant: str) -> Exce
         return ArchivedStreamError(stream.id)
     # Two sessions can both find the id free. The later one then fails on the primary key instead, maybe of a partition.
     lost_race = isinstance(error, UniqueViolation) and (error.diag.table_name or "").startswith("mt_streams")
-    if error.sqlstate == _VERSION_MISMATCH or lost_race:
+    # If the stream has a wrong version, only the index on the events notices. A partition names that by itself.
+    is_taken = (
+        isinstance(error, UniqueViolation)
+        and (error.diag.table_name or "").startswith("mt_events")
+        and "stream_id, version" in (error.diag.message_detail or "")
+    )
+    if error.sqlstate == _VERSION_MISMATCH or lost_race or is_taken:
         if stream.is_new:
             return StreamAlreadyExistsError(stream.id)
         found = re.search(r"actual (\d+)$", error.diag.message_primary or "")

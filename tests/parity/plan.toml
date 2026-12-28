@@ -1621,3 +1621,153 @@ tests = [
     "EventSourcingTests.EventStreamUnexpectedMaxEventIdExceptionTransformTest.throw_transformed_exception_with_details_available",
     "EventSourcingTests.EventStreamUnexpectedMaxEventIdExceptionTransformTest.throw_transformed_exception_with_details_redacted",
 ]
+
+[[baseline.not_applicable]]
+reason = "Which way of appending .NET uses. Python has the recommended one, which is the default there too"
+tests = [
+    "EventSourcingTests.EventGraphTests.default_append_mode_is_quick_with_server_timestamps",
+    "EventSourcingTests.EventGraphTests.switch_to_quick",
+    "EventSourcingTests.EventGraphTests.switch_to_quick_and_back_to_rich",
+    "EventSourcingTests.Bug_6098_rich_appends_reserve_sequences_after_reading_versions.an_append_committed_right_after_another_reserves_its_sequence_numbers_never_lands_under_them",
+    "EventSourcingTests.strict_stream_identity_enforcement.rich_append_mode_with_strict_identity_and_partitioning",
+    "EventSourcingTests.SingleStreamProjectionTests.set_mapping_to_UseVersionFromMatchingStream_when_quick_append",
+]
+
+[[baseline.not_applicable]]
+reason = "Classes inside of Marten: how it caches aggregators, wraps events, draws numbers, and reads its rows. What they are for is tested through sessions"
+tests = [
+    "EventSourcingTests.EventGraphTests.add_event_directly",
+    "EventSourcingTests.EventGraphTests.build_event",
+    "EventSourcingTests.EventGraphTests.caches_the_stream_mapping",
+    "EventSourcingTests.EventGraphTests.generic_relay_over_a_notnull_type_parameter_registers_the_event",
+    "EventSourcingTests.EventSequenceFetcherTests.fetch_sequence_numbers_async",
+    "EventSourcingTests.event_storage_stream_state_selector.select_sql_includes_the_columns_the_selector_reads",
+    "EventSourcingTests.event_storage_stream_state_selector.selector_round_trips_a_real_stream_row",
+    "EventSourcingTests.postgres_listen_notify_wakeup_tests.wait_async_falls_back_to_timeout_when_the_database_is_unreachable",
+    "EventSourcingTests.postgres_listen_notify_wakeup_tests.wait_async_returns_when_timeout_elapses_without_a_notification",
+    "EventSourcingTests.closed_shape_event_storage_regressions.closed_shape_reads_match_codegen_reads_for_scalar_metadata_config",
+    "EventSourcingTests.closed_shape_event_storage_regressions.closed_shape_sync_read_matches_codegen_for_default_metadata",
+    "EventSourcingTests.daemon_and_rebuild_regressions.high_water_identity_grammar_agrees_between_shard_name_and_marten",
+    "EventSourcingTests.event_tenancy_regressions.do_it_with_projection_document_session",
+]
+
+[[baseline.not_applicable]]
+reason = "The attribute and the interface for binary events that Marten keeps for older code, beside those of JasperFx"
+tests = [
+    "EventSourcingTests.binary_event_serializer_promotion.a_serializer_implementing_the_marten_contract_still_registers",
+    "EventSourcingTests.binary_event_serializer_promotion.martens_attribute_derives_from_the_promoted_one",
+    "EventSourcingTests.binary_event_serializer_promotion.martens_own_binary_event_attribute_is_still_honored",
+]
+
+[[baseline.not_applicable]]
+reason = "Nullable<T>, which is a type of its own in .NET. Here a key is given as what it is, and `None` is refused"
+tests = [
+    "EventSourcingTests.nullable_natural_keys.fetching_by_the_nullable_key_type_is_refused",
+    "EventSourcingTests.natural_key_fetch_many_for_writing.the_nullable_key_type_is_refused_even_for_an_empty_list",
+]
+
+[[baseline.not_applicable]]
+reason = "Ids that have to be a struct rather than a class. Python has no structs, and any `RootModel` of a suitable value is an id"
+tests = [
+    "EventSourcingTests.dcb_boundary_regressions.a_record_class_id_on_a_plain_document_says_why_it_has_no_id",
+    "EventSourcingTests.dcb_boundary_regressions.a_record_class_id_on_a_single_stream_aggregate_fails_with_a_clear_message",
+    "EventSourcingTests.dcb_boundary_regressions.a_record_class_tag_as_a_multi_stream_identity_fails_with_a_clear_message",
+]
+
+[[baseline.not_applicable]]
+reason = "What .NET monitoring tools ask an event store: projections by their names in text, with events and states as JSON, and what kind of store it is. Here a program uses `step_through` and `step_through_all`, which have tests of their own"
+tests = [
+    "EventSourcingTests.projection_replay_tests.run_projection_by_name_records_error_message_on_failure",
+    "EventSourcingTests.projection_replay_tests.run_projection_by_name_returns_json_state_per_step",
+    "EventSourcingTests.projection_replay_tests.run_projection_throws_for_unknown_projection_name",
+    "EventSourcingTests.projection_replay_tests.run_projection_typed_throws_on_aggregate_type_mismatch",
+    "EventSourcingTests.jasperfx_event_store_mechanics.cardinality_and_tenancy_by_default",
+    "EventSourcingTests.jasperfx_event_store_mechanics.tenancy_for_event_store_conjoined",
+    "EventSourcingTests.jasperfx_event_store_mechanics.tenancy_for_multiple_databases",
+    "EventSourcingTests.has_event_store.a_document_only_store_has_no_event_store",
+    "EventSourcingTests.has_event_store.a_registered_event_type_is_an_event_store",
+    "EventSourcingTests.parking_failing_identities.stepping_a_tag_grouped_projection_from_event_records_finds_its_identity",
+    "EventSourcingTests.parking_failing_identities.stepping_from_an_event_record_whose_tag_value_will_not_parse_fails_naming_the_tag",
+    "EventSourcingTests.parking_failing_identities.stepping_from_event_records_reads_a_tag_keyed_by_the_tag_types_name",
+]
+
+[[baseline.not_applicable]]
+reason = "The service container and the host of a .NET application"
+tests = [
+    "EventSourcingTests.Bug_4904_force_catch_up_under_externally_managed.force_catch_up_under_externally_managed_does_not_resolve_a_coordinator",
+    "EventSourcingTests.determining_the_event_store_identity.use_correct_identities",
+]
+
+[[baseline.not_applicable]]
+reason = "Operators and overloads of LINQ, or .NET code within a query, that Marten cannot translate. Here a query is made of expressions, and has no such methods"
+tests = [
+    "EventSourcingTests.query_event_data_tests.an_untranslatable_member_is_refused_not_silently_matched",
+    "EventSourcingTests.query_raw_events_tests.an_untranslatable_member_is_refused_not_silently_matched",
+    "EventSourcingTests.query_stream_states_refusals.a_projection_is_refused_at_composition_time",
+    "EventSourcingTests.query_stream_states_refusals.synchronous_execution_is_refused_with_guidance",
+]
+
+[[baseline.not_applicable]]
+reason = "Optimistic concurrency and revisions at the same time. Here they are two values of one setting"
+tests = [
+    "EventSourcingTests.aggregation_projection_regressions.interface_driven_revisions_plus_optimistic_concurrency_fails_fast",
+    "EventSourcingTests.aggregation_projection_regressions.long_version_member_plus_optimistic_concurrency_fails_fast",
+]
+
+[[baseline.not_applicable]]
+reason = "An interface for archivers that .NET cannot call for each store. Here an archiver is a function"
+tests = [
+    "EventSourcingTests.stream_compacting_safety.an_archiver_this_store_cannot_call_refuses_the_compaction",
+]
+
+[[baseline.not_applicable]]
+reason = "Methods that return the options, so that calls can be chained. Here options are the arguments of `StoreOptions`"
+tests = [
+    "EventSourcingTests.ignoring_indexes_on_event_store_tables.ignore_index_returns_options_for_chaining",
+]
+
+[[baseline.not_applicable]]
+reason = "The overload of AppendExclusive, which is outdated. `fetch_for_exclusive_writing` does the same, and also loads the aggregate"
+tests = [
+    "EventSourcingTests.appending_events_shared_store_regressions.stream_can_be_saved_when_combining_append_exclusive_and_append",
+]
+
+[[baseline.not_applicable]]
+reason = "Newtonsoft.Json, which is only for older code"
+tests = [
+    "EventSourcingTests.event_wrapper_must_be_serializable.can_round_trip",
+    "EventSourcingTests.flexible_event_metadata.check_writing_empty_headers_newtonsoft_json",
+]
+
+[[baseline.not_applicable]]
+reason = "Newtonsoft.Json, which is only for older code"
+tests = [
+    "EventSourcingTests.JsonSerializationTests.ForNonPublicMembersStorageAll_ShouldAppendAndFetchEventOfRecordTypeWithASingleProperty",
+]
+
+[[baseline.not_applicable]]
+reason = "The culture of a .NET thread changes how it writes numbers and dates. Python always writes them the same way"
+tests = [
+    "EventSourcingTests.dcb_tag_storage_regressions.tags_written_under_another_culture_are_found_under_the_invariant_culture",
+    "EventSourcingTests.dcb_tag_storage_regressions.tags_written_under_the_invariant_culture_are_found_under_another_culture",
+    "EventSourcingTests.dcb_tag_storage_regressions.the_hostile_culture_changes_a_plain_to_string",
+]
+
+[[baseline.not_applicable]]
+reason = "A callback that configures the projection which .NET makes for a snapshot. Here the settings are arguments of `snapshot`"
+tests = [
+    "EventSourcingTests.inline_aggregation_with_custom_projection_configuration.does_call_custom_projection_configuration",
+]
+
+[[baseline.not_applicable]]
+reason = "RestoreV9Defaults(), which is only for older applications"
+tests = [
+    "EventSourcingTests.event_range_mark_storage.the_mark_table_is_there_with_the_marten_9_defaults_too",
+]
+
+[[baseline.not_applicable]]
+reason = "Defaults of settings that Python does not have"
+tests = [
+    "EventSourcingTests.EventGraphTests.use_identity_map_for_inline_aggregates_is_true_by_default",
+    "EventSourcingTests.EventGraphTests.use_optimized_projection_rebuilds_is_false_by_default",
+]

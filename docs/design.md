@@ -623,9 +623,10 @@ refuses them unless `from_self()` comes first. A second `order_by()` adds to the
 `apply_all_configured_changes_to_database()` does so, and the first use of a table just warns: the build waits for older
 transactions, which could be the one of the session that needs the table.
 
-With foreign keys, `save_changes` writes a document after those it refers to, and deletes it before them. Changes to one
-document always keep their order. .NET puts all deletes first, so it cannot delete an author in the same session that
-moves the last book to another one. Python can.
+With foreign keys, `save_changes` writes a document after those it refers to, and deletes it before them. Projections
+that run together do the same, whatever the order they are registered in. Changes to one document always keep their
+order. .NET puts all deletes first, so it cannot delete an author in the same session that moves the last book to
+another one. Python can.
 
 Fields annotated with `Metadata` are filled in from the columns, and queries on them use the columns. What the session
 says is also put on the document before it is written, because .NET does so, and reads the headers only from the JSON.
@@ -701,7 +702,7 @@ missing.
 | Names of tables in SQL | `Options.Schema.For<T>()`, `ForEvents()`, `ForStreams()` | `{Order}`, `{Event}` and `{StreamState}` in the SQL | Nobody has to put names together |
 | Options of the event store | `EnableUniqueIndexOnEventId`, `EnableEventTypeIndex`, `UseMandatoryStreamTypeDeclaration` | `unique_event_ids`, `index_event_types`, `mandatory_stream_types` | Bulk inserts also refuse streams without a type, which .NET lets pass |
 | Session options | `SessionOptions` with `Timeout`, `IsolationLevel`, `ForTransaction()`, `ConcurrencyChecks`; every command may take 5 seconds | `SessionOptions` with `timeout`, `isolation`, `connection`, `check_versions`; no limit by default | A limit that nobody asked for surprises. A save that fails undoes itself, but not the rest of the caller's transaction |
-| Own schema objects | `Storage.ExtendedSchemaObjects` and `FeatureSchemaBase`, with the classes of Weasel | `StoreOptions.schema_objects`, with tables of SQLAlchemy, and SQL for functions and sequences; `TenantTable` for `PartitionPerTenant()` | SQL needs no model of its own, because PostgreSQL does the comparison |
+| Own schema objects | `Storage.ExtendedSchemaObjects` and `FeatureSchemaBase`, with the classes of Weasel | `StoreOptions.schema_objects`, or `schema_objects` of a projection, with tables of SQLAlchemy, and SQL for functions and sequences; `TenantTable` for `PartitionPerTenant()` | SQL needs no model of its own, because PostgreSQL does the comparison |
 | Columns of fields | `Duplicate(x => x.Status, pgType:, configure:, notNull:)` | `duplicated=[Duplicate("status", type=…, not_null=True, indexed=False)]` | A plain name is enough without these. In place of `configure:`, leave out the index and give one of your own |
 | Indexes by tenant | `StartIndexesByTenantId`, for a type or as a policy | `start_indexes_by_tenant`, for a type or in `document_defaults` | |
 | Rights on tables | `Migrator.Role`, and templates with `GRANT` | `schema_role`, and `alter default privileges` | PostgreSQL does what the templates are for, also for tables that come later |

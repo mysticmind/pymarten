@@ -1,7 +1,9 @@
 """Reads and writes the tables that map natural keys to streams, with the same statements as .NET."""
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
+from dataclasses import replace
 from typing import Any, NamedTuple
+from uuid import UUID
 
 from psycopg import AsyncConnection, AsyncCursor, sql
 
@@ -10,6 +12,7 @@ from pymarten.errors import DuplicateNaturalKeyError, StreamId
 from pymarten.events.context import EventStoreContext
 from pymarten.events.model import Event
 from pymarten.events.natural_keys import LookupKey
+from pymarten.events.parking import ParkedIdentity
 from pymarten.schema.natural_keys import stream_column
 
 # Whether a stream is archived is only recorded with the stream.
@@ -35,6 +38,12 @@ values (%(value)s, %(stream)s{tenant_value}, false)
 on conflict (natural_key_value{tenant_column}{archived}) do update set is_archived = false, {stream} = excluded.{stream}
 """
 
+# The row of a live stream comes last.
+_NAMES = """
+select {tenant}, nk.{stream}, nk.natural_key_value::text from {table} nk
+where nk.{stream} = any(%(streams)s) order by nk.is_archived desc
+"""
+
 _RETIRE = "delete from {table} nk where nk.{stream} = %(stream)s{own}"
 
 
@@ -57,6 +66,15 @@ class KeyLookup:
         cursor = await connection.execute(self._statement(_FIND), {"value": value, "tenant": tenant})
         row: tuple[StreamId, int] | None = await cursor.fetchone()
         return FoundStream(*row) if row else None
+
+    async def names(
+        self, connection: AsyncConnection[Any], streams: Iterable[StreamId]
+    ) -> dict[tuple[str | None, object], str]:
+        """The keys of streams as text, by the tenant, which is `None` without tenants, and the id of the stream."""
+        if not await self._context.has_table(connection, self._key.table):
+            return {}
+        cursor = await connection.execute(self._statement(_NAMES), {"streams": list(streams)})
+        return {(tenant, stream): value for tenant, stream, value in await cursor.fetchall()}
 
     async def claim(self, cursor: AsyncCursor[Any], events: Iterable[Event[Any]]) -> None:
         """Give streams the keys in events that were just appended, or fail if another one has them."""
@@ -103,6 +121,7 @@ class KeyLookup:
         return sql.SQL(statement).format(
             table=self._name,
             streams=self._context.table("mt_streams"),
+            tenant=sql.SQL("nk.tenant_id" if conjoined else "null"),
             stream=sql.Identifier(stream_column(self._context.options)),
             tenant_column=sql.SQL(", tenant_id" if conjoined else ""),
             archived=sql.SQL(", is_archived" if self._context.schema.partitioned else ""),
@@ -114,6 +133,28 @@ class KeyLookup:
 
 def _values(event: Event[Any], value: object) -> dict[str, object]:
     return {"value": value, "stream": event.stream_id, "tenant": event.tenant_id}
+
+
+async def with_natural_keys(
+    context: EventStoreContext, connection: AsyncConnection[Any], parked: Sequence[ParkedIdentity]
+) -> list[ParkedIdentity]:
+    """Add the natural keys of the streams whose documents are parked."""
+    lookups: dict[str, tuple[LookupKey, set[StreamId]]] = {}
+    tables = []
+    for each in parked:
+        key = context.projections.key_of_streams(each.projection_name, each.projection_version)
+        if key is not None and isinstance(each.identity, UUID | str):
+            lookups.setdefault(key.table, (key, set()))[1].add(each.identity)
+        tables.append(key.table if key is not None else None)
+    names: dict[tuple[str | None, str | None, object], str] = {
+        (table, tenant, stream): name
+        for table, (key, streams) in lookups.items()
+        for (tenant, stream), name in (await KeyLookup(context, key).names(connection, streams)).items()
+    }
+    return [
+        replace(each, natural_key=names.get((table, each.tenant_id if context.conjoined else None, each.identity)))
+        for table, each in zip(tables, parked, strict=True)
+    ]
 
 
 async def open_lookups(context: EventStoreContext, storage: DocumentStorage) -> None:

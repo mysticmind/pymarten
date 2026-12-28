@@ -1,8 +1,10 @@
 """What all projections have in common."""
 
 import re
+from collections.abc import Sequence
 from typing import NamedTuple, Protocol
 
+import sqlalchemy as sa
 from pydantic import BaseModel
 
 from pymarten.events.starting import StartFrom
@@ -27,6 +29,9 @@ class Projection:
 
     As in .NET, this is for the daemon, so not for inline or live projections, nor for parts of a composite one.
     """
+
+    schema_objects: Sequence[sa.Table | str] = ()
+    """Tables and other things that this projection needs for SQL of its own, as in `StoreOptions.schema_objects`."""
 
     @property
     def name(self) -> str:
