@@ -17,17 +17,17 @@ Counted without the tests that only concern .NET. Those are in `tests/parity/pla
 | Daemon | 317 | 339 | 22 |
 | Event sourcing | 1595 | 1631 | 36 |
 | Events partitioned by tenant | 238 | 255 | 17 |
-| LINQ | 1034 | 1068 | 34 |
-| Documents | 1088 | 1100 | 12 |
+| LINQ | 1035 | 1068 | 33 |
+| Documents | 1090 | 1100 | 10 |
 | Core | 420 | 432 | 12 |
 | Multi-tenancy | 216 | 222 | 6 |
 | Stress | 8 | 10 | 2 |
 | Value types | 183 | 184 | 1 |
 | Patching | 102 | 104 | 2 |
-| Several hosts | 0 | 4 | 4 |
+| Several hosts | 4 | 4 | 0 |
 | Extensions: vectors, PostGIS, TimescaleDB | 85 | 88 | 3 |
 
-That is 151 open. Many of them are the differences listed below.
+That is 144 open. Many of them are the differences listed below.
 
 ## The last batch
 
@@ -37,6 +37,7 @@ That is 151 open. Many of them are the differences listed below.
   limit and timeout of the databases that it creates. There is no callback like `OnDatabaseCreated`, and nothing like
   `DropExisting`, because losing data by starting an application is not worth it.
 - Projections can have a `batch_size` of their own, like subscriptions.
+- `StoreOptions.read_from` is tested with a primary server and a standby that lags behind it.
 
 ## Where to go on
 

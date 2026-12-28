@@ -1,6 +1,7 @@
 """Scenarios of .NET's tests that belong to no larger group."""
 
 import asyncio
+import json
 from collections import defaultdict
 from typing import Annotated
 from uuid import UUID, uuid4
@@ -257,3 +258,36 @@ def test_a_batch_has_at_least_one_event() -> None:
     store = DocumentStore("", StoreOptions())
     with pytest.raises(ConfigurationError, match="batch_size of Trip must be at least 1"):
         store.projections.snapshot(Trip, SnapshotLifecycle.ASYNC, batch_size=0)
+
+
+class Pair(BaseModel):
+    id: UUID
+    pair: tuple[str, int]
+
+
+@pytest.mark.baseline("LinqTests.join_operators.a_document_holding_a_tuple_serializes_as_the_serializer_writes_it")
+async def test_a_tuple_in_a_document(marten_databases: MartenDatabases) -> None:
+    async with DocumentStore(
+        marten_databases.new(None), StoreOptions(auto_create=AutoCreate.CREATE_OR_UPDATE)
+    ) as store:
+        document = Pair(id=uuid4(), pair=("Alice", 3))
+        async with store.lightweight_session() as session:
+            session.store(document)
+            await session.save_changes()
+        async with store.query_session() as query:
+            stored = await query.load_json(Pair, document.id)
+            assert stored is not None
+            assert json.loads(stored) == {"Id": str(document.id), "Pair": ["Alice", 3]}
+            assert await query.load(Pair, document.id) == document
+
+
+@pytest.mark.baseline(
+    "DocumentDbTests.DocumentMappingTests.override_the_alias_converts_tablename_with_schema_to_lowercase",
+    "DocumentDbTests.DocumentMappingTests.override_the_alias_converts_tablename_with_different_schema_to_lowercase",
+)
+def test_an_alias_becomes_lower_case() -> None:
+    store = DocumentStore("", StoreOptions())
+    store.documents.register(Item, alias="Users")
+    store.documents.register(Pair, alias="Pairs", schema="other")
+    assert store.documents.mapping_for(Item).location == ("public", "mt_doc_users")
+    assert store.documents.mapping_for(Pair).location == ("other", "mt_doc_pairs")
