@@ -2076,3 +2076,40 @@ reason = "Sessions that open without await. Here all sessions are async"
 tests = [
     "StressTests.ability_to_use_an_existing_connection_and_transaction.can_not_open_serializable_sync",
 ]
+
+[[baseline.not_applicable]]
+reason = "Which class of .NET Marten makes the ids of a document type. Here the model makes them, with a default of its id field, and only numbers come from the store"
+tests = [
+    "DocumentDbTests.DocumentMappingTests.use_custom_id_generation_on_mapping_shoudl_be_settable",
+    "DocumentDbTests.DocumentMappingTests.use_guid_id_generation_for_guid_id",
+    "DocumentDbTests.DocumentMappingTests.use_hilo_id_generation_for_int_id",
+    "DocumentDbTests.DocumentMappingTests.use_hilo_id_generation_for_long_id",
+    "DocumentDbTests.DocumentMappingTests.use_string_id_generation_for_string",
+    "DocumentDbTests.CombGuidIdGenerationTests.Can_Roundtrip_CombGuid_DateTimeOffset",
+    "DocumentDbTests.CombGuidIdGenerationTests.When_CombGuid_is_defined_for_a_single_document_then_Guid_should_be_used_as_Default",
+    "DocumentDbTests.CustomKeyGenerationTests.When_a_custom_stregy_is_defined_for_a_single_document_then_Guid_should_be_used_as_Default",
+]
+
+[[baseline.not_applicable]]
+reason = "A class that groups the configuration of document types. Here any function can call `documents.register`"
+tests = [
+    "DocumentDbTests.MartenRegistryTests.using_registry_include",
+]
+
+[[baseline.not_applicable]]
+reason = "F# types"
+tests = [
+    "DocumentDbTests.computed_indexes.fsharp_date_related_options_indexes_are_created",
+]
+
+[[baseline.not_applicable]]
+reason = "Newtonsoft.Json, which is not the serializer that Marten recommends"
+tests = [
+    "LinqTests.enum_regressions.use_the_query",
+]
+
+[[baseline.not_applicable]]
+reason = "Two settings of .NET that exclude each other. Here they are values of one, `Concurrency`"
+tests = [
+    "DocumentDbTests.DocumentMappingTests.validate_should_fail_if_using_both_optimistic_concurrency_and_revisioning",
+]

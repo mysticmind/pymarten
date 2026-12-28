@@ -123,7 +123,7 @@ from pymarten.events.side_effects import EventSlice, MessageBatch, MessageMetada
 from pymarten.events.starting import StartFrom
 from pymarten.events.stepping import AggregateStep
 from pymarten.events.subscriptions import DeadLetterEvent, EventRange, Subscription, SubscriptionController
-from pymarten.events.tags import EventTag, TagQuery
+from pymarten.events.tags import EventTag, TagQuery, TagType
 from pymarten.events.tenant_migration import (
     ConjoinedToPartitionedMigration,
     TenantMigrationResult,
@@ -342,6 +342,7 @@ __all__ = [
     "TagConcurrencyError",
     "TagQuery",
     "TagStorage",
+    "TagType",
     "TargetServer",
     "TelemetryOptions",
     "Tenancy",

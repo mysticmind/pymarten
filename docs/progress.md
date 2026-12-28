@@ -15,11 +15,11 @@ Counted without the tests that only concern .NET. Those are in `tests/parity/pla
 | Tests | Covered | Of | Open |
 |---|---|---|---|
 | Daemon | 311 | 344 | 33 |
-| Event sourcing | 1575 | 1642 | 67 |
-| Events partitioned by tenant | 228 | 256 | 28 |
-| LINQ | 1018 | 1069 | 51 |
-| Documents | 1079 | 1116 | 37 |
-| Core | 412 | 441 | 29 |
+| Event sourcing | 1579 | 1642 | 63 |
+| Events partitioned by tenant | 231 | 256 | 25 |
+| LINQ | 1027 | 1068 | 41 |
+| Documents | 1082 | 1105 | 23 |
+| Core | 417 | 441 | 24 |
 | Multi-tenancy | 198 | 223 | 25 |
 | Stress | 5 | 10 | 5 |
 | Value types | 183 | 184 | 1 |
@@ -27,7 +27,7 @@ Counted without the tests that only concern .NET. Those are in `tests/parity/pla
 | Several hosts | 0 | 4 | 4 |
 | Extensions: vectors, PostGIS, TimescaleDB | 85 | 88 | 3 |
 
-That is 291 open. Some of them only concern .NET, but are not recorded as such yet.
+That is 249 open. Some of them only concern .NET, but are not recorded as such yet.
 
 ## The last batch
 
@@ -68,6 +68,8 @@ Open on purpose, because Python behaves differently:
   which a model cannot say, and accepts a `bigint` for them as well.
 - Members of an enum are stored under the names that they have in .NET by default. Other naming policies for them, such as
   snake case, are not supported.
+- Saving always reads an inline snapshot in its transaction, so that nothing wrong in a cache gets into it, and changes
+  that others made to the document are kept. .NET uses what `FetchForWriting` has returned.
 - `StoreOptions.auto_create` is `NONE` by default. .NET creates and updates.
 - `add_tenants` refuses names that are no partition names, such as `tenant-a`, unless you give a suffix.
 - `MultiDatabaseStore.add_tenant` always repairs lost partitions. .NET does that once in each process.

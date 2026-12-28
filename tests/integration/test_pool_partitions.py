@@ -1,5 +1,6 @@
 """Tenants that share the databases of a pool, each with partitions of its own."""
 
+from datetime import timedelta
 from uuid import UUID, uuid4
 
 import psycopg
@@ -12,15 +13,17 @@ from pymarten import (
     ExplicitAssignment,
     ManagedTenantPartitions,
     MultiDatabaseStore,
+    MultiStreamProjection,
     SnapshotLifecycle,
     StoreOptions,
     StreamIdentity,
     StreamTypeMissingError,
     TenancyStyle,
+    Updated,
     applies,
 )
 from tests.database import MartenDatabases
-from tests.integration.test_database_pool import SHARDS, Added, Note, Pool, Sum, write
+from tests.integration.test_database_pool import QUICK, SHARDS, Added, Note, Pool, Sum, write
 
 TESTS = "TenantPartitionedEventsTests"
 STATE = f"{TESTS}.Bug_4863_4855_per_database_partition_state"
@@ -334,3 +337,51 @@ async def test_streams_that_need_a_type(pool: Pool) -> None:
             session.events.append("a", Added(amount=2))
             await session.save_changes()
             assert len(await session.events.fetch_stream("a")) == 2
+
+
+class Doubled(BaseModel):
+    """Built from the documents of an earlier stage."""
+
+    id: UUID
+    total: int = 0
+
+
+class Doubling(MultiStreamProjection[Doubled]):
+    def __init__(self) -> None:
+        super().__init__()
+        self.identity(Updated[Total], lambda event: event.entity.id)
+
+    @applies
+    def updated(self, event: Updated[Total], doubled: Doubled) -> None:
+        doubled.total = 2 * event.entity.events
+
+
+@pytest.mark.baseline(
+    f"{TESTS}.Bug_4751_composite_catchup_under_sharded.composite_reaches_non_stale_via_normal_daemon_catchup",
+    f"{TESTS}.sharded_progress_reading_4797.progress_reading_with_null_tenant_spans_all_shard_databases",
+)
+async def test_two_stages_in_the_databases_of_a_pool(pool: Pool) -> None:
+    store = shared_store(pool)
+    composite = store.projections.composite("Both")
+    composite.snapshot(Total)
+    composite.add(Doubling(), stage=2)
+    streams = {"ta": [uuid4() for _ in range(5)], "td": [uuid4() for _ in range(3)]}
+    async with store:
+        for tenant, own in streams.items():
+            await store.add_tenant(tenant, HOMES[tenant])
+            for stream in own:
+                await write(store, tenant, stream)
+        async with store.projection_daemon(QUICK):
+            for tenant in streams:
+                await (await store.for_tenant(tenant)).wait_for_non_stale_projection_data(timedelta(seconds=30))
+        for tenant, own in streams.items():
+            async with store.query_session(tenant=tenant) as session:
+                assert {(each.id, each.total) for each in await session.query(Doubled).to_list()} == {
+                    (stream, 2) for stream in own
+                }
+        found = {row.name: row.sequence for each in await store.databases() for row in await each.projection_progress()}
+        assert {name: found[name] for name in found if name.startswith("Both:")} == {"Both:All:ta": 5, "Both:All:td": 3}
+        assert (found["HighWaterMark:ta"], found["HighWaterMark:td"]) == (5, 3)
+        own_database = await store.for_tenant("ta")
+        assert not [row for row in await own_database.projection_progress() if row.tenant_id == "td"]
+        assert await own_database.progress_of("NoSuchProjection", tenant="ta") is None

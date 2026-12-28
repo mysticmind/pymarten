@@ -14,8 +14,10 @@ from pymarten.events.context import EventStoreContext
 from pymarten.events.progress import last_issued
 from pymarten.events.projections import AggregateSource, IdentityAccess, ProjectionLifecycle, Runnable, members_of
 from pymarten.events.subscriptions import Subscription
+from pymarten.events.tags import TagType
 from pymarten.metadata import EVENT_METADATA
 from pymarten.naming import aggregate_alias
+from pymarten.schema.tenants import registered_tenants
 
 
 @dataclass(frozen=True, slots=True)
@@ -80,6 +82,10 @@ class EventStoreUsage:
     """The last number of the event sequence that was given out."""
     global_aggregates: Sequence[type[BaseModel]] = ()
     """The types whose streams all tenants share."""
+    tag_types: Sequence[TagType] = ()
+    """The types of tags that events can have, including those that were found in projections."""
+    tenants: Sequence[str] = ()
+    """The tenants that have partitions of their own."""
 
 
 async def fetch_stream_stats(
@@ -131,6 +137,7 @@ async def describe(context: EventStoreContext) -> EventStoreUsage:
     await context.prepare()
     async with context.connect() as connection:
         last = await last_issued(context, connection)
+        tenants = await registered_tenants(connection, context.options)
     registry, projections = context.registry, context.projections
     stored: list[tuple[ProjectionLifecycle, Runnable | Subscription]] = [
         *((ProjectionLifecycle.INLINE, each) for each in projections.inline),
@@ -138,6 +145,8 @@ async def describe(context: EventStoreContext) -> EventStoreUsage:
     ]
     return EventStoreUsage(
         global_aggregates=context.projections.global_aggregates,
+        tag_types=tuple(context.tag_types),
+        tenants=tuple(tenants),
         event_types={registry.alias_for(each): each for each in registry.types},
         projections=[_describe(lifecycle, each) for lifecycle, each in stored],
         metadata=frozenset(

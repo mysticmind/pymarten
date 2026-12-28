@@ -62,7 +62,9 @@ class TagType:
     """The table is ``mt_event_tag_{suffix}``."""
     aggregate: type[BaseModel] | None = None
     stream_identity: bool = False
+    """Whether its value is also the id of a stream."""
     primary: bool = False
+    """Whether it decides about the stream if an event has several that could."""
     discovered: bool = False
     """Whether nobody asked for this, so that the store also works if the database lacks it."""
 

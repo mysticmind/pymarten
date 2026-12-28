@@ -1,13 +1,14 @@
 """What stores say about their databases and projections, unions of events, and how some values are stored."""
 
 import json
+from dataclasses import replace
 from decimal import Decimal
 from uuid import UUID, uuid4
 
 import psycopg
 import pytest
 from psycopg.conninfo import make_conninfo
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, RootModel
 
 from pymarten import (
     DEFAULT_TENANT,
@@ -19,6 +20,7 @@ from pymarten import (
     SnapshotLifecycle,
     StaticDatabases,
     StoreOptions,
+    TenancyStyle,
     applies,
 )
 from pymarten.events.progress import ShardState
@@ -201,3 +203,32 @@ async def test_what_is_registered(marten_databases: MartenDatabases) -> None:
 )
 def test_tenants_that_can_have_partitions(tenant: str) -> None:
     check_tenant_name(tenant)
+
+
+class FolioId(RootModel[UUID], frozen=True):
+    pass
+
+
+class RoomNumber(RootModel[str], frozen=True):
+    pass
+
+
+@pytest.mark.baseline(
+    "EventSourcingTests.stream_identity_tags.the_usage_descriptor_says_which_tag_types_are_stream_identities",
+    "TenantPartitionedEventsTests.single_db_usage_descriptor_tenant_ids"
+    ".usage_descriptor_carries_managed_tenants_in_tenant_ids",
+)
+async def test_tags_and_tenants_that_are_registered(marten_databases: MartenDatabases) -> None:
+    chosen = replace(options(), tenancy=TenancyStyle.CONJOINED, partition_events_by_tenant=True)
+    async with DocumentStore(marten_databases.empty(), chosen) as store:
+        store.events.register(Opened)
+        store.events.register_tag(FolioId, "folio", stream_identity=True, primary=True)
+        store.events.register_tag(RoomNumber, "room")
+        assert (await store.describe_event_store()).tenants == ()
+        await store.storage.add_tenants(["red", "blue"])
+        usage = await store.describe_event_store()
+        assert set(usage.tenants) == {"red", "blue"}
+        assert [(tag.python_type, tag.suffix, tag.stream_identity, tag.primary) for tag in usage.tag_types] == [
+            (FolioId, "folio", True, True),
+            (RoomNumber, "room", False, False),
+        ]
