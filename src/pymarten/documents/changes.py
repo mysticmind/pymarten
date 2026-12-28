@@ -403,6 +403,8 @@ class DocumentChanges:
         expected = change.expected if change.expected is not None else known_version(mapping, document)
         # Without a version field, .NET does not check revisions either.
         revision = expected if change.expected is not None or mapping.version_field else 0
+        if change.write is Write.OVERWRITE and change.expected is None:
+            revision = 0  # This is the next revision, whatever the document says, or it could go back to an old one.
         return {
             "tenant": change.tenant,
             "id": mapping.id_of(document),

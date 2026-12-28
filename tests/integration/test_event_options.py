@@ -127,7 +127,8 @@ DEFAULT_TENANT = "DocumentDbTests.disabling_default_tenant_usage"
     f"{DEFAULT_TENANT}.get_exception_when_creating_query_session_with_default_tenant_usage_disabled",
 )
 async def test_sessions_need_a_tenant(marten_databases: MartenDatabases) -> None:
-    async with DocumentStore(marten_databases.empty(), StoreOptions(tenancy=TenancyStyle.CONJOINED)) as store:
+    options = StoreOptions(schema=f"tenants_{uuid4().hex}", tenancy=TenancyStyle.CONJOINED)
+    async with DocumentStore(marten_databases.empty(), options) as store:
         for opening in (store.lightweight_session, store.query_session, store.identity_session):
             with pytest.raises(ConfigurationError, match="a session needs a tenant"):
                 async with opening():

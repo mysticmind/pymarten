@@ -296,3 +296,48 @@ def test_mistakes_in_evolve() -> None:
     for model, problem in ((NoResult, "must return the next state"), (NoState, r"must be evolve\(cls, state, event\)")):
         with pytest.raises(ConfigurationError, match=problem):
             DocumentStore("", StoreOptions()).projections.snapshot(model, SnapshotLifecycle.INLINE)
+
+
+class Counter(BaseModel):
+    """Not frozen, so nothing keeps a decider from changing it."""
+
+    id: UUID
+    count: int = 0
+
+    @classmethod
+    def evolve(cls, state: Counter | None, event: Event[Deposited]) -> Counter:
+        before = state.count if state else 0
+        return cls(id=event.stream_id, count=before + event.data.amount)  # type: ignore[arg-type]
+
+
+def meddle(amount: int, state: Counter | None) -> Deposited:
+    if state is not None:
+        state.count += 1000
+    return Deposited(amount=amount)
+
+
+@pytest.mark.baseline(
+    "EventSourcingTests.fetching_inline_aggregates_for_writing.decider_pattern_snapshot_matches_event_rebuild_4509"
+)
+@pytest.mark.parametrize("cached", [False, True])
+@pytest.mark.parametrize("lifecycle", SnapshotLifecycle)
+@pytest.mark.parametrize("kind", ["lightweight", "identity", "dirty_tracked"])
+async def test_a_decider_that_changes_the_state_does_no_harm(
+    make_store: MakeStore, lifecycle: SnapshotLifecycle, kind: str, *, cached: bool
+) -> None:
+    store = make_store()
+    store.projections.snapshot(Counter, lifecycle)
+    if cached:
+        store.events.cache_for_writing(Counter)
+    stream_id = uuid4()
+    async with store:
+        for _ in range(3):
+            async with getattr(store, f"{kind}_session")() as session:
+                await session.events.decide(Counter, stream_id, meddle, 1)
+                await session.save_changes()
+                await session.events.decide(Counter, stream_id, meddle, 1)
+                await session.save_changes()
+        await store.projection_daemon().catch_up()
+        async with store.query_session() as query:
+            assert await query.load(Counter, stream_id) == Counter(id=stream_id, count=6)
+            assert await query.events.aggregate_stream(Counter, stream_id) == Counter(id=stream_id, count=6)

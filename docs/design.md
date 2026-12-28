@@ -467,6 +467,8 @@ async with store.query_session() as session:
 - `store.decide` can repeat a decision after a conflict because it is pure. Marten itself has no such method; it leaves
   this to the aggregate handlers of Wolverine. It is built on `fetch_for_writing`, which loads the state and guards its
   version, and stores nothing of its own.
+- If a session fetches a stream twice, saving checks the version of the last fetch, as in Marten. But events that were
+  decided on the first one are still checked against that; Marten would save them.
 - An unregistered event type raises an error on read, as in .NET.
 
 ## 6. Structure

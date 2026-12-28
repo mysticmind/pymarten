@@ -569,7 +569,9 @@ async def test_tenants_with_the_same_id_are_told_apart(new_store: NewStore) -> N
 
 @pytest.mark.parametrize("action", ["archive_stream", "unarchive_stream", "tombstone_stream"])
 async def test_an_empty_database(marten_databases: MartenDatabases, action: str) -> None:
-    async with DocumentStore(marten_databases.empty(), StoreOptions(auto_create=AutoCreate.CREATE_ONLY)) as store:
+    async with DocumentStore(
+        marten_databases.empty(), StoreOptions(schema=f"archiving_{uuid4().hex}", auto_create=AutoCreate.CREATE_ONLY)
+    ) as store:
         await change(store, action, uuid4())
 
 

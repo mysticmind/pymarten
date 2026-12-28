@@ -11,7 +11,7 @@ from typing import Any, Self
 import psycopg
 from psycopg import AsyncConnection, IsolationLevel, sql
 
-from pymarten.errors import ConfigurationError, is_temporary
+from pymarten.errors import ConfigurationError, StreamId, StreamLockedError, is_temporary
 from pymarten.row_security import Access, access_of, apply_access, current_settings
 from pymarten.statements import WatchedConnection
 from pymarten.telemetry import SessionSpan, TrackLevel
@@ -39,6 +39,8 @@ class _State:
     keep: bool = False
     """Whether a read of the batch wants to keep the connection after it."""
     held: _Transaction | None = None
+    waiting: dict[asyncio.Task[Any] | None, StreamId] = field(default_factory=dict)
+    """The streams that reads of the batch want to lock."""
     requests: int = 0
     """How many statements were sent."""
 
@@ -228,11 +230,13 @@ class SessionConnection:
         failed = True
         try:
             async with connection.pipeline():
-                results = await asyncio.gather(*reads, return_exceptions=True)
-            error = _cause(results)
+                tasks = [asyncio.ensure_future(read) for read in reads]
+                results = await asyncio.gather(*tasks, return_exceptions=True)
+            error = self._as_locked(_cause(results), tasks)
             failed = error is not None
         finally:
             self._state.batching = False
+            self._state.waiting.clear()
             if failed:
                 self._state.keep = was_held
             if not self._state.keep:
@@ -240,6 +244,30 @@ class SessionConnection:
         if error is not None:
             raise error
         return results
+
+    @contextmanager
+    def locking(self, stream_id: StreamId) -> Generator[None]:
+        """Waiting too long for a lock in here means that this stream is locked."""
+        # In a batch, any of its reads can get the error, so that has to know which one was waiting.
+        task = asyncio.current_task()
+        self._state.waiting[task] = stream_id
+        try:
+            yield
+        except (psycopg.errors.LockNotAvailable, psycopg.errors.QueryCanceled) as error:
+            # With a short timeout, the session ends the waiting before the lock does.
+            raise StreamLockedError(stream_id) from error
+        self._state.waiting.pop(task, None)
+
+    def _as_locked(self, error: BaseException | None, tasks: Sequence[asyncio.Future[Any]]) -> BaseException | None:
+        if not isinstance(error, psycopg.errors.LockNotAvailable | psycopg.errors.QueryCanceled):
+            return error
+        # The database does one after the other, so the first one without a result is the one that failed.
+        first = next((task for task in tasks if task.exception() is not None), None)
+        if not isinstance(first, asyncio.Task) or first not in self._state.waiting:
+            return error
+        locked = StreamLockedError(self._state.waiting[first])
+        locked.__cause__ = error
+        return locked
 
     async def commit(self) -> None:
         if self._state.held is not None:

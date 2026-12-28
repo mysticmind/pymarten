@@ -12,7 +12,12 @@ from typing import TYPE_CHECKING, Any, LiteralString, overload
 from uuid import UUID, uuid7
 
 from psycopg import AsyncConnection, AsyncCursor, sql
-from psycopg.errors import CheckViolation, DatabaseError, LockNotAvailable, UndefinedTable, UniqueViolation
+from psycopg.errors import (
+    CheckViolation,
+    DatabaseError,
+    UndefinedTable,
+    UniqueViolation,
+)
 from psycopg.rows import DictRow, dict_row
 from pydantic import BaseModel, RootModel
 
@@ -555,6 +560,9 @@ class EventStream[T: BaseModel]:
                 f"stream {str(self.id)!r} was already saved or ejected; fetch it again, or use fast_forward()"
             )
         self._pending.events.extend([self._complete(event) for event in events])
+        if events and self._pending.expected_version is not None:
+            # If the stream was fetched again since, these events are still based on what this one says.
+            self._pending.expected_version = min(self._pending.expected_version, self.starting_version)
 
     def fast_forward(self) -> None:
         """Go on with this stream after the session was saved, without fetching it again.
@@ -862,17 +870,17 @@ class EventStore(QueryEventStore):
                 async with self._connection() as connection:
                     await connection.execute(sql.SQL("set local lock_timeout = {}").format(_LOCK_TIMEOUT))
             # The version first: if events arrive in between, the save is refused rather than based on old state.
-            row = await self._fetch_stream_row(stream_id, lock=lock)
+            row = await self._fetch_row_for_writing(stream_id, lock=lock)
             # The stream may have lost its natural key in between, above all while this waited for the lock.
             while _may_have_moved(found, row, lock=lock):
                 now = await self._find_stream(aggregate_type, reference)
                 if (now and now.id) == (found and found.id):
                     break
                 found, stream_id = now, now.id if now is not None else self._new_stream_id()
-                row = await self._fetch_stream_row(stream_id, lock=lock)
-        except LockNotAvailable as error:
+                row = await self._fetch_row_for_writing(stream_id, lock=lock)
+        except StreamLockedError:
             await self._connection.rollback()
-            raise StreamLockedError(stream_id) from error
+            raise
         version = row["version"] if row else 0
         if expected_version is not None and expected_version != version:
             raise StreamVersionError(plain(reference), expected_version, version)
@@ -883,11 +891,18 @@ class EventStore(QueryEventStore):
             measure_fetch(aggregate_type, plan, _replayed.get())
 
         pending = self._pending_stream(stream_id)
-        if pending.expected_version is None:
+        # Fetched again, this is about the stream as it is now, unless something was already decided on its older state.
+        if pending.expected_version is None or not (pending.events or pending.always_enforce_consistency):
             pending.expected_version = version
         if pending.aggregate_type is None and version == 0:
             pending.aggregate_type = type_alias(aggregate_type.__name__)
         return EventStream(pending, aggregate, version, self._new_event, self._pending_stream)
+
+    async def _fetch_row_for_writing(self, stream_id: StreamId, *, lock: bool) -> DictRow | None:
+        if not lock:
+            return await self._fetch_stream_row(stream_id)
+        with self._connection.locking(stream_id):
+            return await self._fetch_stream_row(stream_id, lock=True)
 
     async def _load_for_writing[T: BaseModel](
         self, aggregate_type: type[T], stream_id: StreamId, row: DictRow | None

@@ -87,7 +87,7 @@ class MartenStorage:
     """Compares the database with what the store needs, and updates it.
 
     This covers the document types that are registered or have a projection, the tables of projections, and the event
-    store if there are event types, projections or subscriptions. So register everything first.
+    store if there are event types, tag types, projections or subscriptions. So register everything first.
     """
 
     def __init__(
@@ -317,8 +317,9 @@ class MartenStorage:
 
     @property
     def _has_events(self) -> bool:
-        used = self._events.has_own_types or bool(self._projections.inline or self._projections.asynchronous)
-        return used or self._options.partition_events_by_tenant
+        projections = self._projections
+        used = bool(projections.inline or projections.asynchronous or self._tags)
+        return used or self._events.has_own_types or self._options.partition_events_by_tenant
 
     def _parts(self, tenants: Mapping[str, str]) -> dict[str, list[SchemaPart]]:
         """What each schema should have."""

@@ -169,6 +169,10 @@ async def test_really_uses_what_is_in_the_cache(open_store: OpenStore, lifecycle
 
 
 @ports(SUITE, "a_type_that_did_not_opt_in_is_never_cached")
+@pytest.mark.baseline(
+    "EventSourcingTests.caching_live_aggregates_for_writing.caching_is_off_unless_the_aggregate_type_opts_in",
+    "EventSourcingTests.caching_async_aggregates_for_writing.caching_is_off_unless_the_aggregate_type_opts_in",
+)
 async def test_other_types_are_not_cached(marten_databases: MartenDatabases) -> None:
     cache = RecordingCache()
     options = StoreOptions(aggregate_write_cache=cache)
