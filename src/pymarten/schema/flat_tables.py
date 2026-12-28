@@ -1,5 +1,7 @@
 """Creates and checks the tables of flat table projections."""
 
+from collections.abc import Mapping
+from dataclasses import replace
 from typing import Any
 
 import sqlalchemy as sa
@@ -9,10 +11,11 @@ from sqlalchemy.schema import CreateIndex, CreateTable
 
 from pymarten.errors import SchemaMismatchError
 from pymarten.options import AutoCreate, StoreOptions
-from pymarten.partitioning import Hypertable
+from pymarten.partitioning import Hypertable, PartitionOwner, TenantTable
 from pymarten.schema.creation import table_exists
 from pymarten.schema.migration import SchemaPart, bring_up_to_date, extension_object
 from pymarten.schema.snapshot import TEMPORARY
+from pymarten.schema.tenants import tenant_bounds
 
 _COLUMNS = """
 select a.attname, coalesce(a.attnum = any(i.indkey), false)
@@ -32,6 +35,18 @@ class Vector(sa.types.UserDefinedType[Any]):
 
     def get_col_spec(self, **_: object) -> str:
         return f"{extension_object('vector', 'vector')}({self.dimensions:d})"
+
+
+def tenant_table(found: TenantTable, tenants: Mapping[str, str]) -> SchemaPart:
+    """A table with a partition for each of these tenants."""
+    table = found.table.to_metadata(sa.MetaData())
+    table.dialect_options["postgresql"]["partition_by"] = "LIST (tenant_id)"
+    part = flat_table(table)
+    own = [
+        f'create table {TEMPORARY}."{table.name}_{name}" partition of {TEMPORARY}."{table.name}" {bound}'
+        for name, bound in tenant_bounds(tenants).items()
+    ]
+    return replace(part, statements=(*part.statements, *own), partition_owner=PartitionOwner.TENANTS)
 
 
 def flat_table(table: sa.Table, hypertable: Hypertable | None = None) -> SchemaPart:

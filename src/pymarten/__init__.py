@@ -58,6 +58,7 @@ from pymarten.errors import (
     SerializationError,
     StreamAlreadyExistsError,
     StreamLockedError,
+    StreamTypeMissingError,
     StreamVersionError,
     TagConcurrencyError,
     UnknownEventTypeError,
@@ -129,6 +130,7 @@ from pymarten.options import (
     DEFAULT_TENANT,
     AutoCreate,
     Casing,
+    DocumentDefaults,
     EnumStorage,
     Hilo,
     JsonOptions,
@@ -148,6 +150,7 @@ from pymarten.partitioning import (
     Period,
     RangePartitions,
     RollingPartitions,
+    TenantTable,
 )
 from pymarten.schema.migration import Migration
 from pymarten.schema.storage import MartenStorage
@@ -192,6 +195,7 @@ __all__ = [
     "DeletedDocument",
     "DisabledTenantError",
     "DocumentAlreadyExistsError",
+    "DocumentDefaults",
     "DocumentEvents",
     "DocumentIndexUsage",
     "DocumentMetadata",
@@ -309,6 +313,7 @@ __all__ = [
     "StreamLockedError",
     "StreamQuery",
     "StreamState",
+    "StreamTypeMissingError",
     "StreamVersionError",
     "Subscription",
     "SubscriptionController",
@@ -323,6 +328,7 @@ __all__ = [
     "TenantDatabase",
     "TenantIdStyle",
     "TenantMigrationResult",
+    "TenantTable",
     "TenantToMigrate",
     "TextSearch",
     "TextWeight",

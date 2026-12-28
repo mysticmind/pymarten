@@ -45,6 +45,10 @@ def _event_script(options: StoreOptions) -> str:
     return _read(f"{identity}_{tenancy}{metadata}").partition("$$;")[2]
 
 
+_DEAD_LETTERS = re.compile(r"CREATE TABLE IF NOT EXISTS public\.mt_doc_deadletterevent \(.*?\n\);\n", re.DOTALL)
+"""These are documents, so the settings for all documents decide about their table."""
+
+
 def event_store(
     options: StoreOptions, tags: TagTypes, key_tables: Iterable[str] = (), tenants: Mapping[str, str] | None = None
 ) -> SchemaPart:
@@ -53,7 +57,7 @@ def event_store(
     `key_tables` are those of natural keys. `tenants` are those with partitions, and the ends of the names of these.
     """
     hstore = bool(tags) and options.tag_storage is TagStorage.HSTORE
-    script = with_tags(_event_script(options), options, tags)
+    script = with_tags(_DEAD_LETTERS.sub("", _event_script(options)), options, tags)
     fills, archived = {}, {}
     if options.partition_archived_streams:
         script = with_partitions(script, options, tags, key_tables)
@@ -68,7 +72,7 @@ def event_store(
     if options.partition_events_by_tenant:
         script = with_tenants(script)
         own = tenant_partitions(TEMPORARY, tenant_bounds(tenants or {}), (tenants or {}).values())
-    script = _PUBLIC.sub(TEMPORARY, script)
+    script = _PUBLIC.sub(TEMPORARY, script + _optional_indexes(options))
     for schema in tenant_registry(options):
         script = script.replace(REGISTRY, f"{TEMPORARY if schema == options.schema else schema}.{TENANTS_TABLE}")
     return SchemaPart(
@@ -79,6 +83,19 @@ def event_store(
         ignored_indexes=options.ignored_event_indexes,
         extensions=frozenset({"hstore"}) if hstore else frozenset(),
     )
+
+
+def _optional_indexes(options: StoreOptions) -> str:
+    script = ""
+    if options.unique_event_ids:
+        # PostgreSQL wants what decides about partitions in there.
+        columns = ["id"]
+        columns += ["is_archived"] if options.partition_archived_streams else []
+        columns += ["tenant_id"] if options.partition_events_by_tenant else []
+        script += f"\nCREATE UNIQUE INDEX idx_mt_events_event_id ON public.mt_events ({', '.join(columns)});"
+    if options.index_event_types:
+        script += "\nCREATE INDEX idx_mt_events_event_type_seq_id ON public.mt_events (type, seq_id);"
+    return script
 
 
 def document_functions(options: StoreOptions) -> SchemaPart:

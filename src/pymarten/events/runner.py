@@ -390,6 +390,8 @@ class ProjectionRunner:
     async def _left_over(self, model: type[BaseModel], stream_ids: list[StreamId]) -> set[StreamId]:
         """Which documents were built from a deleted stream, whose id a new stream has taken."""
         table = await self._reader.storage.table(model)
+        if "mt_last_modified" not in table.columns:
+            return set()  # As in .NET, which does not look for these.
         options = self._reader.storage.options
         query = sql.SQL(
             "select s.id from {streams} s join {documents} d on d.id = s.id"

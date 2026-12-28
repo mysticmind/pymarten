@@ -91,7 +91,9 @@ class StoreModel:
         self.events = EventRegistry()
         self.documents = DocumentRegistry(options)
         self.documents.register(
-            DeadLetterEvent, tenancy=TenancyStyle.SINGLE, dotnet_type="JasperFx.Events.Daemon.DeadLetterEvent"
+            DeadLetterEvent,
+            tenancy=TenancyStyle.SINGLE,
+            dotnet_type="JasperFx.Events.Daemon.DeadLetterEvent",
         )
         self.projections = ProjectionRegistry(options, self.documents, self.events)
 
@@ -781,7 +783,7 @@ class DocumentStore:
     async def _open_event_store(self) -> EventSchema:
         async with await AsyncConnection.connect(self._conninfo) as connection:
             tags = find_tag_types(self.options, self.events, self.projections)
-            await update_event_store(connection, self.options, tags, self.projections.natural_keys)
+            await update_event_store(connection, self.options, self.documents, tags, self.projections.natural_keys)
             if schema := await inspect_schema(connection, self.options):
                 return schema
         raise SchemaMismatchError(

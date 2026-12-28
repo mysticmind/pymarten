@@ -142,6 +142,8 @@ def document_table(
         **(_SOFT_DELETE if mapping.soft_deleted else {}),
         **({BINARY_COLUMN: "bytea null"} if mapping.binary_field else {}),
     }
+    for absent in (*mapping.left_out, *(() if mapping.has_version else ("mt_version",))):
+        del columns[absent if isinstance(absent, str) else absent.value]
     key = key_of(mapping)
     if moving := mapping.moving_column:
         columns[moving] = columns[moving].replace(" null", " not null")

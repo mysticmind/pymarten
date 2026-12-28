@@ -9,7 +9,7 @@ from uuid import UUID
 from psycopg import AsyncConnection, sql
 
 from pymarten.documents.mapping import DocumentMapping, DocumentRegistry
-from pymarten.documents.table import document_parts
+from pymarten.documents.table import document_parts, document_table
 from pymarten.errors import ConfigurationError, SchemaMigrationError, SchemaMismatchError
 from pymarten.events.context import find_tag_types
 from pymarten.events.flat_tables import TableProjection
@@ -20,9 +20,9 @@ from pymarten.events.slice_index import slice_index_name
 from pymarten.events.subscriptions import DeadLetterEvent, Subscription
 from pymarten.events.tags import TagTypes
 from pymarten.options import AutoCreate, StoreOptions
-from pymarten.partitioning import ManagedTenantPartitions, RollingPartitions
+from pymarten.partitioning import ManagedTenantPartitions, RollingPartitions, TenantTable
 from pymarten.schema.creation import event_store
-from pymarten.schema.flat_tables import flat_table
+from pymarten.schema.flat_tables import flat_table, tenant_table
 from pymarten.schema.migration import Migration, SchemaPart, apply, bring_up_to_date, lock_schema, plan
 from pymarten.schema.natural_keys import key_table
 from pymarten.schema.partitions import EVENT_TABLES, tenant_sequence
@@ -52,23 +52,32 @@ where p.relnamespace = (select oid from pg_namespace where nspname = %s) and p.r
 
 
 async def update_event_store(
-    connection: AsyncConnection[Any], options: StoreOptions, tags: TagTypes, natural_keys: Iterable[LookupKey]
+    connection: AsyncConnection[Any],
+    options: StoreOptions,
+    documents: DocumentRegistry,
+    tags: TagTypes,
+    natural_keys: Iterable[LookupKey],
 ) -> None:
     """Create or update the event store as far as the options allow, in the current transaction."""
     if options.auto_create in (AutoCreate.CREATE_OR_UPDATE, AutoCreate.ALL):
         await check_can_update(connection, options, tags)
         await check_can_partition(connection, options)
     tenants = await open_registry(connection, options, options.auto_create)
-    parts = _event_parts(options, tags, natural_keys, tenants)
+    parts = _event_parts(options, documents, tags, natural_keys, tenants)
     await bring_up_to_date(connection, options.schema, parts, options.auto_create)
 
 
 def _event_parts(
-    options: StoreOptions, tags: TagTypes, natural_keys: Iterable[LookupKey], tenants: Mapping[str, str]
+    options: StoreOptions,
+    documents: DocumentRegistry,
+    tags: TagTypes,
+    natural_keys: Iterable[LookupKey],
+    tenants: Mapping[str, str],
 ) -> list[SchemaPart]:
     keys = list(natural_keys)
     return [
         event_store(options, tags, [key.table for key in keys], tenants),
+        document_table(documents, documents.mapping_for(DeadLetterEvent), JsonSerializer(options.json), tenants),
         *(key_table(key.table, key.column_type, options) for key in keys),
     ]
 
@@ -190,7 +199,7 @@ class MartenStorage:
         if self._options.partition_events_by_tenant and self._projections.global_aggregates:
             wanted = with_default_tenant(wanted)
         managed = self._managed()
-        tables = [mapping.table for mapping in managed]
+        tables = [*(mapping.table for mapping in managed), *(found.table.name for found in self._tenant_tables)]
         if by_events := self._options.partition_events_by_tenant:
             tables += [*EVENT_TABLES, tenant_sequence("").removesuffix("_")]
         check_suffixes(wanted.values(), tables, any_character=any_character)
@@ -203,7 +212,9 @@ class MartenStorage:
             await register_tenants(connection, self._options, wanted, tables)
             if by_events:
                 tenants = await registered_tenants(connection, self._options)
-                parts = _event_parts(self._options, self._tags, self._projections.natural_keys, tenants)
+                parts = _event_parts(
+                    self._options, self._documents, self._tags, self._projections.natural_keys, tenants
+                )
                 await bring_up_to_date(connection, self._options.schema, parts, AutoCreate.CREATE_OR_UPDATE)
             await self._update(connection, managed)
 
@@ -216,9 +227,13 @@ class MartenStorage:
         self._managed()
         async with self._connect() as connection:
             await lock_schema(connection)
-            tables = await tables_of_tenants(connection, self._options.schema)
+            tables = await tables_of_tenants(connection, self._options)
             await open_registry(connection, self._options, AutoCreate.NONE)
             await drop_partitions(connection, self._options, list(suffixes), tables)
+
+    @property
+    def _tenant_tables(self) -> list[TenantTable]:
+        return [found for found in self._options.schema_objects if isinstance(found, TenantTable)]
 
     def _managed(self) -> list[DocumentMapping[Any]]:
         if not tenant_registry(self._options):
@@ -232,7 +247,7 @@ class MartenStorage:
     async def _update(self, connection: AsyncConnection[Any], mappings: Iterable[DocumentMapping[Any]]) -> None:
         """Bring the tables of some documents up to date."""
         tenants = await registered_tenants(connection, self._options)
-        parts: list[SchemaPart] = []
+        parts = [tenant_table(found, tenants) for found in self._tenant_tables]
         serializer = JsonSerializer(self._options.json)
         for mapping in mappings:
             for part in document_parts(self._documents, mapping, self._options, serializer, tenants):
@@ -298,7 +313,7 @@ class MartenStorage:
         """What each schema should have."""
         options, serializer = self._options, JsonSerializer(self._options.json)
         keys = self._projections.natural_keys
-        parts = _event_parts(options, self._tags, keys, tenants) if self._has_events else []
+        parts = _event_parts(options, self._documents, self._tags, keys, tenants) if self._has_events else []
         for source in (*self._projections.inline, *self._projections.asynchronous):
             if isinstance(source, AggregateSource) and source.grouping is not None and source.grouping.slice_index:
                 id_type = self._documents.mapping_for(source.aggregate_type).id_type
@@ -319,6 +334,8 @@ class MartenStorage:
         for found in options.schema_objects:
             if isinstance(found, str):
                 parts.append(SchemaPart((found.replace("{schema}", TEMPORARY),)))
+            elif isinstance(found, TenantTable):
+                parts.append(tenant_table(found, tenants))
             else:
                 schemas.setdefault(found.schema or options.schema, []).append(flat_table(found))
         for runnable in (*self._projections.inline, *self._projections.asynchronous):

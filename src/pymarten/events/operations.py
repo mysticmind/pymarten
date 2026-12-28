@@ -27,6 +27,7 @@ from pymarten.errors import (
     StreamAlreadyExistsError,
     StreamId,
     StreamLockedError,
+    StreamTypeMissingError,
     StreamVersionError,
     TagConcurrencyError,
     UnknownTenantError,
@@ -551,6 +552,8 @@ class EventStore(QueryEventStore):
         self._check_writable(stream_id)
         if not events:
             raise EmptyEventStreamError(stream_id)
+        if aggregate is None and self._context.options.mandatory_stream_types:
+            raise StreamTypeMissingError(stream_id)
         self._pending.append(
             PendingStream(
                 id=stream_id,
@@ -1162,6 +1165,16 @@ class EventStore(QueryEventStore):
 
     async def _append(self, cursor: AsyncCursor[Any], stream: PendingStream) -> tuple[int, list[int]]:
         """Append one stream's events. Returns its new version, and the sequence number of each event."""
+        version, sequences = await self._append_events(cursor, stream)
+        if (
+            version == len(stream.events)
+            and stream.aggregate_type is None
+            and self._context.options.mandatory_stream_types
+        ):
+            raise StreamTypeMissingError(stream.id)
+        return version, sequences
+
+    async def _append_events(self, cursor: AsyncCursor[Any], stream: PendingStream) -> tuple[int, list[int]]:
         self._context.check_can_append()
         reuses_ids = self._context.schema.partitioned and not self._context.options.has_strict_stream_ids
         if reuses_ids and (appended := await self._append_beside_archived(cursor, stream)):

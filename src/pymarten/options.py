@@ -11,7 +11,7 @@ import sqlalchemy as sa
 from pymarten.errors import ConfigurationError
 from pymarten.events.write_cache import AggregateWriteCache, RecentlyUsedAggregates
 from pymarten.metadata import Metadata
-from pymarten.partitioning import HashPartitions, ListPartitions, ManagedTenantPartitions, RangePartitions
+from pymarten.partitioning import HashPartitions, ListPartitions, ManagedTenantPartitions, RangePartitions, TenantTable
 from pymarten.row_security import tenant_setting
 from pymarten.schema.parameters import storage_parameters
 from pymarten.telemetry import TelemetryOptions
@@ -19,6 +19,7 @@ from pymarten.telemetry import TelemetryOptions
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
 
+    from pymarten.documents.mapping import Concurrency
     from pymarten.events.side_effects import MessageOutbox
     from pymarten.listeners import ChangeListener, SessionListener
     from pymarten.store import DocumentStore
@@ -135,6 +136,23 @@ class LateEventDetection:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class DocumentDefaults:
+    """How document types are stored whose registration does not say otherwise, like the policies of .NET.
+
+    The settings are those of `store.documents.register`. For the tenancy, there is `StoreOptions.tenancy`.
+    """
+
+    soft_deleted: bool = False
+    concurrency: Concurrency | None = None
+    """Snapshots always have revisions."""
+    metadata: bool | frozenset[Metadata] = False
+    informational: bool = True
+    partition_by_deletion: bool = False
+    """Keep deleted documents in a partition of their own, for all types that have soft deletes and no other
+    partitions."""
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class Hilo:
     """How numeric ids are assigned: in blocks that each process reserves in the table `mt_hilo`.
 
@@ -179,7 +197,7 @@ class StoreOptions:
 
     That includes `vector` even without this if there is a `VectorIndex`, and `postgis` with a `SpatialIndex`.
     """
-    schema_objects: tuple[sa.Table | str, ...] = ()
+    schema_objects: tuple[sa.Table | TenantTable | str, ...] = ()
     """Your own tables, functions and sequences, to be created and updated with those of the store::
 
         schema_objects=(
@@ -188,7 +206,8 @@ class StoreOptions:
         )
 
     In SQL, ``{schema}`` is the schema of the store, and everything has to be in there. This is done by
-    `apply_all_configured_changes_to_database` only. What you remove from here stays in the database.
+    `apply_all_configured_changes_to_database` only. A `TenantTable` has a partition for each tenant.
+    What you remove from here stays in the database.
     """
     ngrams_without_accents: bool = False
     """Let `ngram_search` and `NgramIndex` take é for e, with the extension `unaccent`, which must be in `public`.
@@ -198,6 +217,18 @@ class StoreOptions:
 
     ignored_event_indexes: frozenset[str] = frozenset()
     """Indexes that others have added to `mt_events` or `mt_streams`, and that must stay when the schema is updated."""
+
+    unique_event_ids: bool = False
+    """Refuse events with an id that another one has. With partitions, this holds within each of them."""
+
+    index_event_types: bool = False
+    """Have an index for finding events by type.
+
+    It speeds up projections of few events among many others, and rebuilding them. Appending gets a little slower.
+    """
+
+    mandatory_stream_types: bool = False
+    """Refuse to start a stream without saying for which aggregate, with `StreamTypeMissingError`."""
 
     partition_archived_streams: bool = False
     """Keep archived streams and their events in partitions of their own, so that they slow nothing down.
@@ -251,6 +282,7 @@ class StoreOptions:
 
     In .NET, this is 5 seconds unless told otherwise.
     """
+    document_defaults: DocumentDefaults = field(default_factory=DocumentDefaults)
     hilo: Hilo = field(default_factory=Hilo)
     """How numeric ids are assigned, for document types that do not say otherwise."""
     telemetry: TelemetryOptions = field(default_factory=TelemetryOptions)
@@ -271,6 +303,12 @@ class StoreOptions:
             storage_parameters({"fillfactor": self.tag_version_fill_factor})
         if self.partition_tenants and self.partition_tenants.field is not Metadata.TENANT_ID:
             raise ConfigurationError("the field for `partition_tenants` must be Metadata.TENANT_ID")
+        for found in self.schema_objects:
+            if isinstance(found, TenantTable):
+                if not isinstance(self.partition_tenants, ManagedTenantPartitions):
+                    raise ConfigurationError(f"{found.table.name} needs `partition_tenants=ManagedTenantPartitions()`")
+                if found.table.schema not in (None, self.schema):
+                    raise ConfigurationError(f"{found.table.name} must be in the schema of the store")
         if self.partition_events_by_tenant and self.tenancy is not TenancyStyle.CONJOINED:
             raise ConfigurationError("`partition_events_by_tenant` needs tenancy=TenancyStyle.CONJOINED")
         if self.partition_events_by_tenant and self.partition_archived_streams:

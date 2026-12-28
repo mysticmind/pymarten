@@ -12,7 +12,7 @@ from psycopg import AsyncConnection, sql
 from pymarten.errors import NO_PARTITION, ConfigurationError, SchemaMismatchError, UnknownTenantError
 from pymarten.naming import MAX_IDENTIFIER
 from pymarten.options import DEFAULT_TENANT, AutoCreate, StoreOptions
-from pymarten.partitioning import ManagedTenantPartitions
+from pymarten.partitioning import ManagedTenantPartitions, TenantTable
 from pymarten.row_security import access_of, apply_access, settings_in_use
 from pymarten.schema.migration import SchemaPart, bring_up_to_date
 from pymarten.schema.partitions import BY_TENANT, EVENT_TABLES, listed_values, tenant_sequence
@@ -247,11 +247,14 @@ order by 1
 _NOT_OF_TENANTS = {"mt_tenant_databases"}
 
 
-async def tables_of_tenants(connection: AsyncConnection[Any], schema: str) -> list[str]:
+async def tables_of_tenants(connection: AsyncConnection[Any], options: StoreOptions) -> list[str]:
     """The tables with rows of tenants. Those that refer to others come first."""
-    rows = await (await connection.execute(_TENANT_TABLES, (schema,))).fetchall()
+    rows = await (await connection.execute(_TENANT_TABLES, (options.schema,))).fetchall()
     waiting = {oid: (name, set(targets)) for oid, name, targets in rows if name not in _NOT_OF_TENANTS}
-    ordered = []
+    names = [found.table.name for found in options.schema_objects if isinstance(found, TenantTable)]
+    query = "select tablename from pg_tables where schemaname = %s and tablename = any(%s) order by 1"
+    own = await (await connection.execute(query, (options.schema, names))).fetchall()
+    ordered = [name for (name,) in own]
     while waiting:
         needed = set().union(*(targets for _, targets in waiting.values()))
         # If all are needed, some refer to each other. No order is right for these.
@@ -262,7 +265,7 @@ async def tables_of_tenants(connection: AsyncConnection[Any], schema: str) -> li
 
 async def delete_tenant(connection: AsyncConnection[Any], options: StoreOptions, tenant: str) -> list[str]:
     """Delete all that a tenant has, and its partition if no other tenant shares that. Returns the tables."""
-    tables = await tables_of_tenants(connection, options.schema)
+    tables = await tables_of_tenants(connection, options)
     tenants = await registered_tenants(connection, options)
     if (suffix := tenants.pop(tenant, None)) is not None:
         await _take_tenants(connection, options, [tenant])

@@ -8,6 +8,8 @@ from enum import Enum
 from itertools import pairwise
 from typing import ClassVar
 
+import sqlalchemy as sa
+
 from pymarten.errors import ConfigurationError
 from pymarten.metadata import Metadata
 
@@ -221,6 +223,30 @@ class ManagedTenantPartitions:
     owner: ClassVar = PartitionOwner.TENANTS
     schema: str | None = None
     """The schema with that table. By default, it is that of the store."""
+
+
+@dataclass(frozen=True, slots=True)
+class TenantTable:
+    """A table of yours with a partition for each tenant, for `StoreOptions.schema_objects`::
+
+        TenantTable(
+            sa.Table(
+                "ledger",
+                sa.MetaData(),
+                sa.Column("tenant_id", sa.String, primary_key=True),
+                sa.Column("entry", sa.BigInteger, primary_key=True),
+            )
+        )
+
+    It gets the same partitions as documents with `ManagedTenantPartitions`, which `StoreOptions.partition_tenants` has
+    to be.
+    """
+
+    table: sa.Table
+
+    def __post_init__(self) -> None:
+        if "tenant_id" not in self.table.primary_key.columns:
+            raise ConfigurationError(f"{self.table.name} needs a column tenant_id in its primary key")
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

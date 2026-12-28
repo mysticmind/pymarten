@@ -837,9 +837,11 @@ class Query[T](BaseQuery[T]):
         return self._filter(lambda table: table.c.id == sa.literal(document_id))
 
     def modified_since(self, moment: datetime) -> Self:
+        self._require_change_time()
         return self._filter(lambda table: table.c.mt_last_modified > _aware(moment))
 
     def modified_before(self, moment: datetime) -> Self:
+        self._require_change_time()
         return self._filter(lambda table: table.c.mt_last_modified < _aware(moment))
 
     def created_since(self, moment: datetime) -> Self:
@@ -851,6 +853,10 @@ class Query[T](BaseQuery[T]):
         """Only documents created before this. Their type has to record `Metadata.CREATED_AT`."""
         self._require_creation_time()
         return self._filter(lambda table: table.c.mt_created_at < _aware(moment))
+
+    def _require_change_time(self) -> None:
+        if Metadata.LAST_MODIFIED in self._reader.storage.registry.mapping_for(self._model).left_out:
+            raise ConfigurationError(f"{self._model.__name__} does not record when documents are changed")
 
     def _require_creation_time(self) -> None:
         if Metadata.CREATED_AT not in self._reader.storage.registry.mapping_for(self._model).metadata:

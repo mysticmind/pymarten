@@ -41,6 +41,9 @@ class Metadata(Enum):
     DOTNET_TYPE = "mt_dotnet_type"
 
 
+INFORMATIONAL = frozenset({Metadata.LAST_MODIFIED, Metadata.DOTNET_TYPE})
+"""What a type can do without, together with a version that nothing checks."""
+
 OPTIONAL_METADATA = frozenset(
     {
         Metadata.CREATED_AT,

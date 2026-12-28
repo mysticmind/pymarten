@@ -13,7 +13,7 @@ from pydantic import BaseModel, RootModel
 
 from pymarten.documents.indexes import DocumentIndex, FullTextIndex, Index
 from pymarten.errors import ConfigurationError, SchemaMismatchError
-from pymarten.metadata import OPTIONAL_METADATA, Metadata
+from pymarten.metadata import INFORMATIONAL, OPTIONAL_METADATA, Metadata
 from pymarten.naming import MAX_IDENTIFIER, type_alias
 from pymarten.options import DEFAULT_TENANT, Hilo, StoreOptions, TenancyStyle
 from pymarten.partitioning import BY_DELETION, Hypertable, ManagedTenantPartitions, Partitions, RollingPartitions
@@ -235,6 +235,10 @@ class DocumentMapping[T: BaseModel]:
     id_field: str
     version_field: str | None
     dotnet_type: str | None
+    left_out: frozenset[Metadata] = frozenset()
+    """The columns that others have, but not this type."""
+    has_version: bool = True
+    """Whether there is a column for it, even if nothing checks it."""
     ignored_indexes: frozenset[str] = frozenset()
     projected: bool = False
     """Whether a projection writes these documents, with the version of the stream as their revision."""
@@ -485,9 +489,10 @@ class DocumentRegistry:
         *,
         alias: str | None = None,
         tenancy: TenancyStyle | None = None,
-        soft_deleted: bool = False,
-        concurrency: Concurrency = Concurrency.NONE,
-        metadata: bool | Iterable[Metadata] = False,
+        soft_deleted: bool | None = None,
+        concurrency: Concurrency | None = None,
+        metadata: bool | Iterable[Metadata] | None = None,
+        informational: bool | None = None,
         gin_index: bool = False,
         indexes: Iterable[DocumentIndex] = (),
         duplicated: Iterable[str] = (),
@@ -512,6 +517,9 @@ class DocumentRegistry:
         - `version_field` receives the version if there is `concurrency` control and the model has such a field.
         - `metadata` records correlation ids, user names, headers and the creation time, or only those that are given.
           Fields of the model that are annotated with `Metadata` do this too.
+        - `informational` can be `False` to do without the time of the last change, the .NET type, and a version that
+          nothing checks. What fields, indexes and `concurrency` need is still there.
+        - Without these, and `soft_deleted`, `StoreOptions.document_defaults` decides.
         - `duplicated` fields are copied to columns of their own.
         - `dotnet_type` is the full name of the .NET class, if .NET needs to see it.
         - `ignored_indexes` are the names of indexes that others have added, and that must stay when tables are updated.
@@ -531,6 +539,11 @@ class DocumentRegistry:
         """
         if model in self._mappings or model in self._subclasses:
             raise ConfigurationError(f"{model.__name__} is already registered or in use")
+        defaults = self._options.document_defaults
+        soft_deleted = defaults.soft_deleted if soft_deleted is None else soft_deleted
+        concurrency = concurrency or defaults.concurrency or Concurrency.NONE
+        metadata = defaults.metadata if metadata is None else metadata
+        informational = defaults.informational if informational is None else informational
         if model in self._projected:
             concurrency = Concurrency.REVISIONS
             required = TenancyStyle.SINGLE if model in self._global else self._options.tenancy
@@ -546,6 +559,8 @@ class DocumentRegistry:
         external = {key.field for key in foreign_keys if isinstance(key.references, str)}
         internal = {key.field for key in foreign_keys if not isinstance(key.references, str)}
         partitions = self._partitions(partition_by, tenancy or self._options.tenancy)
+        if partitions is None and partition_by is FromStore.VALUE and soft_deleted and defaults.partition_by_deletion:
+            partitions = BY_DELETION
         if partitions and isinstance(partitions.field, str) and partitions.field != id_field:
             referring.append(partitions.field)
             external.add(partitions.field)
@@ -588,6 +603,23 @@ class DocumentRegistry:
             raise ConfigurationError(
                 f"{model.__name__}.{binary_field} is binary, so it cannot be duplicated or indexed"
             )
+        left_out: frozenset[Metadata] = (
+            frozenset() if informational else INFORMATIONAL - {*metadata_fields.values(), *indexed}
+        )
+        if (
+            Metadata.LAST_MODIFIED in left_out
+            and partitions
+            and partitions.field
+            not in {
+                id_field,
+                Metadata.TENANT_ID,
+                Metadata.DELETED,
+            }
+        ):
+            # Otherwise nothing tells which copy of a document counts, if .NET has moved it.
+            raise ConfigurationError(
+                f"the partitions of {model.__name__} need the time of the last change, so it must be `informational`"
+            )
         has_version = concurrency is not Concurrency.NONE and version_field in model.model_fields
         if has_version:
             expected = int if concurrency is Concurrency.REVISIONS else UUID
@@ -604,6 +636,8 @@ class DocumentRegistry:
             soft_deleted=soft_deleted,
             concurrency=concurrency,
             metadata=recorded,
+            left_out=left_out,
+            has_version=informational or concurrency is not Concurrency.NONE,
             metadata_fields=metadata_fields,
             binary_field=binary_field,
             gin_index=gin_index,

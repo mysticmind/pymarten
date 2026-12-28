@@ -13,7 +13,13 @@ from psycopg.rows import scalar_row
 from pydantic import BaseModel
 
 from pymarten.batching import batches
-from pymarten.errors import ConfigurationError, EmptyEventStreamError, StreamAlreadyExistsError, StreamId
+from pymarten.errors import (
+    ConfigurationError,
+    EmptyEventStreamError,
+    StreamAlreadyExistsError,
+    StreamId,
+    StreamTypeMissingError,
+)
 from pymarten.events.context import EventStoreContext
 from pymarten.events.high_water import HighWaterDetector
 from pymarten.events.model import Event, NewEvent, StreamState
@@ -76,6 +82,8 @@ class BulkEvents:
                     raise EmptyEventStreamError(stream_id)
                 self._check_id(stream_id)
                 aggregate = type_alias(stream.aggregate.__name__) if stream.aggregate else None
+                if aggregate is None and self.context.options.mandatory_stream_types:
+                    raise StreamTypeMissingError(stream_id)
                 headers.append(_Header(stream_id, len(stream.events), aggregate))
                 added = [event if isinstance(event, NewEvent) else NewEvent(event) for event in stream.events]
                 self._check_tenant(stream_id, aggregate, added)

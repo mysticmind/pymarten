@@ -75,6 +75,17 @@ class EmptyEventStreamError(MartenError):
         self.stream_id = stream_id
 
 
+class StreamTypeMissingError(MartenError):
+    """With `StoreOptions.mandatory_stream_types`, streams can only be started for an aggregate."""
+
+    def __init__(self, stream_id: StreamId) -> None:
+        super().__init__(
+            f"Stream {str(stream_id)!r} does not exist, and can only be started with"
+            " session.events.start_stream(..., aggregate=...)."
+        )
+        self.stream_id = stream_id
+
+
 class StreamAlreadyExistsError(MartenError):
     """A stream was started with an id that is already in use."""
 
