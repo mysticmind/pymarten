@@ -86,6 +86,7 @@ public static class Bridge
             else if (request.Command == "times") Times.Configure(opts, request);
             else if (request.Command == "event_options") EventOptions.Configure(opts, request);
             else if (request.Command == "policies") Policies.Configure(opts, request);
+            else if (request.Command == "event_names") EventNames.Configure(opts, request);
             else if (request.Command == "numbers") Numbers.Configure(opts, request);
             else if (request.Command == "maps") Maps.Configure(opts, request);
             else if (request.Command == "vectors") Vectors.Configure(opts, request);
@@ -323,6 +324,9 @@ public static class Bridge
 
             case "event_options":
                 return await EventOptions.HandleAsync(session, request);
+
+            case "event_names":
+                return await EventNames.HandleAsync(session, request);
 
             case "policies":
                 return await Policies.HandleAsync(session, request);

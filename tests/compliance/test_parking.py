@@ -393,6 +393,12 @@ def caused(cause: Exception) -> Exception:
     return error
 
 
+@pytest.mark.baseline(
+    "DaemonTests.database_errors_in_projection_code"
+    ".a_pool_timeout_or_connection_failure_stays_transient_and_is_not_dead_lettered",
+    "DaemonTests.database_errors_in_projection_code"
+    ".an_undefined_column_in_projection_code_pauses_the_shard_naming_the_event_without_dead_lettering",
+)
 @pytest.mark.compliance("TransientBatchBuildCompliance.a_transient_failure_while_building_a_batch_is_built_again")
 @pytest.mark.compliance(
     "TransientBatchBuildCompliance.a_transient_failure_that_outlasts_the_pipeline_pauses_the_shard_as_transient",

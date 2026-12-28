@@ -126,6 +126,7 @@ from pymarten.events.write_cache import AggregateKey, AggregateWriteCache, Cache
 from pymarten.expressions import each, fields
 from pymarten.listeners import ChangeListener, ChangeSet, DeletedDocument, SessionListener
 from pymarten.metadata import Metadata
+from pymarten.naming import nested_event_alias
 from pymarten.options import (
     DEFAULT_TENANT,
     AutoCreate,
@@ -352,6 +353,7 @@ __all__ = [
     "fields",
     "has_tag",
     "natural_key_source",
+    "nested_event_alias",
     "projects",
     "spatial",
     "text_search",

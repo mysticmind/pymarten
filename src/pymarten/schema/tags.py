@@ -9,6 +9,7 @@ from pymarten.schema.migration import extension_object
 from pymarten.schema.partitions import by_archived
 
 HSTORE_PARAMETER = "tag_hstores"
+TAG_INDEX = "idx_mt_events_tags"
 _LAST_PARAMETER = "expected_version bigint DEFAULT"
 _END_OF_LOOP = "\n\t\tindex := index + 1;"
 
@@ -95,5 +96,5 @@ def _with_hstore(script: str) -> str:
     columns, constraint, tail = tail.partition("\nCONSTRAINT pkey_mt_events_seq_id")
     return (
         f"{head}{table}{columns}\n    tags {hstore} NULL,{constraint}{tail}"
-        "\nCREATE INDEX idx_mt_events_tags ON public.mt_events USING gin (tags);\n"
+        f"\nCREATE INDEX {TAG_INDEX} ON public.mt_events USING gin (tags);\n"
     )

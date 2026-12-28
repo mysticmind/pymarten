@@ -4,6 +4,7 @@ PostgreSQL does the comparison: what the store needs is created among the tempor
 in the same way as what is there, and undone.
 """
 
+import logging
 from collections.abc import Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any
@@ -16,6 +17,7 @@ from pymarten.options import AutoCreate
 from pymarten.partitioning import Hypertable, PartitionOwner
 from pymarten.row_security import POLICY
 from pymarten.schema import hypertables
+from pymarten.schema.concurrent import ConcurrentIndex
 from pymarten.schema.parameters import written
 from pymarten.schema.partitions import BY_ARCHIVED, BY_TENANT, EVENT_TABLES, listed_values
 from pymarten.schema.snapshot import (
@@ -26,6 +28,8 @@ from pymarten.schema.snapshot import (
     rename_schema,
     take_snapshot,
 )
+
+logger = logging.getLogger(__name__)
 
 _APPLY_CHANGES_LOCK = 4004
 """The advisory lock .NET Marten takes while it changes a schema."""
@@ -70,6 +74,8 @@ class SchemaPart:
     tenant_tables: frozenset[str] = frozenset()
     """Those of several tables that have partitions for the tenants that are registered."""
     ignored_indexes: frozenset[str] = frozenset()
+    concurrent_indexes: frozenset[str] = frozenset()
+    """Those to build without blocking those who write, if the table exists."""
     references: tuple[Reference, ...] = ()
     hypertable: tuple[str, Hypertable] | None = None
     """The column with the time, if TimescaleDB is to split the table."""
@@ -96,14 +102,18 @@ class Migration:
     """Changes that existing tables do not allow. `AutoCreate.ALL` replaces those tables."""
     role: str | None = None
     """Who makes the changes, and owns what is created, if that is not the user of the connection."""
+    indexes: tuple[ConcurrentIndex, ...] = ()
+    """What has to be built after the updates, and outside of a transaction."""
 
     def __bool__(self) -> bool:
         """Whether there is any difference."""
-        return bool(self.updates)
+        return bool(self.updates or self.indexes)
 
     @property
     def update_sql(self) -> str:
-        return _script(self._as_role(self.updates))
+        """All changes as a script. It cannot run in one transaction if it has a ``create index concurrently``."""
+        built = tuple(statement for index in self.indexes for statement in (*index.drop, *index.create))
+        return _script(self._as_role(self.updates + built))
 
     @property
     def rollback_sql(self) -> str:
@@ -121,6 +131,7 @@ class Migration:
             creates_only=self.creates_only and other.creates_only,
             obstacles=self.obstacles + other.obstacles,
             role=self.role or other.role,
+            indexes=self.indexes + other.indexes,
         )
 
 
@@ -185,7 +196,8 @@ async def plan(
     # Never the tables of the event store itself: events cannot be made again.
     may_replace = {name for name, table in wanted.tables.items() if table.source and auto_create is AutoCreate.ALL}
     replaced = obstacles.keys() & may_replace
-    updates = _Changes(quoted, actual, wanted, replaced).statements()
+    first, indexes = _set_apart(actual, wanted, parts, quoted, replaced)
+    updates = _Changes(quoted, actual, first, replaced).statements()
     updates += [
         rename_schema(statement, quoted)
         for part in parts
@@ -220,7 +232,35 @@ async def plan(
             if name not in replaced
             for reason in reasons
         ),
+        indexes=tuple(indexes),
     )
+
+
+def _set_apart(
+    actual: Snapshot, wanted: Snapshot, parts: Sequence[SchemaPart], schema: str, replaced: Collection[str]
+) -> tuple[Snapshot, list[ConcurrentIndex]]:
+    """Leave out the indexes that are to be built concurrently, and describe them."""
+    names = frozenset[str]().union(*(part.concurrent_indexes for part in parts))
+    tables, apart = dict(wanted.tables), []
+    for key, table in wanted.tables.items():
+        old = actual.tables.get(key)
+        if old is None or key in replaced or old.partition_key != table.partition_key:
+            continue  # Nobody uses the new table yet.
+        afresh = _afresh(old, table)
+        indexes = dict(table.indexes)
+        for name in table.indexes.keys() & names:
+            index, found = table.indexes[name], old.indexes.get(name)
+            goes = found is not None and bool(found.columns & afresh)
+            if found == index and not goes:
+                continue
+            split = tuple(table.partitions) if table.partition_key else None
+            apart.append(ConcurrentIndex(schema, index.name, table.name, index.definition, split))
+            if found is None or goes:
+                del indexes[name]
+            else:
+                indexes[name] = found  # Dropping it here could wait for somebody who builds it, who waits for us.
+        tables[key] = replace(table, indexes=indexes)
+    return replace(wanted, tables=tables), sorted(apart, key=lambda index: index.full_name)
 
 
 async def _check_kinds(connection: AsyncConnection[Any]) -> None:
@@ -316,10 +356,19 @@ async def bring_up_to_date(
     auto_create: AutoCreate,
     role: str | None,
 ) -> None:
-    """Do what `auto_create` allows to give a schema all it needs, in the current transaction."""
+    """Do what `auto_create` allows to give a schema all it needs, in the current transaction.
+
+    That leaves out indexes that have to be built outside of one.
+    """
     if auto_create is not AutoCreate.NONE:
         await lock_schema(connection)
-        await apply(connection, replace(await plan(connection, schema, parts, auto_create), role=role))
+        migration = await plan(connection, schema, parts, auto_create)
+        await apply(connection, replace(migration, role=role))
+        for index in migration.indexes:
+            logger.warning(
+                "The index %s is missing. store.storage.apply_all_configured_changes_to_database() builds it",
+                index.full_name,
+            )
 
 
 async def lock_schema(connection: AsyncConnection[Any]) -> None:
@@ -498,6 +547,14 @@ def _starts_afresh(name: str, old: Column, new: Column) -> bool:
     return is_version or bool(old.refill or new.refill)
 
 
+def _afresh(old: Table, new: Table) -> set[str]:
+    return {
+        name
+        for name, found in old.columns.items()
+        if (wanted := new.columns.get(name)) and _starts_afresh(name, found, wanted)
+    }
+
+
 class _Changes:
     """The statements that turn one snapshot into another."""
 
@@ -510,14 +567,7 @@ class _Changes:
         self._rebuilt = [name for name in kept if old.tables[name].partition_key != new.tables[name].partition_key]
         """These keep their rows, but have to be created again."""
         self._altered = [name for name in kept if name not in self._rebuilt]
-        self._afresh = {
-            name: {
-                column
-                for column, found in old.tables[name].columns.items()
-                if (wanted := new.tables[name].columns.get(column)) and _starts_afresh(column, found, wanted)
-            }
-            for name in self._altered
-        }
+        self._afresh = {name: _afresh(old.tables[name], new.tables[name]) for name in self._altered}
         self._split_again = {
             f"REFERENCES {self._table(new.tables[name])}("
             for name in self._altered

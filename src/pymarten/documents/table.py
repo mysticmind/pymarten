@@ -11,7 +11,7 @@ from typing import Any
 from psycopg import AsyncConnection, sql
 
 from pymarten.documents.expressions import DOCUMENT, column_type, value_sql
-from pymarten.documents.index_sql import index_statements
+from pymarten.documents.index_sql import concurrent_names, index_statements
 from pymarten.documents.indexes import SpatialIndex, VectorIndex
 from pymarten.documents.mapping import (
     BINARY_COLUMN,
@@ -176,6 +176,9 @@ def document_table(
     references = tuple(_reference(registry, mapping, key, serializer) for key in mapping.foreign_keys)
     if len({reference.name for reference in references}) < len(references):
         raise ConfigurationError(f"two foreign keys of {mapping.model.__name__} have the same name; give one another")
+    concurrent = concurrent_names(mapping, serializer)
+    if concurrent and hypertable:
+        raise ConfigurationError("TimescaleDB cannot build the indexes of a hypertable concurrently")
     return SchemaPart(
         (*create, *index_statements(mapping, serializer)),
         table=mapping.table,
@@ -185,6 +188,7 @@ def document_table(
             for column, path in mapping.duplicated_columns.items()
         },
         ignored_indexes=mapping.ignored_indexes,
+        concurrent_indexes=concurrent,
         references=references,
         hypertable=(moving, hypertable) if moving and hypertable else None,
         extensions=frozenset(_EXTENSIONS[type(index)] for index in mapping.indexes if type(index) in _EXTENSIONS),

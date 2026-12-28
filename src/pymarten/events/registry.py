@@ -23,8 +23,12 @@ class Upcaster:
     transform: Callable[[Any], BaseModel | Awaitable[BaseModel]]
 
 
+type EventNames = Callable[[type[BaseModel]], str]
+
+
 class EventRegistry:
-    def __init__(self) -> None:
+    def __init__(self, name_of: EventNames = event_alias) -> None:
+        self._name_of = name_of
         self._upcasters: dict[str, Upcaster] = {}
         self._masking_rules: list[tuple[type, Callable[[Any], BaseModel | None]]] = []
         self.default_binary_serializer: EventBinarySerializer | None = None
@@ -34,7 +38,7 @@ class EventRegistry:
         self._by_type: dict[type[BaseModel], str] = {}
         self.tags = TagRegistry()
         self.cached_for_writing: set[type[BaseModel]] = set()
-        self.register(Archived)
+        self.register_as(event_alias(Archived), Archived)
 
     def register_tag(
         self,
@@ -94,7 +98,7 @@ class EventRegistry:
     def register(self, *types: type[BaseModel]) -> None:
         """Register event types under the names Marten would give them."""
         for event_type in types:
-            self.register_as(event_alias(event_type), event_type)
+            self.register_as(self._name_of(event_type), event_type)
 
     def register_as(self, alias: str, event_type: type[BaseModel]) -> None:
         """Register an event type under the name it has in a .NET store."""
@@ -208,7 +212,7 @@ class EventRegistry:
         for event_type in types:
             if issubclass(event_type, SyntheticEvent):
                 continue
-            alias = event_alias(event_type)
+            alias = self._name_of(event_type)
             if event_type not in self._by_type and alias not in self._by_alias and alias not in self._upcasters:
                 self.register(event_type)
 

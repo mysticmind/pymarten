@@ -165,7 +165,7 @@ async def _open(store: Store, options: Namespace) -> AsyncGenerator[list[tuple[s
 async def _apply(store: Store, options: Namespace) -> bool:
     for name, storage in await _storages(store, options):
         migration = await storage.apply_all_configured_changes_to_database()
-        changes = len(migration.updates)
+        changes = len(migration.updates) + len(migration.indexes)
         print(f"{name}: {f'made {changes} changes' if changes else 'nothing to change'}")
     return True
 

@@ -2,6 +2,7 @@
 
 import asyncio
 from collections.abc import Awaitable, Callable, Sequence
+from json import loads
 from typing import Any, override
 from uuid import uuid4
 
@@ -321,3 +322,104 @@ async def test_a_stream_that_ends_compacted(make_store: MakeStore, lifecycle: Sn
         await check()
         await daemon.rebuild(View)
         await check()
+
+
+FETCHING = "EventSourcingTests.fetch_for_writing_regressions"
+
+
+@pytest.mark.baseline(
+    f"{FETCHING}.an_external_transaction_survives_a_fetch_that_follows_a_write",
+    f"{FETCHING}.an_external_transaction_survives_a_fetch_that_precedes_any_write",
+    f"{FETCHING}.the_batched_fetch_respects_a_caller_owned_transaction_too",
+    f"{FETCHING}.fetch_latest_does_not_commit_a_caller_owned_transaction",
+)
+@pytest.mark.parametrize("fetch", [latest, for_writing, exclusively])
+@pytest.mark.parametrize("batched", [False, True])
+@pytest.mark.parametrize("writes_first", [False, True])
+async def test_fetching_does_not_commit(make_store: MakeStore, fetch: Fetch, batched: bool, writes_first: bool) -> None:
+    async with make_store() as store:
+        store.projections.snapshot(Counter, SnapshotLifecycle.ASYNC)
+        async with store.lightweight_session() as session:
+            session.events.append("one", Red(name="a"), Red(name="b"), Red(name="c"))
+            session.store(Reference(id=1))
+            await session.save_changes()
+        async with await psycopg.AsyncConnection.connect(store._conninfo) as connection:
+            await connection.execute("select 1")  # From now on, it is in a transaction.
+            async with store.lightweight_session(options=SessionOptions(connection=connection)) as session:
+                if writes_first:
+                    session.store(Reference(id=2))
+                    await session.save_changes()
+                if batched:
+                    found, _ = await session.batch(fetch(session), session.load(Reference, 1))
+                else:
+                    found = await fetch(session)
+                assert found == Counter(id="one", created=1, applied=2)
+                session.store(Reference(id=3))
+                await session.save_changes()
+            await connection.rollback()
+        async with store.query_session() as query:
+            assert [each.id for each in await query.query(Reference).to_list()] == [1]
+
+
+@pytest.mark.baseline(f"{FETCHING}.reading_back_after_an_append_does_not_double_count_the_next_fetch_for_writing")
+@pytest.mark.parametrize("lifecycle", [None, SnapshotLifecycle.INLINE, SnapshotLifecycle.ASYNC])
+@pytest.mark.parametrize("projected", [False, True])
+@pytest.mark.parametrize("identity", [False, True])
+async def test_reading_back_counts_nothing_twice(
+    make_store: MakeStore, lifecycle: SnapshotLifecycle | None, projected: bool, identity: bool
+) -> None:
+    async with make_store() as store:
+        if lifecycle is None:
+            store.projections.live_stream_aggregation(Counter)
+        else:
+            store.projections.snapshot(Counter, lifecycle)
+        store.events.cache_for_writing(Counter)
+        open_session = store.identity_session if identity else store.lightweight_session
+        async with open_session() as session:
+            session.events.append("one", Red(name="a"))
+            await session.save_changes()
+        for expected in (1, 2):
+            async with open_session() as session:
+                stream = await session.events.fetch_for_writing(Counter, "one")
+                stream.append(Red(name="b"))
+                if projected:
+                    after = Counter(id="one", created=1, applied=expected)
+                    assert await session.events.project_latest(Counter, "one") == after
+                else:
+                    await session.events.fetch_latest(Counter, "one")
+                await session.save_changes()
+                again = await session.events.fetch_for_writing(Counter, "one")
+                assert again.aggregate == Counter(id="one", created=1, applied=expected)
+        async with store.lightweight_session() as session:
+            again = await session.events.fetch_for_writing(Counter, "one")
+            assert again.aggregate == Counter(id="one", created=1, applied=2)
+
+
+LATEST_JSON = "EventSourcingTests.stream_latest_json_from_a_query_session"
+
+
+@pytest.mark.baseline(
+    f"{LATEST_JSON}.streams_the_latest_aggregate_by_string",
+    f"{LATEST_JSON}.a_document_session_streams_the_same_json_as_a_query_session",
+    f"{FETCHING}.streaming_a_latest_aggregate_shares_one_snapshot_too",
+)
+@pytest.mark.parametrize("lifecycle", [None, SnapshotLifecycle.INLINE, SnapshotLifecycle.ASYNC])
+async def test_the_latest_state_as_json(make_store: MakeStore, lifecycle: SnapshotLifecycle | None) -> None:
+    async with make_store() as store:
+        if lifecycle is None:
+            store.projections.live_stream_aggregation(View)
+        else:
+            store.projections.snapshot(View, lifecycle)
+        async with store.lightweight_session() as session:
+            session.events.append("one", Red(name="a"), Blue(name="b"))
+            await session.save_changes()
+            if lifecycle is SnapshotLifecycle.ASYNC:
+                await store.projection_daemon().catch_up()
+            session.events.append("one", Red(name="c"))
+            await session.save_changes()
+            json = await session.events.fetch_latest_json(View, "one")
+        async with store.query_session() as query:
+            assert await query.events.fetch_latest_json(View, "one") == json
+            assert await query.events.fetch_latest_json(View, "missing") is None
+        assert json is not None
+        assert loads(json) == {"Id": "one", "Names": ["a", "b", "c"]}

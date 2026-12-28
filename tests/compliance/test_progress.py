@@ -532,6 +532,17 @@ async def test_heartbeats(store: DocumentStore) -> None:
             assert (second > first) == (interval is not None)
 
 
+async def test_a_daemon_notes_that_it_stops_whatever_it_is_doing(store: DocumentStore) -> None:
+    # It nearly always looks for new events then.
+    busy = DaemonOptions(slow_polling=timedelta(0), fast_polling=timedelta(0))
+    for _ in range(10):
+        async with store.projection_daemon(busy):
+            await until(lambda: _is_running(store))
+        progress = await progress_of(store)
+        assert progress is not None
+        assert progress.status == "Stopped"
+
+
 async def _is_running(store: DocumentStore) -> bool:
     progress = await progress_of(store)
     return progress is not None and progress.status == "Running"

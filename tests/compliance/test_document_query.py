@@ -265,6 +265,19 @@ PREDICATES: list[tuple[Predicate, set[int]]] = [
     (lambda: t.tags[0] == "b", {2}),
     (lambda: t.tags.any(lambda tag: tag.startswith("it")), {1}),
     (lambda: t.numbers.contains(5), {1}),
+    (lambda: t.numbers.sum() == 6, {1}),
+    (lambda: t.numbers.length().in_([1, 2]), {1}),
+    (lambda: t.numbers.length().in_([]), set()),
+    (lambda: t.numbers.length().not_in([0, 1]), {1}),
+    (lambda: sa.func.lower(t.name).in_(["steve", "100%"]), {2}),
+    (lambda: t.moment.year.in_([2026]) & sa.func.upper(t.address.city).in_(["CHENNAI"]), {1}),
+    (lambda: t.numbers.sum() == 0, {2, 3}),
+    (lambda: t.numbers.min() < 2, {1}),
+    (lambda: t.numbers.average() == 3, {1}),
+    (lambda: t.children.sum(lambda child: child.age) > 11, {1}),
+    (lambda: t.children.max(lambda child: child.age) == 9, {1}),
+    (lambda: t.children.sum(lambda child: child.tags.length()) == 1, {1}),
+    (lambda: t.children.sum(lambda child: child.age * 2 + t.number) == 26, {1}),
     (lambda: t.numbers.any(), {1}),
     (lambda: t.numbers.any(lambda number: number > 4), {1}),
     (lambda: t.children.any(lambda child: child.name == "x"), {1}),
@@ -276,6 +289,14 @@ PREDICATES: list[tuple[Predicate, set[int]]] = [
     (lambda: t.children.any(lambda child: child.tags.contains("p")), {1}),
     (lambda: t.labels["k'1"] == "v%", {1}),
     (lambda: t.labels.has_key("k'1"), {1}),
+    (lambda: t.labels.any(), {1}),
+    (lambda: t.labels.length() == 0, {2, 3}),
+    (lambda: t.labels.values().contains("v%"), {1}),
+    (lambda: t.labels.values().any(lambda label: label.startswith("v")), {1}),
+    (lambda: t.labels.keys().contains("k'1"), {1}),
+    (lambda: t.labels.keys().contains("k"), set()),
+    (lambda: t.labels.keys().any(lambda key: key.endswith("1")), {1}),
+    (lambda: t.labels.keys().is_subset_of(["k'1", "x"]), {1, 2, 3}),
     (lambda: sa.and_(t.number > 1, sa.or_(t.name == "steve", ~(t.number == 2))), {2, 3}),
     (lambda: ~sa.and_(t.number == 1, t.active), {2, 3}),
     (lambda: sa.text("d.data is not null and d.id::text <> ''"), {1, 2, 3}),
@@ -291,6 +312,16 @@ JSON_OPTIONS = [
 
 @pytest.mark.parametrize("json", JSON_OPTIONS, ids=lambda json: json.casing.name.lower())
 @pytest.mark.parametrize("duplicated", [False, True], ids=["json", "columns"])
+@pytest.mark.baseline(
+    "LinqTests.collection_aggregate_predicates.sum_with_selector",
+    "LinqTests.collection_aggregate_predicates.sum_over_empty_collection_is_zero",
+    "LinqTests.collection_aggregate_predicates.min_with_selector",
+    "LinqTests.collection_aggregate_predicates.max_with_selector",
+    "LinqTests.collection_aggregate_predicates.average_with_selector",
+    "LinqTests.collection_aggregate_predicates.sum_over_scalar_value_collection",
+    "LinqTests.collection_aggregate_predicates.max_over_scalar_value_collection",
+    "LinqTests.collection_aggregate_predicates.aggregate_selector_through_nested_member",
+)
 async def test_conditions(marten_databases: MartenDatabases, json: JsonOptions, *, duplicated: bool) -> None:
     options = StoreOptions(schema=f"query_{uuid4().hex}", auto_create=AutoCreate.CREATE_ONLY, json=json)
     async with DocumentStore(marten_databases.empty(), options) as store:

@@ -15,6 +15,7 @@ from psycopg.rows import scalar_row, tuple_row
 from pydantic import BaseModel
 from sqlalchemy.dialects.postgresql import JSONB, distinct_on
 from sqlalchemy.sql import functions, operators
+from sqlalchemy.sql.compiler import SQLCompiler
 
 from pymarten.connection import SessionConnection
 from pymarten.documents.expressions import (
@@ -169,6 +170,11 @@ class Reader:
         """The SQL and parameters for psycopg."""
         dialect = self.storage.dialect
         compiled = statement.compile(dialect=dialect, compile_kwargs={"contents": contents})
+        if isinstance(compiled, SQLCompiler) and compiled.post_compile_params:
+            # Lists of `in_`, for anything that is not a field, become as many parameters as they have items.
+            state = compiled.construct_expanded_state()
+            found = {name: state.processors.get(name, _as_is)(value) for name, value in state.parameters.items()}
+            return sql.SQL(state.statement), found
         values = dict(compiled.params)
         for bind, name in getattr(compiled, "bind_names", {}).items():
             if process := bind.type.dialect_impl(dialect).bind_processor(dialect):
@@ -1127,6 +1133,10 @@ def _document(
         *(sa.literal_column(f"{alias}.{column}") for column in table.selected),
     ]
     return columns, lambda row: None if row[0] is None else reader.read(table, row)
+
+
+def _as_is(value: object) -> object:
+    return value
 
 
 def _aware(moment: datetime) -> datetime:

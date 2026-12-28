@@ -79,6 +79,8 @@ Phases are described in section 9.
 | `ToJsonArray()`, `StreamJsonArray()`, `StreamPagedJsonArray()` | `query.json()`, with `to_text()`, `stream()` and `to_page()` |
 | `ToJsonPageByCursorAsync()`, for JSON only | `query.page_after()`, or `query.json().page_after()`; both sides read each other's cursors |
 | `ToAsyncEnumerable()` | `query.stream()` |
+| `StubEventStream`, for tests without a database | `pymarten.testing.StubEventStream`, whose `appended` has the data of the events |
+| `session.Events.StreamLatestJson<Order>(id, stream)` | `await session.events.fetch_latest_json(Order, order_id)`, which returns a `str` |
 | `ProjectionScenario`, which records steps and then runs them | `pymarten.testing.ProjectionScenario`, whose calls act at once, so that a test uses plain `assert` |
 | A hosted service that runs the daemon | The application holds the daemon, as a context manager or with `start` and `stop` |
 | ASP.NET Core helpers | An optional web integration, later |
@@ -592,6 +594,10 @@ sources at most, and refuses some conditions after an outer join; PyMarten has n
 the document available. In .NET, operators after `Take` work on that page. SQLAlchemy does not agree, so PyMarten
 refuses them unless `from_self()` comes first. A second `order_by()` adds to the first, also as in SQLAlchemy.
 
+`Index(..., concurrent=True)` builds an index with `CREATE INDEX CONCURRENTLY`, like `IsConcurrent` in .NET. Only
+`apply_all_configured_changes_to_database()` does so, and the first use of a table just warns: the build waits for older
+transactions, which could be the one of the session that needs the table.
+
 With foreign keys, `save_changes` writes a document after those it refers to, and deletes it before them. Changes to one
 document always keep their order. .NET puts all deletes first, so it cannot delete an author in the same session that
 moves the last book to another one. Python can.
@@ -672,6 +678,7 @@ missing.
 | Rights on tables | `Migrator.Role`, and templates with `GRANT` | `schema_role`, and `alter default privileges` | PostgreSQL does what the templates are for, also for tables that come later |
 | Changes for other tenants | `AnyTenant()` or `TenantIsOneOf()` in the condition | `tenants=None` for all, or `tenants=["a", "b"]`, for `delete_where`, `patch_where` and so on | |
 | Time | `Events.TimeProvider` | `clock`, a function | |
+| Names of nested events | `EventNamingStyle.SmarterTypeName` | `event_names=nested_event_alias` | Any function of the class works. Generic events are named as in C#: `Renamed[str]` is `Renamed<string>` |
 | Waking daemons | `UseListenNotifyForEventAppends` | `notify_daemons` | On the same channel, so each side wakes the daemons of the other |
 | Several servers | `MultiHostSettings`, with a preference for reading and one for writing | `read_from` for sessions that only read; the rest uses the primary server | Tables can only be created and written there |
 | Errors of the application | `ExceptionTransforms` | `translate_error`, a function | It is not asked about errors that are tried again |

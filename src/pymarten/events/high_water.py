@@ -73,7 +73,7 @@ where seq_id = %(mark)s + position
 # Other daemons may have moved the mark further already.
 _ADVANCE = """
 insert into {progression} as p (name, last_seq_id, last_updated)
-values (%(mark_name)s, %(mark)s, transaction_timestamp())
+select %(mark_name)s, %(mark)s, transaction_timestamp(){held}
 on conflict (name) do update set last_seq_id = greatest(p.last_seq_id, excluded.last_seq_id),
                                  last_updated = excluded.last_updated
 returning last_seq_id
@@ -171,6 +171,11 @@ select coalesce((select last_seq_id from {progression} where name = %(mark_name)
 from {events} where true{own}
 """
 
+# A tenant that is removed meanwhile must not get a mark again. Removing locks this row first too.
+_HELD = " from {registry} where partition_value = %(tenant)s for key share"
+
+_HOLD = "select 1{held}"
+
 _LOCK_MARK = "select last_seq_id from {progression} where name = %(mark_name)s for update"
 
 
@@ -260,7 +265,11 @@ class HighWaterDetector:
             "skips": context.table("mt_high_water_skips"),
             "skip": context.table("mt_mark_progression_with_skip"),
             "own": sql.SQL("" if tenant is None else " and tenant_id = any(%(sharing)s)"),
+            "held": sql.SQL(""),
         }
+        if tenant is not None:
+            [schema] = tenant_registry(context.options)
+            self._names["held"] = sql.SQL(_HELD).format(registry=sql.Identifier(schema, TENANTS_TABLE))
 
     async def detect(self, connection: AsyncConnection[Any]) -> int:
         """Move the mark as far as is safe, and return it. The connection must commit each statement by itself."""
@@ -289,6 +298,8 @@ class HighWaterDetector:
         if reached > mark:
             self._gap = None
             advanced = await self._scalar(connection, _ADVANCE, mark=reached)
+            if not advanced:
+                return 0  # The tenant has just been removed.
             note_high_water("CaughtUp" if advanced >= allocated else "Changed", allocated, advanced)
             return advanced
 
@@ -314,6 +325,7 @@ class HighWaterDetector:
         """Move the mark to the last event, whatever may still be missing before it."""
         self._gap = None
         async with connection.transaction():
+            await self._fetch(connection, _HOLD)
             await self._fetch(connection, _LOCK_MARK)
             seen = await self.preview(connection)
             if expected is not None and expected != seen.mark:
@@ -356,6 +368,8 @@ class HighWaterDetector:
                 mark = await self._scalar(connection, _SKIP, mark=gap.mark, target=gap.ceiling)
             else:
                 mark = await self._scalar(connection, _ADVANCE, mark=gap.ceiling)
+                if not mark:
+                    return 0  # The tenant has just been removed.
                 await self._execute(connection, _RECORD_SKIP, mark=gap.mark, target=gap.ceiling)
             await self._execute(connection, _EXPLAIN_SKIP, mark=gap.mark, target=gap.ceiling, reason=reason)
         self._gap = None

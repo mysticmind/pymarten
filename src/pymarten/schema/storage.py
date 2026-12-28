@@ -21,6 +21,7 @@ from pymarten.events.subscriptions import DeadLetterEvent, Subscription
 from pymarten.events.tags import TagTypes
 from pymarten.options import AutoCreate, StoreOptions
 from pymarten.partitioning import ManagedTenantPartitions, RollingPartitions, TenantTable
+from pymarten.schema.concurrent import build
 from pymarten.schema.creation import event_store
 from pymarten.schema.flat_tables import flat_table, tenant_table
 from pymarten.schema.migration import Migration, SchemaPart, apply, bring_up_to_date, lock_schema, plan
@@ -113,6 +114,9 @@ class MartenStorage:
     async def apply_all_configured_changes_to_database(self, auto_create: AutoCreate | None = None) -> Migration:
         """Create and update everything at once, or fail and change nothing. Returns what was done.
 
+        Indexes with `concurrent=True` on tables that exist come after that, one by one. This is the only thing that
+        builds them. It takes until every transaction has ended that began before, in any schema of the database.
+
         `auto_create` replaces that of the store options. `AutoCreate.NONE` counts as `CREATE_OR_UPDATE` here, so that
         an application can leave its schema alone, and be deployed with a script that calls this.
         """
@@ -128,6 +132,9 @@ class MartenStorage:
                     f"AutoCreate.CREATE_ONLY does not allow these changes:\n{migration.update_sql}"
                 )
             await apply(connection, migration)
+        if migration.indexes:
+            async with await AsyncConnection.connect(self._conninfo, autocommit=True) as connection:
+                await build(connection, migration.indexes, migration.role)
         if migration:
             await self._changed()
         return migration

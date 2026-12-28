@@ -63,6 +63,7 @@ from pymarten.events.tag_storage import TagPage, TagStore
 from pymarten.events.tombstones import TombstoneWriter
 from pymarten.listeners import SessionListener
 from pymarten.metadata import SessionMetadata
+from pymarten.naming import event_alias
 from pymarten.options import DEFAULT_TENANT, AutoCreate, StoreOptions, TargetServer, TenancyStyle
 from pymarten.row_security import access_of, apply_access, current_settings
 from pymarten.schema.storage import MartenStorage, update_event_store
@@ -89,7 +90,7 @@ class StoreModel:
 
     def __init__(self, options: StoreOptions) -> None:
         self.options = options
-        self.events = EventRegistry()
+        self.events = EventRegistry(self.options.event_names or event_alias)
         self.documents = DocumentRegistry(options)
         self.documents.register(
             DeadLetterEvent,

@@ -9,9 +9,9 @@ from uuid import UUID, uuid4
 import psycopg
 import pytest
 from psycopg.rows import dict_row
-from pydantic import BaseModel
+from pydantic import BaseModel, RootModel
 from sqlalchemy import Column, Index, Integer, MetaData, Numeric, String, Table, Uuid
-from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 
 from pymarten import (
     AutoCreate,
@@ -339,3 +339,117 @@ def test_tables_that_cannot_be_used() -> None:
         NoKey()
     with pytest.raises(ConfigurationError, match="cannot be live"):
         DocumentStore("").projections.add(Boxes(), ProjectionLifecycle.LIVE)
+
+
+class LegacyId(RootModel[int]):
+    pass
+
+
+class Code(RootModel[str]):
+    pass
+
+
+class Parts(RootModel[list[str]]):
+    pass
+
+
+class Status(IntEnum):
+    ACTIVE = 0
+    SUSPENDED = 1
+
+
+class Assigned(BaseModel):
+    id: LegacyId
+    code: Code
+    before: LegacyId | None = None
+    status: Status = Status.ACTIVE
+    previous_status: Status | None = None
+    parts: Parts = Parts([])
+    names: list[str] = []
+
+
+class Wrapped(FlatTableProjection):
+    table = Table(
+        "wrapped",
+        MetaData(),
+        Column("id", Integer, primary_key=True),
+        Column("code", String),
+        Column("before", Integer),
+        Column("status", Integer),
+        Column("previous_status", Integer),
+        Column("parts", JSONB),
+        Column("names", ARRAY(String)),
+    )
+
+    def __init__(self) -> None:
+        super().__init__()
+        assigned = self.project(Assigned, key="id")
+        for column in ("code", "before", "status", "previous_status", "parts", "names"):
+            assigned.map(column)
+
+
+REGRESSIONS = "EventSourcingTests.flat_table_projection_regressions"
+
+
+@pytest.mark.baseline(
+    f"{REGRESSIONS}.value_type_property_is_auto_unwrapped_to_inner_primitive",
+    f"{REGRESSIONS}.nullable_value_type_with_value_unwraps_to_inner_primitive",
+    f"{REGRESSIONS}.nullable_value_type_with_null_writes_dbnull",
+    f"{REGRESSIONS}.enum_stored_as_int_when_DuplicatedFieldEnumStorage_is_AsInteger",
+    f"{REGRESSIONS}.nullable_enum_stored_as_dbnull_when_value_is_null",
+)
+async def test_values_of_other_types(new_store: NewStore) -> None:
+    store, conninfo = await new_store(Wrapped())
+    one = Assigned(id=LegacyId(1), code=Code("it's"), before=LegacyId(7), previous_status=Status.SUSPENDED)
+    two = Assigned(id=LegacyId(2), code=Code("b"), parts=Parts(["x", "y"]), names=["p", "q"])
+    await append(store, uuid4(), one, two)
+    assert rows(conninfo, "wrapped") == {
+        1: {"code": "it's", "before": 7, "status": 0, "previous_status": 1, "parts": [], "names": []},
+        2: {
+            "code": "b",
+            "before": None,
+            "status": 0,
+            "previous_status": None,
+            "parts": ["x", "y"],
+            "names": ["p", "q"],
+        },
+    }
+
+
+class Entered(BaseModel):
+    other_id: UUID
+    field: str
+
+
+class Renamed(BaseModel):
+    field: str
+
+
+class Required(FlatTableProjection):
+    table = Table(
+        "required",
+        MetaData(),
+        Column("id", Uuid, primary_key=True),
+        Column("other_id", Uuid, nullable=False),
+        Column("field", String),
+    )
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.project(Entered).map("other_id").map("field")
+        self.project(Renamed).map("field")
+
+
+@pytest.mark.baseline(
+    f"{REGRESSIONS}.partial_event_on_existing_row_updates_without_violating_not_null",
+    f"{REGRESSIONS}.partial_event_on_new_stream_is_a_safe_noop",
+    f"{REGRESSIONS}.full_mapping_event_still_uses_insert_on_conflict",
+)
+async def test_a_column_that_is_required(new_store: NewStore) -> None:
+    store, conninfo = await new_store(Required())
+    known, unknown, other = uuid4(), uuid4(), uuid4()
+    await append(store, known, Entered(other_id=other, field="first"))
+    assert rows(conninfo, "required") == {known: {"other_id": other, "field": "first"}}
+    await append(store, known, Renamed(field="changed"))
+    await append(store, unknown, Renamed(field="nothing to change"))
+    assert rows(conninfo, "required") == {known: {"other_id": other, "field": "changed"}}

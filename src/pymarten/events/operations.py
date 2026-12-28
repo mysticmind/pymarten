@@ -1,5 +1,6 @@
 """The event store as a session sees it."""
 
+import re
 from collections.abc import AsyncGenerator, Awaitable, Callable, Iterable, Sequence
 from contextlib import asynccontextmanager
 from copy import deepcopy
@@ -359,6 +360,22 @@ class QueryEventStore:
             return await home.fetch_latest(aggregate_type, stream_id)
         found = await self._find_stream(aggregate_type, stream_id)
         return await self._current(aggregate_type, found, None) if found is not None else None
+
+    async def fetch_latest_json(self, aggregate_type: type[BaseModel], stream_id: StreamReference) -> str | None:
+        """Like `fetch_latest`, but as JSON, for a web API that passes it on.
+
+        An inline snapshot is returned as it is stored, without making an object of it.
+        """
+        if (home := self._home_of(aggregate_type)) is not self:
+            return await home.fetch_latest_json(aggregate_type, stream_id)
+        source = self._source(aggregate_type)
+        if source.lifecycle is ProjectionLifecycle.INLINE:
+            found = await self._find_stream(aggregate_type, stream_id)
+            if found is None or await find_deleted(self._reader, source, [found]):
+                return None
+            return await self._reader.load_json(aggregate_type, found)
+        aggregate = await self.fetch_latest(aggregate_type, stream_id)
+        return self._context.serializer.dumps(aggregate) if aggregate is not None else None
 
     @repeatable
     async def _find_stream(self, aggregate_type: type[BaseModel], reference: StreamReference) -> StreamId | None:
@@ -762,7 +779,7 @@ class EventStore(QueryEventStore):
             raise StreamLockedError(stream_id) from error
         version = row["version"] if row else 0
         if expected_version is not None and expected_version != version:
-            raise StreamVersionError(plain(reference))
+            raise StreamVersionError(plain(reference), expected_version, version)
         self._replayed = 0
         aggregate = await self._load_for_writing(aggregate_type, stream_id, row)
         if self._context.options.telemetry.fetch_for_writing_metrics:
@@ -1155,8 +1172,8 @@ class EventStore(QueryEventStore):
         )
         await cursor.execute(query, {"id": stream.id, "tenant": self._tenant_id})
         row = await cursor.fetchone()
-        if (row[0] if row else 0) != stream.expected_version:
-            raise StreamVersionError(stream.id)
+        if (version := row[0] if row else 0) != stream.expected_version:
+            raise StreamVersionError(stream.id, stream.expected_version, version)
 
     async def _lock_streams(self, cursor: AsyncCursor[Any], ids: list[StreamId]) -> None:
         # In the same order as .NET, so that saves touching the same streams wait for each other, not deadlock.
@@ -1233,7 +1250,7 @@ class EventStore(QueryEventStore):
             raise ArchivedStreamError(stream.id)
         first = (live or 0) + 1
         if stream.expected_version not in (None, first - 1):
-            raise StreamVersionError(stream.id)
+            raise StreamVersionError(stream.id, stream.expected_version, live or 0)
         events = [self._as_event(stream.id, event, first + i, 0) for i, event in enumerate(stream.events)]
         bulk = BulkEvents(self._context, cursor.connection, self._tenant_id)
         events = await bulk.append(events, stream.aggregate_type, is_new=live is None)
@@ -1266,5 +1283,8 @@ def _translate(error: DatabaseError, stream: PendingStream, tenant: str) -> Exce
     # Two sessions can both find the id free. The later one then fails on the primary key instead, maybe of a partition.
     lost_race = isinstance(error, UniqueViolation) and (error.diag.table_name or "").startswith("mt_streams")
     if error.sqlstate == _VERSION_MISMATCH or lost_race:
-        return StreamAlreadyExistsError(stream.id) if stream.is_new else StreamVersionError(stream.id)
+        if stream.is_new:
+            return StreamAlreadyExistsError(stream.id)
+        found = re.search(r"actual (\d+)$", error.diag.message_primary or "")
+        return StreamVersionError(stream.id, stream.expected_version, int(found[1]) if found else None)
     return None

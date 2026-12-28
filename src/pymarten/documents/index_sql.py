@@ -61,6 +61,15 @@ def index_statements(mapping: DocumentMapping[Any], serializer: JsonSerializer) 
     ]
 
 
+def concurrent_names(mapping: DocumentMapping[Any], serializer: JsonSerializer) -> frozenset[str]:
+    """The indexes to build without blocking those who write."""
+    return frozenset(
+        shorten(index.name or _default_name(mapping, index, serializer)).lower()
+        for index in mapping.indexes
+        if index.concurrent
+    )
+
+
 def _default_name(mapping: DocumentMapping[Any], index: DocumentIndex, serializer: JsonSerializer) -> str:
     match index:
         case Index():

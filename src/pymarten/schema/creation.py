@@ -25,7 +25,7 @@ from pymarten.schema.partitions import (
     with_tenants,
 )
 from pymarten.schema.snapshot import TEMPORARY
-from pymarten.schema.tags import with_tags
+from pymarten.schema.tags import TAG_INDEX, with_tags
 from pymarten.schema.tenants import TENANTS_TABLE, tenant_bounds, tenant_registry
 
 # Everything in Marten's own schema. The unaccent extension keeps its place.
@@ -81,6 +81,7 @@ def event_store(
         fills=fills,
         archived=archived,
         ignored_indexes=options.ignored_event_indexes,
+        concurrent_indexes=frozenset({TAG_INDEX}) if options.build_tag_index_concurrently else frozenset(),
         extensions=frozenset({"hstore"}) if hstore else frozenset(),
     )
 

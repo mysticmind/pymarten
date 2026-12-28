@@ -1,6 +1,10 @@
 """Names as Marten derives them."""
 
+from datetime import date, datetime, time, timedelta
+from decimal import Decimal
 from itertools import pairwise
+from typing import Annotated, Any, get_args, get_origin
+from uuid import UUID
 
 from pydantic import BaseModel
 
@@ -29,11 +33,51 @@ def event_alias(event_type: type[BaseModel]) -> str:
     return _csharp_name(event_type)
 
 
-def _csharp_name(value: type) -> str:
+def nested_event_alias(event_type: type[BaseModel]) -> str:
+    """The name .NET Marten stores with `EventNamingStyle.SmarterTypeName`: `user_events.created` for a nested class.
+
+    If that is nested in another one in turn, only the innermost counts.
+    """
+    *_, outer, _ = ["", *_nesting(event_type)]
+    return f"{type_alias(outer)}.{event_alias(event_type)}" if outer else event_alias(event_type)
+
+
+_CSHARP: dict[object, str] = {
+    str: "string",
+    int: "int",
+    bool: "bool",
+    float: "double",
+    Decimal: "Decimal",  # Not `decimal`, for whatever reason.
+    UUID: "Guid",
+    datetime: "DateTimeOffset",
+    date: "DateOnly",
+    time: "TimeOnly",
+    timedelta: "TimeSpan",
+    list: "List",
+    dict: "Dictionary",
+}
+
+
+def _nesting(value: type) -> list[str]:
+    """The name of a class after those that it is nested in, but not the functions."""
     generic = getattr(value, "__pydantic_generic_metadata__", None)
-    if not generic or generic["origin"] is None:
-        return value.__name__
-    return f"{generic['origin'].__name__}<{', '.join(map(_csharp_name, generic['args']))}>"
+    if generic and generic["origin"] is not None:
+        value = generic["origin"]
+    return value.__qualname__.rpartition("<locals>.")[2].split(".")
+
+
+def _csharp_name(value: Any) -> str:  # noqa: ANN401
+    """What C# calls a type, as far as that can be known."""
+    if get_origin(value) is Annotated:
+        plain, *markers = get_args(value)
+        return "long" if plain is int and markers else _csharp_name(plain)
+    if name := _CSHARP.get(value):
+        return name
+    generic = getattr(value, "__pydantic_generic_metadata__", None)
+    args = generic["args"] if generic else get_args(value)
+    origin = get_origin(value)
+    name = _CSHARP.get(origin) or ".".join(_nesting(origin or value))
+    return f"{name}<{', '.join(map(_csharp_name, args))}>" if args else name
 
 
 def shorten(name: str) -> str:

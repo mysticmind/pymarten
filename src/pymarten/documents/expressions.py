@@ -7,13 +7,13 @@ The JSON names depend on the store's settings, so they are only looked up when a
 """
 
 import re
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from enum import Enum
 from types import UnionType
-from typing import Any, Union, cast, get_args, get_origin, override
+from typing import Any, ClassVar, LiteralString, Union, cast, get_args, get_origin, override
 from uuid import UUID
 
 import sqlalchemy as sa
@@ -672,6 +672,8 @@ class Items(_Collection):
     """A list in a document."""
 
     _source: Items | None = None
+    _suffix: Sequence[str] = ()
+    """What tells it from others at the same place."""
 
     def __init__(self, alias: str, path: _Path, item: Any) -> None:  # noqa: ANN401
         self._alias = alias
@@ -711,6 +713,44 @@ class Items(_Collection):
         """How many items meet a condition."""
         return self._select("(SELECT count(*) FROM {source} WHERE {{1}})", condition, sa.Integer())
 
+    def sum(self, value: Callable[[Any], Any] | None = None) -> Condition:
+        """The sum of the items, or of a value of each::
+
+            o.lines.sum(lambda line: line.quantity * line.price) > 100
+
+        An empty list has the sum 0, but no smallest or largest item, and no average.
+        """
+        return self._aggregate("coalesce(sum({{1}}), '0')", value)
+
+    def min(self, value: Callable[[Any], Any] | None = None) -> Condition:
+        """The smallest item, or value of an item."""
+        return self._aggregate("min({{1}})", value)
+
+    def max(self, value: Callable[[Any], Any] | None = None) -> Condition:
+        """The largest item, or value of an item."""
+        return self._aggregate("max({{1}})", value)
+
+    def average(self, value: Callable[[Any], Any] | None = None) -> Condition:
+        """The average of the items, or of a value of each."""
+        return self._aggregate("avg({{1}})", value, sa.Float())
+
+    def _aggregate(
+        self, call: str, value: Callable[[Any], Any] | None, sql_type: sa.types.TypeEngine[Any] | None = None
+    ) -> Condition:
+        read = value or (lambda item: item)
+        found: list[sa.ColumnElement[Any]] = []
+
+        def one(item: Any) -> Any:  # noqa: ANN401
+            result = read(item)
+            if not isinstance(result, sa.ColumnElement):
+                raise ConfigurationError("objects and lists have no sum or order; say which value of each item counts")
+            found.append(result)
+            return result
+
+        query = self._select(f"(SELECT {call} FROM {{source}})", one)
+        query.type = sql_type or found[0].type
+        return query
+
     def length(self) -> sa.ColumnElement[int]:
         return sa.func.jsonb_array_length(sa.cast(self.whole(), JSONB), type_=sa.Integer())
 
@@ -735,9 +775,10 @@ class Items(_Collection):
         """Stands for every item, in a query that joins these."""
         if alias is None:
             model = self._path[0].model if self._path else None
+            suffix = self._suffix
             names = [model.__name__] if model else [self._alias.removeprefix(EACH)]
             keys = (str(step.key) for step in self._path if step.union is None)
-            alias = re.sub(r"\W+", "_", "_".join([*names, *keys])).lower()
+            alias = re.sub(r"\W+", "_", "_".join([*names, *keys, *suffix])).lower()
         item = _member(f"{EACH}{alias}", None, (), self._item)
         item._source = self
         return item
@@ -756,12 +797,85 @@ class Entries(_Collection):
     def __getitem__(self, key: object) -> Any:  # noqa: ANN401
         return _member(self._alias, None, (*self._path, _Step(key)), get_args(self.annotation)[1])
 
+    def any(self) -> Condition:
+        """Whether there are any entries."""
+        return self.values().any()
+
+    def length(self) -> sa.ColumnElement[int]:
+        """The number of entries."""
+        return self.values().length()
+
+    def keys(self) -> Items:
+        """All keys, to use like a list::
+
+        fields(Order).prices.keys().any(lambda name: name.startswith("extra"))
+        """
+        return _Keys(self)
+
+    def values(self) -> Items:
+        """All values, to use like a list::
+
+        fields(Order).prices.values().sum() > 100
+        """
+        return _Values(self)
+
     def has_key(self, key: DictionaryKey) -> Condition:
         """Whether the dictionary has this key."""
         return Condition("jsonb_exists(CAST({} as jsonb), {})", self.whole(), _Key(key))
 
     def whole(self) -> Field:
         return Field(self._alias, None, self._path, str, big=False)
+
+
+class _Entry(Items):
+    """The keys or the values of a dictionary, which are in no order."""
+
+    _query: ClassVar[LiteralString]
+
+    def __init__(self, entries: Entries, item: Any) -> None:  # noqa: ANN401
+        super().__init__(entries._alias, entries._path, item)
+        self._entries = entries
+
+    @override
+    def contains_all(self, values: Iterable[object]) -> Condition:
+        return Condition("({} @> {})", self.whole(), _Json(list(values)))
+
+    @override
+    def __getitem__(self, position: int) -> Any:
+        raise ConfigurationError("the entries of a dictionary have no positions")
+
+    @override
+    def whole(self) -> Any:
+        return Condition(self._query, self._entries.whole(), sql_type=JSONB())
+
+
+class _Values(_Entry):
+    _suffix = ("values",)
+    _query = "jsonb_path_query_array(CAST({} as jsonb), '$.*')"
+
+    def __init__(self, entries: Entries) -> None:
+        super().__init__(entries, get_args(entries.annotation)[1])
+
+
+class _Keys(_Entry):
+    _suffix = ("keys",)
+    _query = "(SELECT coalesce(jsonb_agg(k), '[]') FROM jsonb_object_keys(CAST({} as jsonb)) AS k)"
+
+    def __init__(self, entries: Entries) -> None:
+        kind = get_args(entries.annotation)[0]
+        if isinstance(kind, type) and issubclass(kind, Enum):
+            raise ConfigurationError("keys() cannot be used with a dictionary whose keys are an enum; use has_key()")
+        super().__init__(entries, kind)
+
+    @override
+    def contains_all(self, values: Iterable[object]) -> Condition:
+        found = [self._entries.has_key(cast("DictionaryKey", value)) for value in values]
+        return Condition(" AND ".join(["TRUE", *["{}"] * len(found)]).join("()"), *found)
+
+    @override
+    def is_subset_of(self, values: Iterable[object]) -> Condition:
+        allowed = list(values)
+        return self.all(lambda key: key.in_(allowed))
 
 
 class Fields:
@@ -865,10 +979,12 @@ class _JsonField(Field):
         return "".join(["(", f"{alias}.data", *(f" -> {key}" for key in keys), ")::text"]).replace("%", "%%")
 
 
-def whole(value: Any) -> Field:  # noqa: ANN401
+def whole(value: Any) -> Any:  # noqa: ANN401
     """The JSON of an object, list or dictionary."""
     if isinstance(value, Fields):
         return Field(value._alias, None if value._path else value._root, value._path, str, big=False)
+    if isinstance(value, _Entry):
+        return Condition("CAST({} as text)", value.whole(), sql_type=sa.Text())
     return value if isinstance(value, Field) else value.whole()
 
 

@@ -150,6 +150,15 @@ async def test_references(store: DocumentStore) -> None:
     "deletes_are_ordered_so_a_document_outlives_its_references",
     "sub_classes_referencing_two_documents_are_written_after_both",
 )
+@pytest.mark.baseline(
+    "DocumentDbTests.UnitOfWork_Operation_Ordering_Tests.related_inserts_ordered_correctly",
+    "DocumentDbTests.UnitOfWork_Operation_Ordering_Tests.related_upserts_ordered_correctly",
+    "DocumentDbTests.UnitOfWork_Operation_Ordering_Tests.related_inserts_ordered_incorrectly",
+    "DocumentDbTests.UnitOfWork_Operation_Ordering_Tests.related_inserts_on_subclass_fk_in_ordered_incorrectly",
+    "DocumentDbTests.UnitOfWork_Operation_Ordering_Tests.related_inserts_on_subclass_fk_out_ordered_incorrectly",
+    "DocumentDbTests.UnitOfWork_Operation_Ordering_Tests.related_deletes_ordered_correctly",
+    "DocumentDbTests.UnitOfWork_Operation_Ordering_Tests.related_deletes_ordered_incorrectly",
+)
 async def test_order_of_changes(store: DocumentStore) -> None:
     author, board = Author(), Board()
     task = TaskCard(author_id=author.id, board_id=board.id, task="write")
@@ -165,6 +174,11 @@ async def test_order_of_changes(store: DocumentStore) -> None:
         assert await load(store, author, board, task, note) == [None] * 4
 
 
+@pytest.mark.baseline(
+    "DocumentDbTests.UnitOfWork_Operation_Ordering_Tests.related_deletes_and_related_upserts_ordered_incorrectly",
+    "DocumentDbTests.UnitOfWork_Operation_Ordering_Tests.related_deletes_and_related_inserts_ordered_incorrectly",
+    "DocumentDbTests.UnitOfWork_Operation_Ordering_Tests.upsert_followed_by_delete_should_order_correctly",
+)
 async def test_order_of_mixed_changes(store: DocumentStore) -> None:
     old, new = Author(), Author()
     issue = Issue(author_id=old.id)

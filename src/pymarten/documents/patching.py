@@ -187,6 +187,8 @@ class Patch[T]:
             names = part.split(".")
         elif isinstance(part, Field | Fields | Items | Entries | Cases):
             field = part if isinstance(part, Field) else whole(part)
+            if not isinstance(field, Field):
+                raise ConfigurationError("patch a dictionary, or the value of one key, but not its keys or values")
             if not field.path:
                 raise ConfigurationError("name a part of the document, not all of it")
             owner = field.path[0].model

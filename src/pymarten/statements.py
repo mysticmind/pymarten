@@ -53,6 +53,14 @@ class WatchedCursor(_Watched):
 class _WatchedServerCursor(_Watched, AsyncServerCursor[Any]):
     """For results that are read bit by bit."""
 
+    @override
+    async def close(self) -> None:
+        try:
+            await super().close()
+        finally:
+            # If this was cancelled, the end of the transaction closes the cursor in the database.
+            self._closed = True
+
 
 def _since(start: float) -> float:
     return (perf_counter() - start) * 1000

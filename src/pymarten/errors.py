@@ -103,9 +103,13 @@ class ConcurrencyError(MartenError):
 class StreamVersionError(ConcurrencyError):
     """A stream was not at the version an append needed. The id can be a natural key, if that was used to find it."""
 
-    def __init__(self, stream_id: StreamId | int) -> None:
-        super().__init__(f"Another save changed stream {str(stream_id)!r} first.")
+    def __init__(self, stream_id: StreamId | int, expected: int | None = None, actual: int | None = None) -> None:
+        versions = "" if actual is None else f" It is at version {actual}, not {expected}."
+        super().__init__(f"Another save changed stream {str(stream_id)!r} first.{versions}")
         self.stream_id = stream_id
+        self.expected = expected
+        self.actual = actual
+        """The version of the stream now, 0 without a stream, and `None` if that is not known."""
 
 
 class TagConcurrencyError(ConcurrencyError):

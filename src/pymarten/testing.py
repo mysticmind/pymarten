@@ -5,17 +5,50 @@ from contextlib import asynccontextmanager
 from datetime import timedelta
 from types import TracebackType
 from typing import Any, Self
+from uuid import UUID, uuid7
 
 from pydantic import BaseModel
 
+from pymarten.documents.mapping import plain
 from pymarten.documents.storage import DocumentId
 from pymarten.errors import ConfigurationError, StreamId
 from pymarten.events.daemon import DaemonOptions
-from pymarten.events.model import NewEvent
+from pymarten.events.model import NewEvent, PendingStream
+from pymarten.events.operations import EventStream
 from pymarten.session import DocumentSession, QuerySession
 from pymarten.store import DocumentStore
 
 _OPTIONS = DaemonOptions(park_failures=False, stale_gap_after=timedelta(milliseconds=100))
+
+
+class StubEventStream[T: BaseModel](EventStream[T]):
+    """Stands in for what `fetch_for_writing` returns, to test code that decides on events without a database::
+
+        stream = StubEventStream(Booking(id=booking_id, seats=10))
+        reserve(stream, seats=2)
+        assert stream.appended == [SeatsReserved(seats=2)]
+
+    Without an aggregate, it is a stream that does not exist yet. The id is that of the aggregate, or a new one.
+    """
+
+    def __init__(
+        self, aggregate: T | None, *, stream_id: StreamId | None = None, starting_version: int | None = None
+    ) -> None:
+        if stream_id is None:
+            own = plain(getattr(aggregate, "id", None))
+            stream_id = own if isinstance(own, UUID | str) else uuid7()
+        if starting_version is None:
+            starting_version = 0 if aggregate is None else 1
+        super().__init__(PendingStream(stream_id), aggregate, starting_version, _as_new)
+
+    @property
+    def appended(self) -> list[BaseModel]:
+        """The data of the events that were appended. With their metadata, they are in `events`."""
+        return [event.data for event in self.events]
+
+
+def _as_new(event: BaseModel | NewEvent[Any]) -> NewEvent[Any]:
+    return event if isinstance(event, NewEvent) else NewEvent(event)
 
 
 class ProjectionScenario:

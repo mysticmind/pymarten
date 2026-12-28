@@ -480,6 +480,19 @@ async def test_tenants_come_and_go_while_the_daemon_runs(database: Database) -> 
     assert database.progress()["Counter:All:acme"] == 1
 
 
+async def test_a_tenant_that_is_being_removed_gets_no_mark(store: DocumentStore, database: Database) -> None:
+    await append(store, "acme", 1)
+    with psycopg.connect(database.conninfo) as connection:
+        registry = sql.Identifier(database.schema, "mt_tenant_partitions")
+        connection.execute(sql.SQL("delete from {} where partition_value = 'acme'").format(registry))
+        daemon = asyncio.create_task(store.projection_daemon().catch_up())
+        await asyncio.sleep(0.5)
+        assert not daemon.done()
+        connection.commit()
+    await asyncio.wait_for(daemon, SOON.total_seconds())
+    assert not [name for name in database.progress() if name.endswith(":acme")]
+
+
 async def test_a_tenant_can_be_removed_while_it_is_busy(store: DocumentStore, database: Database) -> None:
     async def busy() -> None:
         while True:

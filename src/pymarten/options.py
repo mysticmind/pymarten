@@ -20,6 +20,7 @@ if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
 
     import psycopg
+    from pydantic import BaseModel
 
     from pymarten.documents.mapping import Concurrency
     from pymarten.events.side_effects import MessageOutbox
@@ -294,6 +295,11 @@ class StoreOptions:
     """
 
     tag_storage: TagStorage = TagStorage.TABLES
+    build_tag_index_concurrently: bool = False
+    """Whether the index of `TagStorage.HSTORE` is built without blocking those who append events, if there are some.
+
+    As with `Index(concurrent=True)`, only `store.storage.apply_all_configured_changes_to_database()` does this.
+    """
     auto_discover_tag_types: bool = True
     """Whether typed ids of aggregates, and types of fields marked with `EventTag`, are tag types too."""
     aggregate_write_cache: AggregateWriteCache = field(
@@ -328,6 +334,13 @@ class StoreOptions:
     """How numeric ids are assigned, for document types that do not say otherwise."""
     telemetry: TelemetryOptions = field(default_factory=TelemetryOptions)
     """What to report to OpenTelemetry, if the application has set it up."""
+    event_names: Callable[[type[BaseModel]], str] | None = None
+    """How event types are named in the database, unless you name them with ``store.events.register_as``.
+
+    By default, that is the name of the class: `created`. With `nested_event_alias`, it is preceded by those of the
+    classes that it is nested in, as in `user_events.created`. This has to be as in the .NET applications that use the
+    same events, where it is the ``EventNamingStyle``. Do not change it once there are events.
+    """
     notify_daemons: bool = False
     """Whether every append wakes the daemons, so that async projections follow at once.
 
@@ -351,6 +364,8 @@ class StoreOptions:
         tenant_setting(self.row_level_security)
         if self.tag_version_fill_factor is not None:
             storage_parameters({"fillfactor": self.tag_version_fill_factor})
+        if self.build_tag_index_concurrently and self.tag_storage is not TagStorage.HSTORE:
+            raise ConfigurationError("`build_tag_index_concurrently` needs tag_storage=TagStorage.HSTORE")
         if self.partition_tenants and self.partition_tenants.field is not Metadata.TENANT_ID:
             raise ConfigurationError("the field for `partition_tenants` must be Metadata.TENANT_ID")
         for found in self.schema_objects:

@@ -7,7 +7,7 @@ import pytest
 from psycopg.conninfo import make_conninfo
 from pydantic import BaseModel
 
-from pymarten import AutoCreate, DocumentStore, SchemaMigrationError, StoreOptions
+from pymarten import AutoCreate, DocumentStore, Index, SchemaMigrationError, StoreOptions
 from tests.database import MartenDatabases
 
 
@@ -51,6 +51,11 @@ async def test_owner_of_the_schema(marten_databases: MartenDatabases) -> None:
             session.events.start_stream(uuid4(), Signed(by="Ann"))
             await session.save_changes()
         script = await store.storage.to_database_script()
+    store = DocumentStore(member, options)
+    store.events.register(Signed)
+    store.documents.register(Deed, indexes=[Index("owner", concurrent=True)])
+    assert (await store.storage.apply_all_configured_changes_to_database()).indexes
+    await store.storage.assert_database_matches_configuration()
     with psycopg.connect(conninfo) as connection:
         assert connection.execute(OWNERS, {"schema": schema}).fetchall() == [(owner,)]
         connection.execute(t"set role {reader:i}")

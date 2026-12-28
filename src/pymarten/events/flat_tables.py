@@ -11,6 +11,7 @@ from psycopg import AsyncConnection, sql
 from pydantic import BaseModel
 from sqlalchemy.dialects import postgresql
 
+from pymarten.documents.mapping import plain
 from pymarten.errors import ConfigurationError
 from pymarten.events.base import Projection
 from pymarten.events.model import Event, SyntheticEvent
@@ -74,6 +75,7 @@ class RowChanges[E](Handler[E]):
     def __init__(self, table: sa.Table, event_type: type[E], key: Source[E] | None) -> None:
         super().__init__(event_type, key)
         self._table = table
+        self.json_columns = {column.name for column in table.columns if isinstance(column.type, sa.JSON)}
         self.assignments: dict[str, _Assignment] = {}
 
     def map(self, column: str, source: Source[E] | None = None) -> Self:
@@ -279,18 +281,20 @@ def _value(parameter: str, column: sa.Column[Any]) -> sql.Composed:
 def _parameters(
     handler: RowChanges[Any] | RowDeletion[Any], event: Event[Any], serializer: JsonSerializer
 ) -> dict[str, object]:
-    values = {"key": _plain(handler.key(event), serializer)}
+    values = {"key": _sent(handler.key(event), serializer)}
     if isinstance(handler, RowChanges):
-        for index, assignment in enumerate(handler.assignments.values()):
+        for index, (name, assignment) in enumerate(handler.assignments.items()):
             if assignment.read is not None:
-                values[f"v{index}"] = _plain(assignment.read(event), serializer)
+                is_json = name in handler.json_columns
+                values[f"v{index}"] = _sent(assignment.read(event), serializer, is_json=is_json)
     return values
 
 
-def _plain(value: object, serializer: JsonSerializer) -> object:
+def _sent(value: object, serializer: JsonSerializer, *, is_json: bool = False) -> object:
     """A value as psycopg can send it."""
+    value = plain(value)
     if isinstance(value, Enum):
         return serializer.enum_value(value)
-    if isinstance(value, BaseModel | dict):
+    if isinstance(value, BaseModel | dict) or (is_json and isinstance(value, list | tuple)):
         return serializer.dumps(value)
     return value

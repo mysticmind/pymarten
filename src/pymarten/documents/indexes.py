@@ -44,6 +44,8 @@ class Index:
     - `where` is SQL that limits the index to some rows: ``where="(data ->> 'Total')::int > 100"``.
     - `include` are duplicated fields that are copied to the index.
     - `nulls_distinct=False` allows only one document without a value in a `unique` index.
+    - `concurrent` builds it without blocking those who write, if the table exists already. That takes longer, and only
+      `store.storage.apply_all_configured_changes_to_database()` does it, not the first use of the table.
     """
 
     fields: tuple[str | Metadata, ...]
@@ -59,6 +61,7 @@ class Index:
     include: tuple[str, ...]
     collation: str | None
     fill_factor: int | None
+    concurrent: bool
 
     def __init__(
         self,
@@ -75,6 +78,7 @@ class Index:
         include: Iterable[str] = (),
         collation: str | None = None,
         fill_factor: int | None = None,
+        concurrent: bool = False,
     ) -> None:
         if not fields:
             raise ConfigurationError("an index needs at least one field")
@@ -95,6 +99,7 @@ class Index:
             "include": tuple(include),
             "collation": collation,
             "fill_factor": fill_factor,
+            "concurrent": concurrent,
         }
         for key, value in values.items():
             object.__setattr__(self, key, value)
@@ -110,6 +115,7 @@ class GinIndex:
 
     field: str
     name: str | None = None
+    concurrent: bool = False
 
     def __post_init__(self) -> None:
         _check_name(self.name)
@@ -140,9 +146,14 @@ class FullTextIndex:
     weights: Mapping[str, TextWeight] = dataclass_field(hash=False)
     config: str
     name: str | None
+    concurrent: bool
 
     def __init__(
-        self, *fields: str | Mapping[str, TextWeight], config: str = "english", name: str | None = None
+        self,
+        *fields: str | Mapping[str, TextWeight],
+        config: str = "english",
+        name: str | None = None,
+        concurrent: bool = False,
     ) -> None:
         check_configuration(config)
         _check_name(name)
@@ -154,7 +165,8 @@ class FullTextIndex:
                 raise ConfigurationError("either all fields of a full-text index have weights, or none")
             if len(set(weights.values())) < 2:
                 raise ConfigurationError("weights only matter if there are at least two different ones")
-        for key, value in {"fields": (*names, *weights), "weights": weights, "config": config, "name": name}.items():
+        values = {"fields": (*names, *weights), "weights": weights, "config": config, "name": name}
+        for key, value in {**values, "concurrent": concurrent}.items():
             object.__setattr__(self, key, value)
 
 
@@ -164,6 +176,7 @@ class NgramIndex:
 
     field: str
     name: str | None = None
+    concurrent: bool = False
 
     def __post_init__(self) -> None:
         _check_name(self.name)
@@ -191,6 +204,7 @@ class VectorIndex:
     m: int | None = None
     ef_construction: int | None = None
     name: str | None = None
+    concurrent: bool = False
 
     def __post_init__(self) -> None:
         _check_name(self.name)
@@ -214,6 +228,7 @@ class SpatialIndex:
     field: str = dataclass_field(kw_only=False)
     kind: SpatialType = SpatialType.GEOGRAPHY
     name: str | None = None
+    concurrent: bool = False
 
     def __post_init__(self) -> None:
         _check_name(self.name)

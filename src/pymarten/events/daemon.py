@@ -294,6 +294,8 @@ class ProjectionDaemon:
         self._parking = ParkingLot(context)
         self._next_heartbeat = 0.0
         self._next_beat = 0.0
+        self._keeps_watcher = False
+        """Whether shards run in the background, whose locks belong to that connection. They may be about to stop."""
         self._rebuilding: set[str] = set()
         self._run_shard: Callable[[_Shard], object] | None = None
         """Runs another one in the background, while the daemon does."""
@@ -398,6 +400,7 @@ class ProjectionDaemon:
             self._stopping.clear()
             for shard in self._shards:
                 shard.first_mark, shard.begun = None, False
+            self._keeps_watcher = True
             self._task, looked = asyncio.create_task(self._run()), asyncio.Event()
             self._looked = looked
             waiter = asyncio.create_task(looked.wait())
@@ -428,6 +431,7 @@ class ProjectionDaemon:
         finally:
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
+            self._keeps_watcher = False
 
     async def catch_up(self, timeout: timedelta = timedelta(minutes=1)) -> None:  # noqa: ASYNC109
         """Apply all events that are stored now, and return. This needs no daemon in the background.
@@ -1011,6 +1015,7 @@ class ProjectionDaemon:
             if listener is not None:
                 listener.cancel()
                 await asyncio.wait({listener})
+            self._keeps_watcher = False
             await self._forget_watcher()
 
     async def _watch(self) -> None:
@@ -1670,7 +1675,7 @@ class ProjectionDaemon:
             try:
                 yield self._watcher
             finally:
-                if self._task is None:
+                if not self._keeps_watcher:
                     await self._close_watcher()
 
     async def _forget_watcher(self) -> None:

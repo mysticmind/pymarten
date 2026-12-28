@@ -6,6 +6,7 @@ from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from enum import IntEnum
 from random import Random
+from statistics import fmean
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -215,6 +216,8 @@ class Generator:
             case 6:
                 return self._about_numbers()
             case 7:
+                if self.random.random() < 0.6:
+                    return self._about_entries()
                 key, number = self.random.choice(["a", "A", "a b", "b"]), self.number()
                 if number % 2:
                     return f"counts has {key}", t.counts.has_key(key), lambda item: key in item.counts
@@ -240,6 +243,42 @@ class Generator:
         name, condition, test = self.random.choice(ways)
         return f"numbers {name} {number} {numbers}", condition, test
 
+    def _about_entries(self) -> Condition:
+        number, key = self.number(), self.random.choice(["a", "A", "a b", "b"])
+        keys, values = t.counts.keys(), t.counts.values()
+        ways: list[Condition] = [
+            ("length", t.counts.length() == number, lambda item: len(item.counts) == number),
+            ("any", t.counts.any(), lambda item: bool(item.counts)),
+            ("sum", values.sum() > number, lambda item: sum(item.counts.values()) > number),
+            ("value", values.contains(number), lambda item: number in item.counts.values()),
+            ("any value", values.any(lambda n: n < number), lambda item: any(n < number for n in item.counts.values())),
+            ("key", keys.contains(key), lambda item: key in item.counts),
+            ("no key", keys.all(lambda k: k != key), lambda item: key not in item.counts),
+            ("only", keys.is_subset_of([key, "a"]), lambda item: {*item.counts} <= {key, "a"}),
+        ]
+        name, condition, test = self.random.choice(ways)
+        return f"counts {name} {number} {key}", condition, test
+
+    def _about_totals(self) -> Condition:
+        """Aggregates of the items in a list, which ignore those that are null."""
+        what = self.random.choice(["numbers", "number", "price", "made"])
+        if what == "numbers":
+            items, value = t.numbers, None
+        else:
+            items, value = t.parts, operator.attrgetter(what)
+        ways: list[tuple[str, Callable[[list[Any]], Any]]] = [("min", min), ("max", max)]
+        if what != "made":
+            ways += [("sum", sum), ("average", fmean)]
+        way, aggregate = self.random.choice(ways)
+
+        def get(item: Any) -> Any:  # noqa: ANN401
+            every = item.numbers if value is None else map(value, item.parts)
+            found = [each for each in every if each is not None]
+            return aggregate(found) if found or way == "sum" else None
+
+        make = self.values["at" if what == "made" else "number"]
+        return self._compared(f"{way} of {what}", getattr(items, way)(value), get, make, ordered=True)
+
     def _about_parts(self, depth: int) -> Condition:
         found: list[Condition] = []
 
@@ -247,7 +286,9 @@ class Generator:
             found.append(self.condition(part, depth))
             return found[-1][1]
 
-        match self.random.randint(0, 2):
+        match self.random.randint(0, 3):
+            case 3:
+                return self._about_totals()
             case 0:
                 condition = t.parts.any(about)
                 [(name, _, test)] = found
