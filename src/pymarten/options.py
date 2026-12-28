@@ -406,6 +406,8 @@ class StoreOptions:
     def __post_init__(self) -> None:
         check_schema(self.schema)
         check_schema(self.schema_of_events)
+        if not all(name.strip() for name in self.ignored_event_indexes):
+            raise ConfigurationError("the name of an index to ignore is empty")
         if others := self.recorded_event_metadata - EVENT_METADATA.keys():
             names = ", ".join(sorted(other.name for other in others))
             raise ConfigurationError(f"{names} cannot be chosen as event_metadata")

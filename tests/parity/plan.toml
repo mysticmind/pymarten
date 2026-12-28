@@ -1491,3 +1491,133 @@ reason = "The transaction that surrounds a .NET thread with a TransactionScope"
 tests = [
     "CoreTests.session_and_transaction_regressions.do_not_blow_up",
 ]
+
+[[baseline.not_applicable]]
+reason = "AppendOptimistic and AppendExclusive, which are outdated. `fetch_for_writing` and `fetch_for_exclusive_writing` do the same, and also load the aggregate"
+tests = [
+    "EventSourcingTests.append_events_optimistic_or_exclusive_with_guid_identity.append_exclusive_happy_path",
+    "EventSourcingTests.append_events_optimistic_or_exclusive_with_guid_identity.append_exclusive_sad_path_with_concurrency_issue",
+    "EventSourcingTests.append_events_optimistic_or_exclusive_with_guid_identity.append_optimistic_happy_path",
+    "EventSourcingTests.append_events_optimistic_or_exclusive_with_guid_identity.append_optimistic_sad_path_with_concurrency_issue",
+    "EventSourcingTests.append_events_optimistic_or_exclusive_with_string_identity.append_exclusive_happy_path",
+    "EventSourcingTests.append_events_optimistic_or_exclusive_with_string_identity.append_exclusive_sad_path_with_concurrency_issue",
+    "EventSourcingTests.append_events_optimistic_or_exclusive_with_string_identity.append_exclusive_sad_path_with_concurrency_issue_2",
+    "EventSourcingTests.append_events_optimistic_or_exclusive_with_string_identity.append_optimistic_happy_path",
+    "EventSourcingTests.append_events_optimistic_or_exclusive_with_string_identity.append_optimistic_sad_path_with_concurrency_issue",
+    "EventSourcingTests.mandatory_stream_type_behavior.append_optimistic_to_a_missing_stream_still_names_append_optimistic",
+]
+
+[[baseline.not_applicable]]
+reason = "Classes inside of Marten that other .NET libraries can replace or call: how an aggregate is fetched, what observes appends, a stand-in for tests, and the columns of a flat table"
+tests = [
+    "EventSourcingTests.custom_fetch_planners.custom_planner_wins_for_fetch_latest_too",
+    "EventSourcingTests.custom_fetch_planners.custom_planner_wins_for_the_aggregate_type_it_matches",
+    "EventSourcingTests.custom_fetch_planners.declining_a_type_falls_through_to_the_built_in_planners",
+    "EventSourcingTests.custom_fetch_planners.the_planner_is_consulted_for_every_aggregate_type",
+    "EventSourcingTests.event_append_observation.a_throwing_observer_does_not_break_save_changes",
+    "EventSourcingTests.event_append_observation.listener_is_applied_to_ancillary_stores",
+    "EventSourcingTests.event_append_observation.no_listener_and_no_observation_when_advanced_tracking_is_off",
+    "EventSourcingTests.event_append_observation.observer_set_through_the_di_instrumentation_bridge_fires",
+    "EventSourcingTests.StubEventStreamTests.marten_stub_honors_configured_event_aliases",
+    "EventSourcingTests.StatementMapTests.add_column_by_property",
+    "EventSourcingTests.declarative_event_tag_rules.an_untyped_rule_does_not_report_a_tag_type",
+]
+
+[[baseline.not_applicable]]
+reason = "What .NET monitoring tools ask an event store: streams, tags and aggregates by their names in text, and descriptions of its projections. Here a program uses `query_stream_states`, `query_by_tags`, `aggregate_stream`, `step_through` and the command line, which have tests of their own"
+tests = [
+    "EventSourcingTests.event_store_explorer_tests.get_projection_statuses_lists_registered_projections",
+    "EventSourcingTests.event_store_explorer_tests.get_recent_streams_caps_at_safety_bound",
+    "EventSourcingTests.event_store_explorer_tests.get_recent_streams_returns_streams_ordered_by_timestamp_descending",
+    "EventSourcingTests.event_store_explorer_tests.get_recent_streams_zero_returns_empty",
+    "EventSourcingTests.event_store_explorer_tests.get_stream_metadata_returns_full_record",
+    "EventSourcingTests.event_store_explorer_tests.get_stream_metadata_returns_null_when_stream_missing",
+    "EventSourcingTests.event_store_explorer_tests.query_by_tags_is_isolated_per_tenant_on_conjoined_store",
+    "EventSourcingTests.event_store_explorer_tests.query_by_tags_returns_empty_for_unknown_tag_value",
+    "EventSourcingTests.event_store_explorer_tests.query_by_tags_single_tag_returns_matching_events",
+    "EventSourcingTests.event_store_explorer_tests.query_by_tags_throws_for_unregistered_tag_name",
+    "EventSourcingTests.event_store_explorer_tests.query_events_honours_event_query_tenant_id_on_conjoined_store",
+    "EventSourcingTests.event_store_explorer_tests.read_stream_is_isolated_per_tenant_on_conjoined_store",
+    "EventSourcingTests.event_store_explorer_tests.read_stream_returns_events_in_version_order_with_raw_json",
+    "EventSourcingTests.event_store_explorer_tests.recent_streams_is_isolated_per_tenant_on_conjoined_store",
+    "EventSourcingTests.event_store_explorer_tests.rehydrate_at_version_by_name_returns_json_state",
+    "EventSourcingTests.event_store_explorer_tests.rehydrate_at_version_by_name_returns_null_for_unknown_aggregate",
+    "EventSourcingTests.event_store_explorer_tests.rehydrate_at_version_returns_aggregate_at_that_version",
+    "EventSourcingTests.event_store_explorer_tests.try_create_usage_populates_dcb_tag_types_and_registered_event_types",
+    "EventSourcingTests.aggregate_document_json_tests.a_multi_stream_projected_type_is_refused",
+    "EventSourcingTests.aggregate_document_json_tests.a_plain_document_type_is_refused_naming_the_type",
+    "EventSourcingTests.aggregate_document_json_tests.a_stream_that_does_not_exist_is_null",
+    "EventSourcingTests.aggregate_document_json_tests.a_tampered_row_diverges_from_the_rebuild",
+    "EventSourcingTests.aggregate_document_json_tests.an_unknown_type_name_is_an_argument_exception",
+    "EventSourcingTests.aggregate_document_json_tests.document_types_name_the_single_stream_projection",
+    "EventSourcingTests.aggregate_document_json_tests.the_rebuilt_json_matches_what_the_inline_projection_stored",
+    "EventSourcingTests.explorer_database_scoped_reads_5383.a_database_scoped_stream_read_finds_only_that_databases_stream",
+    "EventSourcingTests.explorer_database_scoped_reads_5383.a_store_global_listing_fans_out_across_every_database",
+    "EventSourcingTests.explorer_database_scoped_reads_5383.a_store_global_single_stream_read_refuses_and_names_the_overload",
+    "EventSourcingTests.explorer_database_scoped_reads_5383.each_database_answers_for_itself_and_only_itself",
+    "EventSourcingTests.explorer_database_scoped_reads_5383.projection_statuses_read_per_database_report_that_databases_own_progression",
+    "EventSourcingTests.explorer_reads_with_the_store_serializer.projected_state_for_tags_reads_the_events_with_the_store_serializer",
+    "EventSourcingTests.explorer_reads_with_the_store_serializer.rehydrated_state_is_written_with_the_store_serializer",
+    "EventSourcingTests.explorer_reads_with_the_store_serializer.stepping_through_the_stream_reads_the_events_with_the_store_serializer",
+    "EventSourcingTests.generating_event_store_descriptors.find_default_capability_with_events_and_projections",
+    "EventSourcingTests.generating_event_store_descriptors.max_event_sequence_matches_highest_persisted_seq_id",
+    "EventSourcingTests.generating_event_store_descriptors.subscription_descriptors_carry_implementation_and_aggregate_types",
+    "EventSourcingTests.inactive_event_store_descriptors.a_store_that_does_have_events_still_reports_its_max_sequence",
+    "EventSourcingTests.inactive_event_store_descriptors.no_event_table_read_is_attempted_for_a_store_with_no_event_types",
+]
+
+[[baseline.not_applicable]]
+reason = "Constructors, initializers and setters that .NET finds by reflection, or passes over. A Pydantic model is always made with its own"
+tests = [
+    "EventSourcingTests.inline_aggregation_with_private_constructor.a_generic_aggregate_with_a_private_constructor_is_built_without_its_initializers",
+    "EventSourcingTests.inline_aggregation_with_private_constructor.a_record_with_a_primary_constructor_is_built_without_its_initializers",
+    "EventSourcingTests.inline_aggregation_with_private_constructor.an_aggregate_nested_in_a_private_type_is_built_without_its_initializers",
+    "EventSourcingTests.inline_aggregation_with_private_constructor.an_aggregate_with_a_private_parameterless_constructor_runs_it_and_its_initializers",
+    "EventSourcingTests.inline_aggregation_with_private_constructor.an_aggregate_with_a_protected_parameterless_constructor_runs_it_and_its_initializers",
+    "EventSourcingTests.inline_aggregation_with_private_constructor.an_aggregate_with_no_parameterless_constructor_is_built_without_its_initializers",
+    "EventSourcingTests.inline_aggregation_with_private_constructor.run_inline_aggregation_with_private_constructor",
+    "EventSourcingTests.inline_aggregation_with_non_public_setter.run_inline_aggregation_with_private_id_setter",
+    "EventSourcingTests.inline_aggregation_with_non_public_setter.run_inline_aggregation_with_protected_id_setter",
+    "EventSourcingTests.stream_aggregation.create_with_private_constructor",
+]
+
+[[baseline.not_applicable]]
+reason = "The NpgsqlDataSource that a .NET application hands over. Here a store makes its own pool from a connection string"
+tests = [
+    "EventSourcingTests.Bug_5898_hstore_keeps_a_supplied_data_source.any_builder_configuration_after_the_data_source",
+    "EventSourcingTests.Bug_5898_hstore_keeps_a_supplied_data_source.hstore_mode_after_the_data_source",
+    "EventSourcingTests.Bug_5898_hstore_keeps_a_supplied_data_source.hstore_mode_before_the_data_source",
+    "EventSourcingTests.Bug_5898_hstore_keeps_a_supplied_data_source.hstore_mode_on_a_database_without_the_extension_yet",
+]
+
+[[baseline.not_applicable]]
+reason = "Types of F#"
+tests = [
+    "EventSourcingTests.fsharp_projections.event_projection_apply_async",
+    "EventSourcingTests.fsharp_projections.multi_stream_async_evolve",
+    "EventSourcingTests.fsharp_projections.multi_stream_sync_evolve",
+    "EventSourcingTests.fsharp_projections.self_aggregating_single_stream_sync_evolve",
+    "EventSourcingTests.fsharp_projections.single_stream_async_evolve",
+]
+
+[[baseline.not_applicable]]
+reason = "How Marten itself is compiled and tested, and what its source generators find. Here a projection is checked when it is registered, and one with rules of its own raises an error in `__init__`"
+tests = [
+    "EventSourcingTests.compliance_suite_inventory.every_document_compliance_suite_is_enrolled_or_excused",
+    "EventSourcingTests.compliance_suite_inventory.every_event_store_compliance_suite_is_enrolled_or_excused",
+    "EventSourcingTests.Bug_4557_self_aggregating_snapshot_without_source_generator.snapshot_without_source_generator_should_round_trip",
+    "EventSourcingTests.Bug_4557_self_aggregating_snapshot_without_source_generator.snapshot_without_source_generator_throws_at_registration",
+    "EventSourcingTests.hand_written_projection_validation.a_hand_written_projection_is_now_asked_to_validate",
+    "EventSourcingTests.hand_written_projection_validation.a_hand_written_projection_with_nothing_to_report_still_builds",
+    "EventSourcingTests.propagate_logger_to_projections.loggers_exist_on_projections",
+]
+
+[[baseline.not_applicable]]
+reason = "How .NET finds the stream in the text of an error of Postgres, which may be redacted. Here the append that failed is known"
+tests = [
+    "EventSourcingTests.Bug_5473_redacted_concurrency_detail.a_present_detail_still_yields_the_id_and_versions",
+    "EventSourcingTests.Bug_5473_redacted_concurrency_detail.a_redacted_detail_no_longer_passes_postgres_text_through",
+    "EventSourcingTests.Bug_5473_redacted_concurrency_detail.an_absent_detail_says_so_rather_than_blaming_redaction",
+    "EventSourcingTests.EventStreamUnexpectedMaxEventIdExceptionTransformTest.throw_transformed_exception_with_details_available",
+    "EventSourcingTests.EventStreamUnexpectedMaxEventIdExceptionTransformTest.throw_transformed_exception_with_details_redacted",
+]

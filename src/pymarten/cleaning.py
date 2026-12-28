@@ -7,7 +7,7 @@ from psycopg import AsyncConnection, sql
 from pydantic import BaseModel
 
 from pymarten.documents.mapping import DocumentRegistry
-from pymarten.errors import ConfigurationError
+from pymarten.errors import ConfigurationError, StreamId
 from pymarten.liveness import OwnConnection
 from pymarten.naming import Location
 from pymarten.options import StoreOptions
@@ -65,6 +65,7 @@ class DatabaseCleaner:
         documents: DocumentRegistry,
         prepare: Callable[[], Awaitable[None]],
         changed: Callable[[], Awaitable[None]],
+        delete_stream: Callable[[StreamId, str | None], Awaitable[None]],
     ) -> None:
         self._conninfo = conninfo
         self._options = options
@@ -72,6 +73,7 @@ class DatabaseCleaner:
         self._prepare = prepare
         """Checks that nothing is under way."""
         self._changed = changed
+        self._delete_stream = delete_stream
 
     async def delete_all_documents(self) -> None:
         """Delete the documents of all types, also those that are not registered."""
@@ -133,6 +135,15 @@ class DatabaseCleaner:
                 for suffix in set((await registered_tenants(connection, self._options)).values()):
                     sequence = sql.Identifier(schema, tenant_sequence(suffix))
                     await connection.execute(sql.SQL("alter sequence if exists {} restart with 1").format(sequence))
+
+    async def delete_single_event_stream(self, stream_id: StreamId, *, tenant: str | None = None) -> None:
+        """Delete one stream and all of its events, with their tags. The store must be open for this.
+
+        Without a `tenant`, this happens to the streams with this id of all tenants.
+        Documents that were built from it stay. To do this together with other changes, use
+        `session.events.tombstone_stream`.
+        """
+        await self._delete_stream(stream_id, tenant)
 
     async def delete_all_tenant_data(self, tenant: str) -> None:
         """Delete all documents, events and streams of a tenant, whoever stored them, and its partition if it has one.

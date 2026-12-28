@@ -151,7 +151,9 @@ class DocumentStore:
             conninfo, self.options, self.documents, self.events, self.projections, self._forget_schema
         )
         """Compares the database with what the store needs, and updates it. The store need not be open."""
-        self.clean = DatabaseCleaner(conninfo, self.options, self.documents, self._settle, self._forget_schema)
+        self.clean = DatabaseCleaner(
+            conninfo, self.options, self.documents, self._settle, self._forget_schema, self._delete_stream
+        )
         """Deletes documents and events for good. The store need not be open."""
         self._conninfo = conninfo
         self._lifeline = Lifeline(conninfo, self.options.check_connections_after)
@@ -442,6 +444,20 @@ class DocumentStore:
         daemon = ProjectionDaemon(self._lifeline, context, storage, tombstones, options or DaemonOptions())
         self._daemons.add(daemon)
         return daemon
+
+    async def _delete_stream(self, stream_id: StreamId, tenant: str | None) -> None:
+        tenants = [tenant]
+        if tenant is None and self.options.tenancy is TenancyStyle.CONJOINED:
+            context, _, _ = self._require_open()
+            await context.prepare()
+            query = sql.SQL("select tenant_id from {} where id = %s order by 1").format(context.table("mt_streams"))
+            async with self._pool.connection() as connection:
+                tenants = [found for (found,) in await (await connection.execute(query, [stream_id])).fetchall()]
+        if tenants:
+            async with self.lightweight_session(tenant=tenants[0]) as session:
+                for each in tenants:
+                    (session.for_tenant(each) if each else session).events.tombstone_stream(stream_id)
+                await session.save_changes()
 
     async def rebuild_single_stream(
         self, projection: str | type, stream_id: StreamId, *, tenant: str | None = None

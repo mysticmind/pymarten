@@ -15,6 +15,7 @@ from pydantic import BaseModel
 
 from pymarten.connection import SessionConnection
 from pymarten.documents.changes import (
+    Change,
     CheckVersion,
     DeleteDocument,
     DeleteWhere,
@@ -24,6 +25,8 @@ from pymarten.documents.changes import (
     RunSql,
     Write,
     WriteDocument,
+    is_referred_to,
+    referring_last,
     writes,
 )
 from pymarten.documents.expressions import Predicate
@@ -749,7 +752,7 @@ class DocumentSession(QuerySession):
         """Run the inline projections for events that were just appended."""
         if self._context.projections.inline:
             session = self._projection_session(effects)
-            for projection in self._context.projections.inline:
+            for projection in session.in_order(self._context.projections.inline):
                 await session.project(connection, projection, events, inline=True)
             await session.finish(connection)
 
@@ -850,6 +853,13 @@ class ProjectionSession(DocumentSession):
         """Those of the whole transaction, or `None` if there must not be any, as in a rebuild."""
         self.raised: list[tuple[StreamId, NewEvent[Any]]] = []
         """The events to append when all projections are done."""
+        self._postponed: list[Change] = []
+        """Documents to delete then, because others that refer to them may have to go first."""
+
+    def in_order[P: SingleProjection](self, projections: Sequence[P]) -> list[P]:
+        """Projections that run together, so that each finds the documents that its own have foreign keys to."""
+        models = [each.aggregate_type if isinstance(each, AggregateSource) else None for each in projections]
+        return [projections[i] for i in referring_last(self._reader.storage.registry, models)]
 
     @override
     def publish_message(self, message: object, metadata: MessageMetadata | None = None) -> None:
@@ -883,7 +893,16 @@ class ProjectionSession(DocumentSession):
             changes = await runner.run(projection, events)
         finally:
             self._track(Tracking.NONE)
-        self._changes.add(*changes)
+        registry = self._reader.storage.registry
+        for change in changes:
+            if (
+                isinstance(change, DeleteDocument)
+                and (change.hard or not registry.mapping_for(change.model).soft_deleted)
+                and is_referred_to(registry, change.model)
+            ):
+                self._postponed.append(change)
+            else:
+                self._changes.add(change)
         await self._write(connection)
         return outcomes(projection, changes, self._tenant_id)
 
@@ -964,6 +983,10 @@ class ProjectionSession(DocumentSession):
 
     async def finish(self, connection: AsyncConnection[Any]) -> None:
         """Append events, and archive or delete streams, once every projection has read what it needs from them."""
+        if self._postponed:
+            self._changes.add(*self._postponed)
+            self._postponed.clear()
+            await self._write(connection)
         for stream_id, event in self.raised:
             self._events.append(stream_id, event)
         self.raised.clear()

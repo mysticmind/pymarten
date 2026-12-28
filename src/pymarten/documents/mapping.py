@@ -568,6 +568,11 @@ class DocumentRegistry:
         expected = self._projected | self._expected
         return [*self._mappings, *(expected.keys() - self._mappings.keys() - self._subclasses.keys())]
 
+    @property
+    def registered(self) -> Iterable[DocumentMapping[Any]]:
+        """Those that are registered or were used, without subclasses in the table of another type."""
+        return self._mappings.values()
+
     def described(self) -> list[DocumentMapping[Any]]:
         """All of them, by name. Those that are not registered yet still can be."""
         scratch = copy(self)

@@ -544,6 +544,33 @@ def _needs(registry: DocumentRegistry, model: type[BaseModel]) -> set[type[BaseM
     return {other for other in reachable(model) if model not in reachable(other)}
 
 
+def referring_last(registry: DocumentRegistry, models: Sequence[type[BaseModel] | None]) -> list[int]:
+    """The positions of these types, with each type after those that it refers to. `None` stays where it is."""
+    if None in models:
+        # What stores documents of unknown types may be there for the others to read, so nothing passes it.
+        at = models.index(None)
+        rest = referring_last(registry, models[at + 1 :])
+        return [*referring_last(registry, models[:at]), at, *(at + 1 + i for i in rest)]
+    roots = [registry.mapping_for(model).root for model in models if model is not None]
+    order = _Order(len(roots))
+    for i, root in enumerate(roots):
+        needed = _needs(registry, root)
+        for j, other in enumerate(roots):
+            if other in needed:
+                order.add(j, i)
+    return order.sorted()
+
+
+def is_referred_to(registry: DocumentRegistry, model: type[BaseModel]) -> bool:
+    root = registry.mapping_for(model).root
+    return any(
+        registry.table_of(key.references).model is root
+        for each in registry.registered
+        for key in each.foreign_keys
+        if not isinstance(key.references, str)
+    )
+
+
 class _Order:
     """Sorts numbers by what must come before what, keeping them in their own order wherever that allows it."""
 

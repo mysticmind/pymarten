@@ -90,9 +90,11 @@ async def sail(store: DocumentStore, *events: BaseModel) -> list[Event]:  # type
         return await session.events.fetch_stream(stream)
 
 
+REPLAY = "EventSourcingTests.projection_replay_tests"
 BEAGLE = (Begun(ship="Beagle"), Visited(port="Plymouth"), Visited(port="Bahia"))
 
 
+@pytest.mark.baseline(f"{REPLAY}.run_projection_typed_replays_events_with_per_step_state")
 @ports(SUITE, "each_typed_step_holds_the_state_as_of_that_step", "each_step_by_name_holds_the_state_as_of_that_step")
 async def test_each_step(store: DocumentStore) -> None:
     events = await sail(store, *BEAGLE)
@@ -108,6 +110,7 @@ async def test_each_step(store: DocumentStore) -> None:
     assert steps[2].before is steps[1].after
 
 
+@pytest.mark.baseline(f"{REPLAY}.run_projection_typed_uses_starting_state_for_pagination")
 @ports(SUITE, "a_starting_state_is_left_as_it_was")
 async def test_a_starting_state(store: DocumentStore) -> None:
     events = await sail(store, *BEAGLE)
@@ -119,6 +122,7 @@ async def test_a_starting_state(store: DocumentStore) -> None:
     assert start.ports == ["Madeira"]
 
 
+@pytest.mark.baseline(f"{REPLAY}.run_projection_typed_continues_past_throwing_event")
 async def test_errors_and_deletions(store: DocumentStore) -> None:
     events = await sail(store, *BEAGLE, Sunk(), Begun(ship="Beagle II"))
     [bad] = [event for event in await sail(store, *BEAGLE) if event.data == Visited(port="Bahia")]

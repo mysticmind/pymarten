@@ -1635,7 +1635,7 @@ class ProjectionDaemon:
         told = defaultdict[str, list[Event[Any]]](list)
         for stage in projection.stages if isinstance(projection, CompositeProjection) else [[projection]]:
             results = defaultdict[str, list[Event[Any]]](list)
-            for member in stage:
+            for member in next(iter(sessions.values())).in_order(stage) if sessions else ():
                 if isinstance(member, AggregateSource) and member.grouping and member.grouping.spans_tenants:
                     sessions.setdefault(DEFAULT_TENANT, self._session(held, DEFAULT_TENANT, effects, log))
                     synthetic = [*chain.from_iterable(told.values())]
