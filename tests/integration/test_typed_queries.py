@@ -1,10 +1,11 @@
-"""Queries written so that editors and strict type checkers understand them. Only what `col` returns is `Any`.
+"""Queries written so that editors and type checkers understand them. Only what `col` returns for objects is `Any`.
 
 mypy checks this file too. An ``ignore`` that it does not need is an error, so these prove that it finds the mistakes.
 """
 
 from collections.abc import AsyncIterator, Callable
-from typing import assert_type
+from datetime import UTC, datetime
+from typing import Any, assert_type, cast
 from uuid import UUID, uuid4
 
 import pytest
@@ -27,7 +28,7 @@ from pymarten import (
     fields,
     not_,
 )
-from pymarten.documents.expressions import Criterion
+from pymarten.documents.expressions import Criterion, DatePart
 from tests.database import MartenDatabases
 
 pytestmark = pytest.mark.asyncio(loop_scope="module")
@@ -60,6 +61,8 @@ class Customer(BaseModel):
     billing: Address | None = None
     payment: Card | Cash | None = None
     notes: list[str] | None = None
+    prices: dict[str, int] = {}
+    joined: datetime | None = None
     tags: list[str] = []
     lines: list[Line] = []
 
@@ -82,6 +85,8 @@ BOB = Customer(
     address=Address(city="Chennai"),
     payment=Cash(amount=5),
     notes=["late"],
+    prices={"tea": 3},
+    joined=datetime(2026, 5, 1, tzinfo=UTC),
 )
 CLEO = Customer(
     id=uuid4(),
@@ -131,6 +136,15 @@ async def session(store: DocumentStore) -> AsyncIterator[QuerySession]:
         (col(c.payment).is_not(None), "Bob"),
         (col(c.payment).is_type(Cash), "Bob"),
         (col(c.notes).is_(None), "Ann Cleo"),
+        (col(c.prices).has_key("tea"), "Bob"),
+        (col(c.prices)["tea"] > 2, "Bob"),
+        (col(c.prices).values().any(lambda price: price > 2), "Bob"),
+        (col(c.joined).year == 2026, "Bob"),
+        (col(c.age).between(25, 35), "Bob"),
+        (col(c.name).regexp_match("^B"), "Bob"),
+        (col(c.name).like("B%"), "Bob"),
+        (col(c.name).ilike("b%"), "Bob"),
+        (col(c.name).ngram_search("cle"), "Cleo"),
         (col(c.notes).is_not(None), "Bob"),
         (col(c.billing).city == "Delhi", "Cleo"),
         (col(c.tags).contains("vip"), "Ann"),
@@ -174,12 +188,26 @@ async def test_what_type_checkers_know() -> None:
     assert_type(c.address.city, str)
     assert_type(fields(StreamState).version, int)
     assert_type(fields(Event).sequence, int)
+    assert_type(col(c.lines)[0], Line)
+    assert_type(col(c.tags)[0], str)
+    assert_type(col(c.prices)["tea"], int)
+    assert_type(col(c.joined).year, DatePart)
+    mistakes: list[Callable[[], object]] = [
+        lambda: col(c.name).inn_(["Ann"]),  # type: ignore[attr-defined]
+        lambda: col(c.nickname).is_type(str),  # type: ignore[attr-defined]
+        lambda: col(c.joined).yaer,  # type: ignore[attr-defined]
+        lambda: col(c.tags).contians("vip"),  # type: ignore[attr-defined]
+        lambda: col(c.prices).has_kye("tea"),  # type: ignore[attr-defined]
+    ]
+    for wrong in mistakes:
+        with pytest.raises(AttributeError):
+            wrong()
     with pytest.raises(AttributeError, match="Customer has no field 'nmae'"):
         c.nmae  # type: ignore[attr-defined] # noqa: B018
     with pytest.raises(AttributeError, match="Address has no field 'town'"):
         c.address.town  # type: ignore[attr-defined] # noqa: B018
     with pytest.raises(AttributeError, match="Line has no field 'amount'"):
-        col(c.lines).any(lambda line: line.amount > 1)
+        col(c.lines).any(lambda line: line.amount > 1)  # type: ignore[attr-defined]
 
 
 @pytest.mark.parametrize(
@@ -229,6 +257,6 @@ async def test_what_python_cannot_decide(decide: Callable[[], bool]) -> None:
 
 async def test_is_only_compares_with_none() -> None:
     for field in (c.billing, c.payment, c.notes):
-        for compare in (col(field).is_, col(field).is_not):
+        for compare in (cast("Any", field).is_, cast("Any", field).is_not):
             with pytest.raises(TypeError, match="compare with None"):
                 compare(5)

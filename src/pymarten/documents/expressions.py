@@ -1052,7 +1052,7 @@ def _places(annotation: Any) -> tuple[Any, ...]:  # noqa: ANN401
     return args if get_origin(annotation) is tuple and Ellipsis not in args else ()
 
 
-class Items(_Collection):
+class Items[T = Any](_Collection):
     """A list in a document."""
 
     _source: Items | None = None
@@ -1086,7 +1086,7 @@ class Items(_Collection):
         """Whether the list holds nothing but these values."""
         return Condition("(CAST({} as jsonb) <@ {})", self.whole(), _Json(_values_of(values, "is_subset_of()")))
 
-    def any(self, condition: Callable[[Any], Criterion] | None = None) -> Condition | _Holds:
+    def any(self, condition: Callable[[T], Criterion] | None = None) -> Condition | _Holds:
         """Whether an item meets a condition, or without one, whether there are any items::
 
             o.lines.any(lambda line: (line.sku == "tea") & (line.quantity > 10))
@@ -1096,7 +1096,7 @@ class Items(_Collection):
         if condition is None:
             return Condition("(coalesce({}, 0) > 0)", self.length())
         alias = self._item_alias
-        wanted: Any = checked([condition(_member(alias, None, (), self._item))])[0]
+        wanted: Any = checked([condition(cast("T", _member(alias, None, (), self._item)))])[0]
         search = self._select("(EXISTS (SELECT 1 FROM {source} WHERE {{1}}))", lambda _: wanted)
         if type(self) is not Items or not _is_plain(self._path):
             return search
@@ -1114,15 +1114,15 @@ class Items(_Collection):
         holds = _Holds(self._alias, self._path, [part])
         return holds if is_enough else Condition("({} AND {})", holds, search)
 
-    def all(self, condition: Callable[[Any], Criterion]) -> Condition:
+    def all(self, condition: Callable[[T], Criterion]) -> Condition:
         """Whether every item meets a condition. This is true of an empty list."""
         return self._select("(NOT EXISTS (SELECT 1 FROM {source} WHERE ({{1}}) IS NOT TRUE))", condition)
 
-    def count(self, condition: Callable[[Any], Criterion]) -> Condition:
+    def count(self, condition: Callable[[T], Criterion]) -> Condition:
         """How many items meet a condition."""
         return self._select("(SELECT count(*) FROM {source} WHERE {{1}})", condition, sa.Integer())
 
-    def sum(self, value: Callable[[Any], Any] | None = None) -> Condition:
+    def sum(self, value: Callable[[T], Any] | None = None) -> Condition:
         """The sum of the items, or of a value of each::
 
             o.lines.sum(lambda line: line.quantity * line.price) > 100
@@ -1131,15 +1131,15 @@ class Items(_Collection):
         """
         return self._aggregate("coalesce(sum({{1}}), '0')", value)
 
-    def min(self, value: Callable[[Any], Any] | None = None) -> Condition:
+    def min(self, value: Callable[[T], Any] | None = None) -> Condition:
         """The smallest item, or value of an item."""
         return self._aggregate("min({{1}})", value)
 
-    def max(self, value: Callable[[Any], Any] | None = None) -> Condition:
+    def max(self, value: Callable[[T], Any] | None = None) -> Condition:
         """The largest item, or value of an item."""
         return self._aggregate("max({{1}})", value)
 
-    def average(self, value: Callable[[Any], Any] | None = None) -> Condition:
+    def average(self, value: Callable[[T], Any] | None = None) -> Condition:
         """The average of the items, or of a value of each."""
         return self._aggregate("avg({{1}})", value, sa.Float())
 
@@ -1167,13 +1167,13 @@ class Items(_Collection):
     def length(self) -> sa.ColumnElement[int]:
         return Condition("jsonb_array_length({})", sa.cast(self.whole(), JSONB), sql_type=sa.Integer())
 
-    def __getitem__(self, position: int) -> Any:  # noqa: ANN401
+    def __getitem__(self, position: int) -> T:
         if position < 0:
             raise ConfigurationError("positions in a list start at 0")
         if self._places and position >= len(self._places):
             raise ConfigurationError(f"this has only {len(self._places)} items")
         item = self._places[position] if self._places else self._item
-        return _member(self._alias, None, (*self._path, _Step(position, is_position=True)), item)
+        return cast("T", _member(self._alias, None, (*self._path, _Step(position, is_position=True)), item))
 
     def whole(self) -> Field:
         return Field(self._alias, None, self._path, str, big=False)
@@ -1204,7 +1204,7 @@ class Items(_Collection):
         return item
 
 
-class Entries(_Collection):
+class Entries[K = Any, V = Any](_Collection):
     """A dictionary in a document."""
 
     _source: Items | None = None
@@ -1216,8 +1216,8 @@ class Entries(_Collection):
         self.declared = annotation if declared is None else declared
         """The type that the model has, such as ``Mapping[str, int] | None``."""
 
-    def __getitem__(self, key: object) -> Any:  # noqa: ANN401
-        return _member(self._alias, None, (*self._path, _Step(key)), get_args(self.annotation)[1])
+    def __getitem__(self, key: object) -> V:
+        return cast("V", _member(self._alias, None, (*self._path, _Step(key)), get_args(self.annotation)[1]))
 
     def any(self) -> Condition | _Holds:
         """Whether there are any entries."""
@@ -1227,14 +1227,14 @@ class Entries(_Collection):
         """The number of entries."""
         return self.values().length()
 
-    def keys(self) -> Items:
+    def keys(self) -> Items[K]:
         """All keys, to use like a list::
 
         fields(Order).prices.keys().any(lambda name: name.startswith("extra"))
         """
         return _Keys(self)
 
-    def values(self) -> Items:
+    def values(self) -> Items[V]:
         """All values, to use like a list::
 
         fields(Order).prices.values().sum() > 100

@@ -145,7 +145,8 @@ and `is None` do not work here, and raise an error. The rest has the names of SQ
 | Reach into an object | `c.address.city`, or `col(c.address).city` if the address can be `None` |
 
 `col(field)`, as in SQLModel, is the field itself. Type checkers and editors take `c.city` for a `str`, and `col` tells them
-to allow all that queries can do with it. Without a type checker, `c.city.in_([...])` does the same.
+what else queries can do with it, so that they suggest it and find typos. Only for objects do they allow anything. Without a
+type checker, `c.city.in_([...])` does the same.
 
 Comparisons with null follow SQL, as in .NET: `c.city != "Pune"` does not find customers without a city.
 

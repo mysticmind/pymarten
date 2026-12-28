@@ -9,16 +9,42 @@ SQLAlchemy, and `col` for the rest, as in SQLModel::
 """
 
 import re
-from collections.abc import Iterable
-from typing import Any, cast
+from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Set as AbstractSet
+from datetime import date, time, timedelta
+from decimal import Decimal
+from enum import Enum
+from typing import TYPE_CHECKING, Any, cast, overload
+from uuid import UUID
 
 import sqlalchemy as sa
 from pydantic import BaseModel
 
-from pymarten.documents.expressions import DOCUMENT, EACH, Criterion, Fields, Items, checked
+from pymarten.documents.expressions import DOCUMENT, EACH, Criterion, Entries, Fields, Items, checked
 from pymarten.errors import ConfigurationError
 from pymarten.events.expressions import RECORDS
 from pymarten.events.model import Event, StreamState
+
+if TYPE_CHECKING:
+    from pymarten.documents.expressions import DatePart, NgramMatch
+
+    class Value[T](sa.SQLColumnExpression[T]):
+        """What type checkers take a `Field` for. SQLAlchemy's `ColumnElement` has any attribute for them."""
+
+        def ngram_search(self, text: str) -> NgramMatch: ...
+
+    class MomentValue[T](Value[T]):
+        """What type checkers take a `Moment` for."""
+
+        year: DatePart
+        month: DatePart
+        day: DatePart
+        hour: DatePart
+        minute: DatePart
+        second: DatePart
+
+
+type _Simple = str | bytes | int | float | Decimal | UUID | Enum | timedelta
 
 
 def fields[M: BaseModel | Event[Any] | StreamState](model: type[M], *, alias: str | None = None) -> M:
@@ -38,8 +64,21 @@ def fields[M: BaseModel | Event[Any] | StreamState](model: type[M], *, alias: st
     return cast("M", Fields(alias or DOCUMENT, document, (), document))
 
 
-def col(field: object) -> Any:  # noqa: ANN401
-    """The same field, for type checkers that should allow everything that a query can do with it::
+# `None` fits all of these, and a `str` is a sequence too. The first one that fits counts.
+@overload
+def col[M: BaseModel](field: M | None) -> Any: ...  # noqa: ANN401
+@overload
+def col[T: date | time](field: T | None) -> MomentValue[T]: ...  # type: ignore[overload-overlap]
+@overload
+def col[T: _Simple](field: T | None) -> Value[T]: ...  # type: ignore[overload-overlap]
+@overload
+def col[K, V](field: Mapping[K, V] | None) -> Entries[K, V]: ...  # type: ignore[overload-overlap]
+@overload
+def col[T](field: Sequence[T] | AbstractSet[T] | None) -> Items[T]: ...
+@overload
+def col(field: object) -> Any: ...  # noqa: ANN401
+def col(field: object) -> Any:
+    """The same field, for editors and type checkers that should know what a query can do with it::
 
     col(c.city).in_(["Pune", "Chennai"])
     col(c.address).city == "Pune"  # when `address` can be `None`
