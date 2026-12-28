@@ -1,11 +1,13 @@
 """Queries for documents."""
 
-from collections.abc import Callable, Iterable, Sequence
+import json
+from collections.abc import AsyncGenerator, Callable, Iterable, Sequence
+from contextlib import aclosing
 from dataclasses import dataclass, replace
-from datetime import datetime
+from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import Any, Self, cast, override
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import sqlalchemy as sa
 from psycopg import sql
@@ -17,6 +19,7 @@ from sqlalchemy.sql import functions, operators
 from pymarten.connection import SessionConnection
 from pymarten.documents.expressions import (
     DOCUMENT,
+    Cases,
     Contents,
     Entries,
     Field,
@@ -31,6 +34,7 @@ from pymarten.documents.expressions import (
 )
 from pymarten.documents.indexes import VectorDistance
 from pymarten.documents.mapping import BINARY_COLUMN, DocumentMapping
+from pymarten.documents.paging import CursorPage, SeekOrder
 from pymarten.documents.search import TextMatch
 from pymarten.documents.storage import DocumentId, DocumentStorage
 from pymarten.documents.table import DocumentTable
@@ -38,9 +42,10 @@ from pymarten.documents.tracking import Tracker
 from pymarten.documents.vectors import HybridMatch, VectorMatch, distance_to, fuse, scan_settings
 from pymarten.errors import ConfigurationError, MultipleDocumentsError, NoDocumentError
 from pymarten.metadata import Metadata
+from pymarten.naming import json_name
 from pymarten.options import DEFAULT_TENANT, StoreOptions
 
-type Selection = sa.ColumnElement[Any] | Fields | Items | Entries
+type Selection = sa.ColumnElement[Any] | Fields | Items | Entries | Cases
 
 
 @dataclass(frozen=True, slots=True)
@@ -126,6 +131,13 @@ class Reader:
             await cursor.execute(table.load, {"ids": ids, "tenant": self.tenant_id})
             return [*known, *(self.read(table, row) for row in await cursor.fetchall())]
 
+    async def load_json(self, model: type[BaseModel], document_id: DocumentId) -> str | None:
+        table = await self.table_of_tenant(model)
+        async with self.connection() as connection, connection.cursor(row_factory=scalar_row) as cursor:
+            await cursor.execute(table.load, {"ids": [document_id], "tenant": self.tenant_id})
+            found: str | None = await cursor.fetchone()
+            return found
+
     async def find_deleted(self, model: type[BaseModel], ids: Sequence[DocumentId]) -> set[DocumentId]:
         """Which of these documents are soft-deleted."""
         table = await self.table_of_tenant(model)
@@ -163,6 +175,31 @@ class Reader:
                 await cursor.execute(*self.compile(settings, contents))
             await cursor.execute(query, values)
             return await cursor.fetchall()
+
+    async def stream(
+        self, statement: sa.ClauseElement, contents: Contents, settings: sa.ClauseElement | None, size: int
+    ) -> AsyncGenerator[list[tuple[Any, ...]]]:
+        """Like `fetch`, but this many rows at a time."""
+        if self.connection.is_batching:
+            raise ConfigurationError("a batch cannot contain a stream")
+        query, values = self.compile(statement, contents)
+        async with self.connection() as connection:
+            if settings is not None:
+                await connection.execute(*self.compile(settings, contents))
+            async with connection.cursor(f"marten_{uuid4().hex}", row_factory=tuple_row) as cursor:
+                await cursor.execute(query, values)
+                while rows := await cursor.fetchmany(size):
+                    yield rows
+
+    async def explain(
+        self, statement: sa.ClauseElement, contents: Contents, settings: sa.ClauseElement | None, options: str
+    ) -> str:
+        query, values = self.compile(statement, contents)
+        async with self.connection() as connection, connection.cursor(row_factory=scalar_row) as cursor:
+            if settings is not None:
+                await cursor.execute(*self.compile(settings, contents))
+            await cursor.execute(sql.SQL("explain ({}) {}").format(sql.SQL(options), query), values)
+            return "\n".join(await cursor.fetchall())
 
 
 def check_tenant(options: StoreOptions, mapping: DocumentMapping[Any], tenant_id: str) -> None:
@@ -285,6 +322,7 @@ class BaseQuery[T]:
         self._tenants = (reader.tenant_id,) if reader.scope is None else reader.scope.tenants
         self._settings: sa.ClauseElement | None = None
         """What to do in the same transaction before the query."""
+        self._as_json = False
 
     def _with(self, **changes: object) -> Self:
         query = object.__new__(type(self))
@@ -380,6 +418,23 @@ class BaseQuery[T]:
         rows = await self._reader.of_tenants(self._tenants).fetch(statement, source.contents, self._settings)
         return await self._read_all(source, rows)
 
+    async def stream(self, batch_size: int = 1000) -> AsyncGenerator[T]:
+        """Every result, while more are still being read, so that not all of them have to be in memory::
+
+            async for order in session.query(Order).stream():
+                ...
+
+        This uses a connection until the loop ends. If you leave it early, wrap the stream in `contextlib.aclosing`, or
+        the connection is only free once Python has cleaned up.
+        """
+        source = await self._open()
+        statement = self._ordered()._statement(source, self._columns(source))
+        reader = self._reader.of_tenants(self._tenants)
+        async with aclosing(reader.stream(statement, source.contents, self._settings, batch_size)) as batches:
+            async for rows in batches:
+                for result in await self._read_all(source, rows):
+                    yield result
+
     async def to_page(self, number: int, size: int) -> Page[T]:
         """One page of the results, starting at 1, and the number of results in total."""
         if number < 1 or size < 1:
@@ -434,7 +489,10 @@ class BaseQuery[T]:
 
     async def sum(self, value: sa.ColumnElement[Any]) -> Any:  # noqa: ANN401
         """The sum of a value, which is 0 if there are no results."""
-        return await self._aggregate(value, sa.func.coalesce(sa.func.sum(sa.column("value")), 0))
+        total = await self._aggregate(value, sa.func.sum(sa.column("value")))
+        if total is None:
+            return timedelta() if isinstance(value.type, sa.Interval) else 0
+        return total
 
     async def min(self, value: sa.ColumnElement[Any]) -> Any:  # noqa: ANN401
         """The lowest value, or `None` if there is none."""
@@ -454,6 +512,13 @@ class BaseQuery[T]:
         source = await self._open()
         query, _ = self._reader.compile(self._ordered()._statement(source, self._columns(source)), source.contents)
         return query.as_string()
+
+    async def explain(self, *, analyze: bool = False) -> str:
+        """How PostgreSQL finds what `to_list` returns. With `analyze`, it does so, and tells what that took."""
+        source = await self._open()
+        statement = self._ordered()._statement(source, self._columns(source))
+        options = "analyze, buffers" if analyze else "costs"
+        return await self._reader.of_tenants(self._tenants).explain(statement, source.contents, self._settings, options)
 
     # How it works
 
@@ -535,7 +600,7 @@ class BaseQuery[T]:
             return [column for value in self._selection for column in self._parts(source, value)[0]]
         if self._groups:
             raise ConfigurationError("call select() after group_by(), because groups are not documents")
-        return source.columns
+        return [sa.literal_column(f"{DOCUMENT}.data::text")] if self._as_json else source.columns
 
     def _parts(
         self, source: Source, value: Selection
@@ -550,33 +615,45 @@ class BaseQuery[T]:
                     return _document(self._document_reader, joined.table, joined.join.alias)
             if root == (DOCUMENT, self._model):
                 return source.columns, source.read
-        column = whole(value) if isinstance(value, Fields | Items | Entries) else value
+        column = whole(value) if isinstance(value, Fields | Items | Entries | Cases) else value
         return [column], lambda row: self._convert(value, row[0])
 
     def _read(self, source: Source, row: tuple[Any, ...]) -> Any:  # noqa: ANN401
         if not self._selection:
-            return source.read(row)
+            return row[0] if self._as_json else source.read(row)
         values, position = [], 0
         for value in self._selection:
             columns, read = self._parts(source, value)
             values.append(read(row[position : position + len(columns)]))
             position += len(columns)
+        if self._as_json:
+            return self._write_json(values)
         if self._factory:
             factory, names = self._factory
             return factory(**dict(zip(names, values, strict=True)))
         return values[0] if len(values) == 1 else tuple(values)
 
+    def _write_json(self, values: list[Any]) -> str:
+        serializer = self._reader.storage.serializer
+        if self._factory:
+            casing = self._reader.storage.options.json.casing
+            names = (json_name(name, casing) for name in self._factory[1])
+            return serializer.dumps(dict(zip(names, values, strict=True)))
+        return serializer.dumps(values[0] if len(values) == 1 else values)
+
     def _convert(self, selected: Selection, value: Any) -> Any:  # noqa: ANN401
         if value is None:
             return None
         serializer = self._reader.storage.serializer
-        if isinstance(selected, Fields | Items | Entries):
+        if isinstance(selected, Fields | Items | Entries | Cases):
             return serializer.load_value(annotation_of(selected), value)
         if isinstance(selected, sa.Label):
             return self._convert(selected.element, value)
         if isinstance(selected, Field):
             return serializer.read_column(selected.declared, value)
         function = selected.func if isinstance(selected, sa.FunctionFilter) else selected
+        if isinstance(function, functions.coalesce):
+            return next((self._convert(each, value) for each in function.clauses if isinstance(each, Field)), value)
         if isinstance(function, functions.min | functions.max | functions.sum):
             [argument] = function.clauses
             if isinstance(argument, Field) and not isinstance(function, functions.sum):
@@ -649,6 +726,49 @@ class Query[T](BaseQuery[T]):
     def _of_page(self) -> Self:
         return self.from_self()
 
+    def json(self) -> JsonResults:
+        """The results as JSON text. Whole documents are returned as they are stored, without making objects of them::
+
+        await session.query(Order).where(o.total > 100).json().to_text()
+        """
+        return JsonResults(cast("Query[str]", self._with(_as_json=True)))
+
+    async def page_after(self, cursor: str | None, size: int) -> CursorPage[T]:
+        """The results after those of another page, or the first ones without a cursor::
+
+            query = session.query(Order).order_by(o.placed_at.desc(), o.id)
+            page = await query.page_after(None, size=50)
+            page = await query.page_after(page.next_cursor, size=50)
+
+        The order has to end with the id. Unlike `to_page`, this does not have to read all that comes before, and
+        nothing is repeated or left out if documents are added meanwhile. A cursor that does not fit is a `ValueError`.
+        """
+        if size < 1:
+            raise ValueError("a page needs a size of at least 1")
+        self._require_unpaged("page_after")
+        if self._joins or self._distinct or self._distinct_on or self._groups:
+            raise ConfigurationError("page_after() cannot be used with join(), group_by() or distinct()")
+        if self._mapping.conjoined and (self._tenants is None or len(self._tenants) != 1):
+            raise ConfigurationError("page_after() looks at one tenant only, because two can have the same ids")
+        order, serializer = SeekOrder(self._order, self._mapping.id_field), self._reader.storage.serializer
+        source = await self._open()
+        columns = [*self._columns(source), *order.columns]
+        parts: Sequence[Predicate | None] = [None]
+        if cursor is not None:
+            parts = order.parts_after(order.read(cursor, serializer))
+        rows: list[tuple[Any, ...]] = []
+        for part in parts:
+            if (missing := size + 1 - len(rows)) > 0:
+                query = (self if part is None else self.where(part)).limit(missing)
+                statement = query._statement(source, columns)
+                rows += await self._reader.of_tenants(self._tenants).fetch(statement, source.contents)
+        width, has_more = len(order.columns), len(rows) > size
+        rows = rows[:size]
+        return CursorPage(
+            items=await self._read_all(source, [row[:-width] for row in rows]),
+            next_cursor=order.write(rows[-1][-width:], serializer) if has_more else None,
+        )
+
     def join(self, other: type[BaseModel] | Fields | Selection, *on: Predicate) -> Self:
         """Combine each document with every document of another type for which all of these conditions are met::
 
@@ -667,9 +787,9 @@ class Query[T](BaseQuery[T]):
 
     def _joining(self, other: type[BaseModel] | Fields | Selection, on: tuple[Predicate, ...], *, outer: bool) -> Self:
         self._require_unpaged("join")
-        items = other._source if isinstance(other, Field | Fields | Items | Entries) else None
+        items = other._source if isinstance(other, Field | Fields | Items | Entries | Cases) else None
         if items is not None:
-            alias = alias_of(cast("Field | Fields | Items | Entries", other))
+            alias = alias_of(cast("Field | Fields | Items | Entries | Cases", other))
             if alias in {join.alias for join in self._joins}:
                 raise ConfigurationError(
                     "this list is in the query already; give it another name: each(..., alias=...)"
@@ -894,6 +1014,57 @@ class Query[T](BaseQuery[T]):
     def _require_tenants(self) -> None:
         if not self._mapping.conjoined:
             raise ConfigurationError(f"{self._model.__name__} is not multi-tenant")
+
+
+class JsonResults:
+    """What a query finds, as JSON text. Selected values are written as in documents, and those of `select_as` as an
+    object with their names.
+    """
+
+    def __init__(self, query: Query[str]) -> None:
+        self._query = query
+
+    async def to_text(self) -> str:
+        """All results, as one array."""
+        return f"[{','.join(await self._query.to_list())}]"
+
+    async def first(self) -> str | None:
+        """The first result, or `None` if there is none."""
+        return await self._query.first()
+
+    async def one(self) -> str:
+        """The only result. Fails if there is none, or more than one."""
+        return await self._query.one()
+
+    async def one_or_none(self) -> str | None:
+        """The only result, or `None` if there is none. Fails if there is more than one."""
+        return await self._query.one_or_none()
+
+    async def stream(self, batch_size: int = 1000) -> AsyncGenerator[bytes]:
+        """The array of `to_text`, in parts, for the response of a web server or a file. See `Query.stream`."""
+        start = "["
+        async with aclosing(self._query.stream(batch_size)) as items:
+            async for item in items:
+                yield f"{start}{item}".encode()
+                start = ","
+        yield b"[]" if start == "[" else b"]"
+
+    async def to_page(self, number: int, size: int) -> str:
+        """One page, starting at 1, as an object that also tells how many there are. .NET writes the same."""
+        page = await self._query.to_page(number, size)
+        about = {
+            "pageNumber": number,
+            "pageSize": size,
+            "totalItemCount": page.total,
+            "pageCount": page.page_count,
+            "hasNextPage": number < page.page_count,
+            "hasPreviousPage": number > 1,
+        }
+        return f'{json.dumps(about, separators=(",", ":"))[:-1]},"items":[{",".join(page.items)}]}}'
+
+    async def page_after(self, cursor: str | None, size: int) -> CursorPage[str]:
+        """The results after those of another page, each as JSON. See `Query.page_after`."""
+        return await self._query.page_after(cursor, size)
 
 
 def _join_items(join: _ItemJoin) -> _JoinedItems:

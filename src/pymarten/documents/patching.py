@@ -14,6 +14,7 @@ from sqlalchemy.sql.elements import BooleanClauseList, False_, Grouping, Null, T
 
 from pymarten.documents.expressions import (
     DOCUMENT,
+    Cases,
     DictionaryKey,
     Entries,
     Field,
@@ -62,7 +63,7 @@ class Patch[T]:
 
     def set(self, part: Part, value: object) -> Self:
         """Give a field another value. A name can also be that of a property that is not stored yet."""
-        if isinstance(part, Field | Fields | Items | Entries) and value is not None:
+        if isinstance(part, Field | Fields | Items | Entries | Cases) and value is not None:
             value = _valid(part.declared if isinstance(part, Field) else annotation_of(part), value)
         return self._add("set", part, value=value)
 
@@ -173,7 +174,7 @@ class Patch[T]:
     def _path(self, part: Part) -> list[str]:
         if isinstance(part, str):
             names = part.split(".")
-        elif isinstance(part, Field | Fields | Items | Entries):
+        elif isinstance(part, Field | Fields | Items | Entries | Cases):
             field = part if isinstance(part, Field) else whole(part)
             if not field.path:
                 raise ConfigurationError("name a part of the document, not all of it")
@@ -181,6 +182,8 @@ class Patch[T]:
             if owner is None or not self._mapping.has_fields_of(owner):
                 known = self._mapping.model.__name__
                 raise ConfigurationError(f"a patch for {known} cannot use a field of {owner and owner.__name__}")
+            if any(step.union is not None for step in field.path):
+                raise ConfigurationError("replace a value that has one of several types as a whole")
             names = [str(step.stored(self._serializer)) for step in field.path]
             if any("." in name for name in names):
                 raise ConfigurationError(f"{names} has a dot in a key, which Marten's functions cannot find")

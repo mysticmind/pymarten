@@ -12,7 +12,8 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from enum import Enum
-from typing import Any, cast, get_args, get_origin, override
+from types import UnionType
+from typing import Any, Union, cast, get_args, get_origin, override
 from uuid import UUID
 
 import sqlalchemy as sa
@@ -23,6 +24,7 @@ from sqlalchemy.engine.interfaces import Dialect
 from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.sql.compiler import SQLCompiler
 
+from pymarten.documents.cases import cases_of, is_case
 from pymarten.documents.mapping import DocumentMapping, field_type, plain, unwrap, value_type_of
 from pymarten.errors import ConfigurationError, SerializationError
 from pymarten.metadata import Metadata
@@ -159,6 +161,8 @@ class _Step:
     key: object
     model: type[BaseModel] | None = None
     is_position: bool = False
+    union: Any = None
+    """If this is no step, but tells that the value is of the type that is the key: the union that has this type."""
 
     def stored(self, serializer: JsonSerializer) -> str | int:
         if self.model:
@@ -166,7 +170,7 @@ class _Step:
         return cast("int", self.key) if self.is_position else serializer.key_text(self.key)
 
 
-type DictionaryKey = str | int | UUID | date | RootModel[Any]
+type DictionaryKey = str | int | UUID | date | Enum | RootModel[Any]
 
 type _Path = tuple[_Step, ...]
 
@@ -181,10 +185,14 @@ def _quote(key: str | int) -> str:
 def _json_text(alias: str | None, path: _Path, serializer: JsonSerializer, column: str = "data") -> str:
     """The text of a JSON value, as Marten writes it: ``d.data -> 'Address' ->> 'City'``."""
     data = f"{alias}.{column}" if alias else column
-    if not path:
-        return f"{data} #>> '{{}}'"
-    *parents, last = (_quote(step.stored(serializer)) for step in path)
-    return "".join([data, *(f" -> {parent}" for parent in parents), f" ->> {last}"])
+    tests, last = [], ""
+    for step in path:
+        if step.union is None:
+            data, last = f"{data}{last and f' -> {last}'}", _quote(step.stored(serializer))
+        else:
+            tests.append(is_case(step.union, step.key, f"({data}{last and f' -> {last}'})", serializer))
+    text = f"{data} ->> {last}" if last else f"{data} #>> '{{}}'"
+    return f"CASE WHEN {' AND '.join(tests)} THEN {text} END" if tests else text
 
 
 def field_sql(mapping: DocumentMapping[Any], field: str, serializer: JsonSerializer, schema: str) -> str:
@@ -503,9 +511,11 @@ class Field(Expression):
 
     @override
     def in_(self, other: Any) -> Any:
-        """Whether the value is one of those given."""
-        values = sa.bindparam(None, [self._same_type(value) for value in other], ARRAY(self.type), unique=True)
-        return Condition("({} = ANY ({}))", self, values)
+        """Whether the value is one of those given, which can include `None`."""
+        options = list(other)
+        given = [self._same_type(value) for value in options if value is not None]
+        found = Condition("({} = ANY ({}))", self, sa.bindparam(None, given, ARRAY(self.type), unique=True))
+        return found if len(given) == len(options) else Condition("({} OR {} IS NULL)", found, self)
 
     def _same_type(self, value: object) -> object:
         """psycopg wants all numbers of a list to have the same type."""
@@ -587,31 +597,76 @@ class Moment(Field):
 
 
 class _Holds(Expression):
-    """Whether a list in a document holds a value. Marten writes this so that a GIN index can answer it."""
+    """Whether a list in a document holds some values. Marten writes this so that a GIN index can answer it."""
 
     inherit_cache = False
     type = sa.Boolean()
 
-    def __init__(self, alias: str, path: _Path, value: object) -> None:
+    def __init__(self, alias: str, path: _Path, values: list[object]) -> None:
         self._alias = alias
         self._path = path
-        self._value = value
+        self._values = values
 
     @override
     def write(self, compiler: SQLCompiler, **kw: Any) -> str:
         serializer = dialect_of(compiler).serializer
-        value: object = [self._value]
+        value: object = self._values
         for step in reversed(self._path):
-            key = step.stored(serializer)
-            if isinstance(key, int):
-                raise ConfigurationError("contains() cannot be used inside a position of a list")
-            value = {key: value}
+            value = {step.stored(serializer): value}
         alias, _ = locate(self._alias, self._path[0].model if self._path else None, kw.get("contents"))
         text = compiler.process(sa.bindparam(None, serializer.dumps(value), sa.Text(), unique=True), **kw)
         return f"({alias}.data @> CAST({text} as jsonb))"
 
 
-class Items:
+class _Json(Expression):
+    """A value, as it is stored within a document."""
+
+    inherit_cache = False
+
+    def __init__(self, value: object) -> None:
+        self._value = value
+
+    @override
+    def write(self, compiler: SQLCompiler, **kw: Any) -> str:
+        text = dialect_of(compiler).serializer.dumps(self._value)
+        return f"CAST({compiler.process(sa.bindparam(None, text, sa.Text(), unique=True), **kw)} as jsonb)"
+
+
+class _Key(Expression):
+    """The key of a dictionary, as it is stored."""
+
+    inherit_cache = False
+
+    def __init__(self, key: object) -> None:
+        self._key = key
+
+    @override
+    def write(self, compiler: SQLCompiler, **kw: Any) -> str:
+        text = dialect_of(compiler).serializer.key_text(self._key)
+        return compiler.process(sa.bindparam(None, text, sa.Text(), unique=True), **kw)
+
+
+class _Collection:
+    """What lists and dictionaries have in common."""
+
+    def whole(self) -> Field:
+        raise NotImplementedError
+
+    def __eq__(self, other: object) -> Any:  # noqa: ANN401
+        """Whether all that is stored is the same."""
+        if other is None:
+            return self.whole().is_(None)
+        return Condition("(CAST({} as jsonb) = {})", self.whole(), _Json(other))
+
+    def __ne__(self, other: object) -> Any:  # noqa: ANN401
+        if other is None:
+            return self.whole().is_not(None)
+        return Condition("(CAST({} as jsonb) <> {})", self.whole(), _Json(other))
+
+    __hash__ = object.__hash__
+
+
+class Items(_Collection):
     """A list in a document."""
 
     _source: Items | None = None
@@ -624,7 +679,18 @@ class Items:
 
     def contains(self, value: object) -> Condition | _Holds:
         """Whether the list holds this value."""
-        return _Holds(self._alias, self._path, value)
+        return self.contains_all([value])
+
+    def contains_all(self, values: Iterable[object]) -> Condition | _Holds:
+        """Whether the list holds each of these values."""
+        values = list(values)
+        if any(step.is_position or step.union is not None for step in self._path):
+            return Condition("(CAST({} as jsonb) @> {})", self.whole(), _Json(values))
+        return _Holds(self._alias, self._path, values)
+
+    def is_subset_of(self, values: Iterable[object]) -> Condition:
+        """Whether the list holds nothing but these values."""
+        return Condition("(CAST({} as jsonb) <@ {})", self.whole(), _Json(list(values)))
 
     def any(self, condition: Callable[[Any], Predicate] | None = None) -> Condition:
         """Whether an item meets a condition, or without one, whether there are any items::
@@ -668,13 +734,14 @@ class Items:
         if alias is None:
             model = self._path[0].model if self._path else None
             names = [model.__name__] if model else [self._alias.removeprefix(EACH)]
-            alias = re.sub(r"\W+", "_", "_".join([*names, *(str(step.key) for step in self._path)])).lower()
+            keys = (str(step.key) for step in self._path if step.union is None)
+            alias = re.sub(r"\W+", "_", "_".join([*names, *keys])).lower()
         item = _member(f"{EACH}{alias}", None, (), self._item)
         item._source = self
         return item
 
 
-class Entries:
+class Entries(_Collection):
     """A dictionary in a document."""
 
     _source: Items | None = None
@@ -689,7 +756,7 @@ class Entries:
 
     def has_key(self, key: DictionaryKey) -> Condition:
         """Whether the dictionary has this key."""
-        return Condition("jsonb_exists(CAST({} as jsonb), {})", self.whole(), sa.literal(str(plain(key)), sa.Text()))
+        return Condition("jsonb_exists(CAST({} as jsonb), {})", self.whole(), _Key(key))
 
     def whole(self) -> Field:
         return Field(self._alias, None, self._path, str, big=False)
@@ -708,6 +775,8 @@ class Fields:
         self._source: Items | None = None
 
     def __getattr__(self, name: str) -> Any:  # noqa: ANN401
+        if computed := self._model.model_computed_fields.get(name):
+            return _member(self._alias, self._root, (*self._path, _Step(name, self._model)), computed.return_type)
         if name not in self._model.model_fields:
             raise AttributeError(f"{self._model.__name__} has no field {name!r}")
         info = self._model.model_fields[name]
@@ -729,11 +798,76 @@ def _check_none(value: object) -> None:
         raise TypeError("a nested object can only be compared to None; compare its fields instead")
 
 
-def whole(value: Fields | Items | Entries) -> Field:
+class Cases:
+    """A field that has one of several types. Look at one of them for conditions, an order or a value::
+
+    i = fields(Invoice)
+    session.query(Invoice).where(i.payment.is_type(Card))
+    session.query(Invoice).where(i.payment.as_type(Cash).amount > 50).order_by(i.payment.as_type(Cash).amount)
+
+    What the JSON looks like tells the types apart. Give models a field with a `Literal` type if theirs is alike.
+    """
+
+    _source: Items | None = None
+
+    def __init__(self, alias: str, root: type[BaseModel] | None, path: _Path, annotation: Any) -> None:  # noqa: ANN401
+        self._alias = alias
+        self._root = root
+        self._path = path
+        self.annotation = annotation
+
+    def is_type(self, case: Any) -> Condition:  # noqa: ANN401
+        """Whether it has this type. If there is no value, it has none."""
+        return Condition("({} IS NOT NULL)", whole(self.as_type(case)))
+
+    def as_type(self, case: Any) -> Any:  # noqa: ANN401
+        """The value as one of the types. Where it has another type, this and all fields of it are null."""
+        chosen, _ = unwrap(case)
+        if chosen not in (known := cases_of(self.annotation)):
+            names = ", ".join(getattr(each, "__name__", str(each)) for each in known)
+            raise ConfigurationError(f"{getattr(case, '__name__', case)} is not one of the types {names}")
+        return _member(self._alias, self._root, (*self._path, _Step(chosen, union=self.annotation)), case)
+
+    def __eq__(self, other: object) -> Any:  # noqa: ANN401
+        self._check(other)
+        return self.whole().is_(None)
+
+    def __ne__(self, other: object) -> Any:  # noqa: ANN401
+        self._check(other)
+        return self.whole().is_not(None)
+
+    __hash__ = object.__hash__
+
+    def _check(self, other: object) -> None:
+        if other is not None:
+            raise TypeError("use as_type() to compare a field that has one of several types")
+
+    def whole(self) -> Field:
+        return _JsonField(self._alias, self._root, self._path, str, big=False)
+
+
+class _JsonField(Field):
+    """A value as JSON, in which a text differs from a number."""
+
+    inherit_cache = False
+
+    @override
+    def text(self, compiler: SQLCompiler, **kw: Any) -> str:
+        return f"CASE WHEN {super().text(compiler, **kw)} IS NOT NULL THEN {self._json(compiler, **kw)} END"
+
+    def _json(self, compiler: SQLCompiler, **kw: Any) -> str:  # noqa: ANN401
+        alias, _ = locate(self._alias, self._path[0].model if self._path else self._root, kw.get("contents"))
+        steps = (step for step in self._path if step.union is None)
+        serializer = dialect_of(compiler).serializer
+        keys = (_quote(step.stored(serializer)) for step in steps)
+        return "".join(["(", f"{alias}.data", *(f" -> {key}" for key in keys), ")::text"]).replace("%", "%%")
+
+
+def whole(value: Any) -> Field:  # noqa: ANN401
     """The JSON of an object, list or dictionary."""
     if isinstance(value, Fields):
         return Field(value._alias, None if value._path else value._root, value._path, str, big=False)
-    return value.whole()
+    return value if isinstance(value, Field) else value.whole()
 
 
 def item_of(value: Items) -> Any:  # noqa: ANN401
@@ -748,11 +882,11 @@ def root_of(value: object) -> tuple[str, type[BaseModel]] | None:
     return None
 
 
-def alias_of(value: Field | Fields | Items | Entries) -> str:
+def alias_of(value: Field | Fields | Items | Entries | Cases) -> str:
     return value._alias
 
 
-def annotation_of(value: Fields | Items | Entries) -> Any:  # noqa: ANN401
+def annotation_of(value: Fields | Items | Entries | Cases) -> Any:  # noqa: ANN401
     return value._model if isinstance(value, Fields) else value.annotation
 
 
@@ -762,7 +896,7 @@ def _member(
     path: _Path,
     annotation: Any,  # noqa: ANN401
     metadata: Iterable[Any] = (),
-) -> Field | Items | Entries | Fields:
+) -> Field | Items | Entries | Fields | Cases:
     python_type, big = unwrap(annotation, metadata)
     origin, args = get_origin(python_type), get_args(python_type)
     if isinstance(python_type, type) and issubclass(python_type, BaseModel):
@@ -771,6 +905,8 @@ def _member(
         return Items(alias, path, args[0])
     if origin is dict:
         return Entries(alias, path, python_type)
+    if origin in (Union, UnionType):
+        return Cases(alias, root, path, python_type)
     is_moment = isinstance(python_type, type) and issubclass(python_type, date | time)
     return (Moment if is_moment else Field)(
         alias, root, path, python_type, big=big, value_type=value_type_of(annotation)

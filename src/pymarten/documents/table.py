@@ -12,7 +12,7 @@ from psycopg import AsyncConnection, sql
 
 from pymarten.documents.expressions import DOCUMENT, column_type, value_sql
 from pymarten.documents.index_sql import index_statements
-from pymarten.documents.indexes import VectorIndex
+from pymarten.documents.indexes import SpatialIndex, VectorIndex
 from pymarten.documents.mapping import (
     BINARY_COLUMN,
     ROOT_TYPE,
@@ -181,8 +181,11 @@ def document_table(
         },
         ignored_indexes=mapping.ignored_indexes,
         references=references,
-        extensions=frozenset({"vector"} if any(isinstance(i, VectorIndex) for i in mapping.indexes) else ()),
+        extensions=frozenset(_EXTENSIONS[type(index)] for index in mapping.indexes if type(index) in _EXTENSIONS),
     )
+
+
+_EXTENSIONS: dict[type, str] = {VectorIndex: "vector", SpatialIndex: "postgis"}
 
 
 def key_of(mapping: DocumentMapping[Any]) -> tuple[str, ...]:

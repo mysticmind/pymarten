@@ -8,15 +8,16 @@ meaning is clear, and leaves validation to Pydantic.
 import base64
 import json
 import re
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from enum import Enum
+from functools import cache
 from types import UnionType
-from typing import Annotated, Any, NewType, TypeAliasType, Union, get_args, get_origin
+from typing import Annotated, Any, Literal, NewType, TypeAliasType, Union, get_args, get_origin
 from uuid import UUID
 
-from pydantic import BaseModel, RootModel, TypeAdapter, ValidationError
+from pydantic import BaseModel, PlainSerializer, RootModel, TypeAdapter, ValidationError, WrapSerializer
 
 from pymarten.errors import SerializationError
 from pymarten.naming import json_name, pascal
@@ -51,7 +52,36 @@ def parse_timespan(text: str) -> timedelta | None:
 def _check_serializers(cls: type[BaseModel]) -> None:
     decorators = cls.__pydantic_decorators__
     if decorators.field_serializers or decorators.model_serializers:
-        raise SerializationError(f"{cls.__name__} has custom Pydantic serializers, which are not supported yet")
+        raise SerializationError(f"{cls.__name__} is stored as the value it holds, so it cannot have serializers")
+
+
+type _Mode = Literal["python", "json"]
+
+
+@cache
+def _own_serializers(cls: type[BaseModel]) -> Mapping[str, _Mode]:
+    """The fields that the model writes in a way of its own, and how to ask for that. ``*`` stands for all fields."""
+    decorators = cls.__pydantic_decorators__
+    found = [
+        *(("*", each.info.when_used) for each in decorators.model_serializers.values()),
+        *((name, each.info.when_used) for each in decorators.field_serializers.values() for name in each.info.fields),
+        *(
+            (name, marker.when_used)
+            for name, info in cls.model_fields.items()
+            for marker in (*info.metadata, *_annotations(info.annotation))
+            if isinstance(marker, PlainSerializer | WrapSerializer)
+        ),
+    ]
+    # In the other mode, the values stay what they are, and are written as all others.
+    return {name: "json" if when_used.startswith("json") else "python" for name, when_used in found}
+
+
+def _annotations(annotation: Any) -> Iterator[Any]:
+    """Everything that a type or a part of it is annotated with."""
+    if get_origin(annotation) is Annotated:
+        yield from annotation.__metadata__
+    for part in get_args(annotation):
+        yield from _annotations(part)
 
 
 _UNKNOWN = "__pymarten_unknown__"
@@ -73,7 +103,7 @@ class JsonSerializer:
 
     def name_of(self, model: type[BaseModel], field: str) -> str:
         """The JSON name of a field."""
-        return self._field_names(model)[field]
+        return self._field_names(model).get(field) or self._computed_names(model)[field]
 
     def enum_value(self, value: Enum) -> str | int:
         """The stored form of an enum."""
@@ -158,7 +188,7 @@ class JsonSerializer:
             case BaseModel(), dict():
                 model = type(value)
                 names = self._field_names(model)
-                known = {*names, *names.values()}
+                known = {*names, *names.values(), *self._computed_names(model).values()}
                 unknown = {key: item for key, item in stored.items() if key not in known}
                 if unknown and value.__pydantic_extra__ is None:
                     value.__dict__[_UNKNOWN] = unknown
@@ -169,7 +199,7 @@ class JsonSerializer:
                     self._keep_unknown(item, stored_item)
             case dict(), dict():
                 for key, item in value.items():
-                    self._keep_unknown(item, stored.get(str(key)))
+                    self._keep_unknown(item, stored.get(self.key_text(key)))
 
     def _dump_object(self, items: Mapping[str, object]) -> str:
         body = ",".join(f"{json.dumps(key, ensure_ascii=False)}:{self.dumps(item)}" for key, item in items.items())
@@ -177,9 +207,20 @@ class JsonSerializer:
 
     def _dump_model(self, model: BaseModel, without: str | None = None) -> str:
         cls = type(model)
-        _check_serializers(cls)
-        names = self._field_names(cls)
-        items = {names[field]: getattr(model, field) for field in names if field != without}
+        names = {**self._field_names(cls), **self._computed_names(cls)}
+        custom = _own_serializers(cls)
+        if "*" in custom:
+            written = model.model_dump(mode=custom["*"], exclude=None if without is None else {without})
+            if not isinstance(written, dict):
+                raise SerializationError(f"the serializer of {cls.__name__} must return a dictionary")
+            return self._dump_object({names.get(key, key): value for key, value in written.items()})
+        items = {
+            names[field]: model.model_dump(mode=custom[field], include={field})[field]
+            if field in custom
+            else getattr(model, field)
+            for field in names
+            if field != without
+        }
         unknown = {**model.__dict__.get(_UNKNOWN, {}), **(model.__pydantic_extra__ or {})}
         return self._dump_object({**items, **{key: item for key, item in unknown.items() if key not in items}})
 
@@ -187,7 +228,7 @@ class JsonSerializer:
         """The JSON form of a dictionary key."""
         match key:
             case Enum():
-                raise SerializationError("enum dictionary keys are not supported yet")
+                return pascal(key.name)  # Also if enums are stored as numbers.
             case str():
                 return key
             case int() | UUID():
@@ -211,6 +252,13 @@ class JsonSerializer:
         return {
             name: field.serialization_alias or field.alias or json_name(name, self._options.casing)
             for name, field in model.model_fields.items()
+        }
+
+    def _computed_names(self, model: type[BaseModel]) -> dict[str, str]:
+        """The JSON names of computed fields, which .NET stores too, so that queries can use them."""
+        return {
+            name: field.alias or json_name(name, self._options.casing)
+            for name, field in model.model_computed_fields.items()
         }
 
     def _to_python(self, annotation: Any, value: Any) -> Any:
@@ -240,26 +288,54 @@ class JsonSerializer:
         if isinstance(value, dict):
             if issubclass(cls, BaseModel):
                 return self._fields_to_python(annotation, value)
-            return {key: self._to_python(args[1], item) for key, item in value.items()} if len(args) == 2 else value
+            if len(args) != 2:
+                return value
+            keys = args[0] if isinstance(args[0], type) and issubclass(args[0], Enum) else None
+            return {_member(keys, key) if keys else key: self._to_python(args[1], item) for key, item in value.items()}
         if isinstance(value, str) and issubclass(cls, Enum):
-            return next((member for member in cls if pascal(member.name).casefold() == value.casefold()), value)
+            return _member(cls, value)
         if isinstance(value, str) and issubclass(cls, timedelta):
             return parse_timespan(value) or value
         return value
 
     def _fields_to_python(self, model: type[BaseModel], value: dict[str, Any]) -> dict[str, Any]:
         fields = {stored: name for name, stored in self._field_names(model).items()}
+        computed = self._computed_names(model).values()
         return {
             fields.get(key, key): self._to_python(model.model_fields[fields[key]].annotation, item)
             if key in fields
             else item
             for key, item in value.items()
+            if key not in computed
         }
 
     def _union_to_python(self, options: tuple[Any, ...], value: Any) -> Any:
         candidates = [option for option in options if option is not type(None)]
         if len(candidates) == 1:
             return self._to_python(candidates[0], value)
-        if isinstance(value, dict) and any(isinstance(c, type) and issubclass(c, BaseModel) for c in candidates):
-            raise SerializationError("fields that can be one of several models are not supported yet")
+        if isinstance(value, dict | list):
+            return self._best_fit(candidates, value)
         return value
+
+    def _best_fit(self, candidates: list[Any], value: dict[str, Any] | list[Any]) -> Any:
+        """The value as one of these types: the one that knows most of what is stored, and has most of it."""
+        fits: list[tuple[tuple[int, int], Any]] = []
+        for candidate in candidates:
+            converted = self._to_python(candidate, value)
+            try:
+                read = TypeAdapter(candidate).validate_python(converted, by_name=True, by_alias=False)
+            except ValidationError:
+                continue
+            score = (0, 0)
+            if isinstance(read, BaseModel) and isinstance(value, dict):
+                names = {*self._field_names(type(read)).values(), *self._computed_names(type(read)).values()}
+                score = (len(value.keys() - names), len(names - value.keys()))
+            elif isinstance(value, dict):
+                score = (len(value), 0)
+            fits.append((score, read))
+        # If nothing fits, the model that has this field tells why.
+        return min(fits, key=lambda fit: fit[0])[1] if fits else value
+
+
+def _member(enum: type[Enum], name: str) -> Enum | str:
+    return next((member for member in enum if pascal(member.name).casefold() == name.casefold()), name)

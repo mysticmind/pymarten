@@ -105,7 +105,7 @@ def test_refuses_values_without_a_safe_form(value: object) -> None:
         JsonSerializer(JsonOptions()).dumps(value)
 
 
-def test_refuses_custom_serializers_rather_than_ignoring_them() -> None:
+def test_respects_custom_serializers() -> None:
     class Custom(BaseModel):
         name: str
 
@@ -113,8 +113,7 @@ def test_refuses_custom_serializers_rather_than_ignoring_them() -> None:
         def _shout(self, name: str) -> str:
             return name.upper()
 
-    with pytest.raises(SerializationError, match="custom Pydantic serializers"):
-        JsonSerializer(JsonOptions()).dumps(Custom(name="a"))
+    assert JsonSerializer(JsonOptions()).dumps(Custom(name="a")) == '{"Name":"A"}'
 
 
 def test_reports_json_that_does_not_fit_the_model() -> None:

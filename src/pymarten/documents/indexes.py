@@ -198,7 +198,28 @@ class VectorIndex:
             raise ConfigurationError("a vector index needs the number of dimensions")
 
 
-type DocumentIndex = Index | GinIndex | FullTextIndex | NgramIndex | VectorIndex
+class SpatialType(Enum):
+    """How PostGIS measures."""
+
+    GEOGRAPHY = "geography"
+    """On the globe, in metres."""
+    GEOMETRY = "geometry"
+    """On a plane, in the units of the coordinates. This is faster, but degrees are not equally long everywhere."""
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SpatialIndex:
+    """A GiST index for the conditions of `spatial`, on a field with a shape. It only helps those of the same `kind`."""
+
+    field: str = dataclass_field(kw_only=False)
+    kind: SpatialType = SpatialType.GEOGRAPHY
+    name: str | None = None
+
+    def __post_init__(self) -> None:
+        _check_name(self.name)
+
+
+type DocumentIndex = Index | GinIndex | FullTextIndex | NgramIndex | VectorIndex | SpatialIndex
 
 
 def check_configuration(name: str) -> None:

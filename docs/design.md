@@ -76,6 +76,9 @@ Phases are described in section 9.
 | LINQ | SQLAlchemy-style queries (section 8) |
 | Compiled queries | Reusable query objects; a separate feature only if measurements justify it |
 | `AddMarten()` and dependency injection | A plain `DocumentStore` that any framework can use |
+| `ToJsonArray()`, `StreamJsonArray()`, `StreamPagedJsonArray()` | `query.json()`, with `to_text()`, `stream()` and `to_page()` |
+| `ToJsonPageByCursorAsync()`, for JSON only | `query.page_after()`, or `query.json().page_after()`; both sides read each other's cursors |
+| `ToAsyncEnumerable()` | `query.stream()` |
 | `ProjectionScenario`, which records steps and then runs them | `pymarten.testing.ProjectionScenario`, whose calls act at once, so that a test uses plain `assert` |
 | A hosted service that runs the daemon | The application holds the daemon, as a context manager or with `start` and `stop` |
 | ASP.NET Core helpers | An optional web integration, later |
@@ -367,6 +370,10 @@ such as an enum as an integer or a name, or a decimal as a number or a string.
 | `timedelta` | Written in .NET form (`01:00:00`); Pydantic's default is ISO 8601 |
 | `datetime` | Must be timezone-aware; .NET's seventh fractional digit is lost in Python |
 | String enums | Mapped to the .NET member name (`SHIPPED` to `Shipped`) |
+| Enums as dictionary keys | Always the .NET member name, whatever the setting for enums, as .NET does |
+| Computed fields | Written, as .NET writes properties without a setter, and never read; they are calculated again |
+| Unions | The value itself. Models are told apart by a `Literal` field, or by the fields that only some have. `$type` as the alias of such a field reads and writes what .NET stores for `[JsonDerivedType]` |
+| Pydantic serializers | Used for the field or model they are for. Reading that back is up to its validators |
 | Unknown fields | Ignored on events; must be preserved on documents, or saving deletes data .NET wrote |
 
 Custom .NET converters are handled with per-type overrides. PyMarten can also sample existing rows at startup and warn
@@ -654,6 +661,7 @@ missing.
 | Fetching a stream for writing with an empty UUID | Works until something is appended | Refused, like an empty string | Mistakes show at the line that makes them |
 | Overwriting an event that does not exist | Does nothing | `EventNotFoundError` | A correction must not get lost |
 | Vector searches | Methods for documents with and without the distance; a wrong length is an error of its own | `vector_search` always returns matches with their `distance` | One way to search |
+| PostGIS | `NearestToAsync` and others, which return whole documents, also deleted ones and those of other tenants, and switch the store to Newtonsoft | `spatial(field)` with `is_within`, `distance_to`, `contains` and `intersects` for any query, and `SpatialIndex` | They are queries like others. The stored GeoJSON is the same. A document without a shape is not found; in .NET it makes the search fail |
 | Vector projections | A class with a provider; `MapFromAggregate` must be async | `VectorProjection` with a function that calls the model; may be inline too | Inline projections see the events that are being saved |
 | Vector and hybrid searches of a subclass or with conditions | `Search` takes a filter, the extension methods do not | Any query with `where()` | They are queries like others |
 | Conditions on list items | Often `@>` or JSON path | A subquery; only `contains` uses a GIN index | One form that supports every condition |

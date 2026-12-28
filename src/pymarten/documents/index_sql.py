@@ -10,6 +10,7 @@ from pymarten.documents.indexes import (
     Index,
     IndexMethod,
     NgramIndex,
+    SpatialIndex,
     VectorDistance,
     VectorIndex,
 )
@@ -80,6 +81,8 @@ def _default_name(mapping: DocumentMapping[Any], index: DocumentIndex, serialize
         case VectorIndex():
             field = index.field.rpartition(".")[2].replace("_", "")
             return f"idx_{mapping.table}_{field}_{index.distance.name.replace('_', '').lower()}"
+        case SpatialIndex():
+            return f"{mapping.table}_idx_{index.field.replace('.', '_').lower()}_{index.kind.value}"
 
 
 def _definition(mapping: DocumentMapping[Any], index: DocumentIndex, serializer: JsonSerializer) -> str:
@@ -110,6 +113,10 @@ def _definition(mapping: DocumentMapping[Any], index: DocumentIndex, serializer:
                     *([f"with ({', '.join(settings)})"] if settings else []),
                 ]
             )
+        case SpatialIndex():
+            text = json_text(mapping, index.field, serializer)
+            read, kind = (extension_object("postgis", name) for name in ("ST_GeomFromGeoJSON", index.kind.value))
+            return f"using gist (CAST({read}({text}) as {kind}))"
 
 
 def _columns(mapping: DocumentMapping[Any], index: Index, serializer: JsonSerializer) -> str:

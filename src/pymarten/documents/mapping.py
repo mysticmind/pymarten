@@ -210,6 +210,8 @@ def as_declared(model: type[BaseModel], field: str, value: object) -> object:
 
 
 def field_type(model: type[BaseModel], name: str) -> tuple[Any, bool]:
+    if computed := model.model_computed_fields.get(name):
+        return unwrap(computed.return_type)
     info = model.model_fields.get(name)
     if info is None:
         raise ConfigurationError(f"{model.__name__} has no field {name!r}")
@@ -387,13 +389,18 @@ def _check_partitions(model: type[BaseModel], partitions: Partitions, requiremen
     owner: type[BaseModel] = model
     *outer, name = by.split(".")
     for step in outer:
-        if _allows_none(owner.model_fields[step].annotation):
+        if _allows_none(_declared(owner, step)):
             raise ConfigurationError(f"{model.__name__}.{by} decides about partitions, so {step} cannot be None")
         owner = field_type(owner, step)[0]
-    if _allows_none(owner.model_fields[name].annotation):
+    if _allows_none(_declared(owner, name)):
         raise ConfigurationError(f"{model.__name__}.{by} decides about partitions, so it cannot be None")
     if isinstance(partitions, RollingPartitions) and field_type(owner, name)[0] not in (datetime, date):
         raise ConfigurationError(f"{model.__name__}.{by} needs to be a time for partitions of periods")
+
+
+def _declared(model: type[BaseModel], name: str) -> Any:  # noqa: ANN401
+    computed = model.model_computed_fields.get(name)
+    return computed.return_type if computed else model.model_fields[name].annotation
 
 
 def _allows_none(annotation: Any) -> bool:  # noqa: ANN401
@@ -678,7 +685,9 @@ def _qualified_name(model: type) -> str:
 def _owner_of(models: Iterable[type[BaseModel]], path: str) -> type[BaseModel]:
     first, *others = models
     name = path.partition(".")[0]
-    return next((model for model in (first, *others) if name in model.model_fields), first)
+    return next(
+        (model for model in (first, *others) if name in model.model_fields | model.model_computed_fields), first
+    )
 
 
 def _fields_of(index: DocumentIndex) -> tuple[str | Metadata, ...]:

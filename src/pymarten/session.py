@@ -10,7 +10,7 @@ from uuid import UUID
 
 import psycopg
 from psycopg import AsyncConnection, sql
-from psycopg.rows import dict_row, tuple_row
+from psycopg.rows import dict_row, scalar_row, tuple_row
 from pydantic import BaseModel
 
 from pymarten.connection import SessionConnection
@@ -134,6 +134,18 @@ class QuerySession:
         mapping = self._reader.storage.registry.mapping_for(model)
         ids = [check_id(mapping, document_id) for document_id in document_ids]
         return await self._reader.load(model, ids)
+
+    async def load_json(self, model: type[BaseModel], document_id: DocumentId) -> str | None:
+        """The stored JSON of a document, or `None` if there is none. As in `load`, it can be soft-deleted."""
+        document_id = check_id(self._reader.storage.registry.mapping_for(model), document_id)
+        return await self._reader.load_json(model, document_id)
+
+    async def next_sequence_value(self, name: str) -> int:
+        """The next number of a sequence of yours, such as ``"billing.invoice_numbers"``."""
+        async with self._connection() as connection, connection.cursor(row_factory=scalar_row) as cursor:
+            await cursor.execute(t"select nextval({name}::text::regclass)")
+            number: int = (await cursor.fetchall())[0]
+            return number
 
     async def check_exists(self, model: type[BaseModel], document_id: DocumentId) -> bool:
         """Whether there is a document with this id, without loading it. As in `load`, it can be soft-deleted."""

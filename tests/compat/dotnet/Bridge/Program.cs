@@ -74,6 +74,7 @@ public static class Bridge
             else if (request.Command == "compact") Compacting.Configure(opts, request);
             else if (request.Command == "binary") BinaryEvents.Configure(opts);
             else if (request.Command == "binary_documents") BinaryDocuments.Configure(opts, request);
+            else if (request.Command == "shapes") Shapes.Configure(opts, request);
             else if (request.Command == "natural_keys") NaturalKeys.Configure(opts, request);
             else if (request.Command == "patch") Patches.Configure(opts, request);
             else if (request.Command == "typed_ids") TypedIds.Configure(opts, request);
@@ -82,6 +83,7 @@ public static class Bridge
             else if (request.Command == "tenant_events") TenantEvents.Configure(opts, request);
             else if (request.Command == "metadata") MappedMetadata.Configure(opts, request);
             else if (request.Command == "indexes") Indexes.Configure(opts, request);
+            else if (request.Command == "maps") Maps.Configure(opts, request);
             else if (request.Command == "vectors") Vectors.Configure(opts, request);
             else if (request.Command == "vector-projection") Vectors.ConfigureProjection(opts, request);
             else if (request.Command == "fleets") Fleets.Configure(opts, request);
@@ -297,6 +299,9 @@ public static class Bridge
             case "binary":
                 return await BinaryEvents.HandleAsync(session, request);
 
+            case "shapes":
+                return await Shapes.HandleAsync(session, request);
+
             case "binary_documents":
                 return await BinaryDocuments.HandleAsync(session);
 
@@ -308,6 +313,9 @@ public static class Bridge
 
             case "vector-projection":
                 return await Vectors.ProjectAsync(session, request);
+
+            case "maps":
+                return await Maps.HandleAsync(session);
 
             case "vectors":
                 return await Vectors.HandleAsync(session, request);

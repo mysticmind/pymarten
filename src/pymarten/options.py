@@ -157,7 +157,7 @@ class StoreOptions:
     extensions: frozenset[str] = frozenset()
     """Extensions of PostgreSQL that documents need, and that are created with their tables.
 
-    That includes `vector` even without this if there is a `VectorIndex`.
+    That includes `vector` even without this if there is a `VectorIndex`, and `postgis` with a `SpatialIndex`.
     """
     ngrams_without_accents: bool = False
     """Let `ngram_search` and `NgramIndex` take é for e, with the extension `unaccent`, which must be in `public`.

@@ -108,12 +108,35 @@ asyncio.run(main())
 | Make objects | `.select_as(Summary, name=c.name, city=c.city)` |
 | One per value | `.distinct_on(o.customer_id).order_by(o.placed_at.desc())` |
 | Continue after `limit` | `.limit(10).from_self().where(o.total > 100)` |
+| Page through many | `page = await query.order_by(o.placed_at, o.id).page_after(cursor, size=50)`, with `page.next_cursor` for the next one |
+| Not hold all in memory | `async for order in session.query(Order).stream():` |
+| Get JSON | `await query.json().to_text()`, or `query.json().stream()` as the response of a web server; `load_json(Order, id)` |
+| Look at the plan | `await query.explain(analyze=True)` |
 | Use SQL | ``await session.query_sql(Customer, t"where d.data ->> 'City' = {city}")`` |
 | Read several things at once | `customer, count = await session.batch(session.load(Customer, id), session.query(Order).count())`, in one trip to the database |
 
 Conditions are SQLAlchemy expressions: `==`, `<`, `in_`, `is_(None)`, `contains`, `istartswith`, `sqlalchemy.or_(...)`,
 `~condition`. Reach into nested objects with `c.address.city`, and into lists with
 `c.orders.any(lambda order: order.total > 100)`.
+
+Comparisons with null follow SQL, as in .NET: `c.city != "Pune"` does not find customers without a city.
+
+A field can have one of several types. Conditions and orders name the one they are about:
+
+```python
+class Invoice(BaseModel):
+    id: UUID
+    payment: Card | Cash | None = None
+
+
+i = fields(Invoice)
+await session.query(Invoice).where(i.payment.is_type(Card)).to_list()
+await session.query(Invoice).where(i.payment.as_type(Cash).amount > 50).to_list()
+```
+
+The fields that `Card` and `Cash` have tell them apart. If these are the same, give both a field with a `Literal` type.
+
+Fields with `@computed_field` are stored too, so queries can use them. They are calculated again when a document is read.
 
 Types that need settings are registered before they are used:
 
@@ -148,6 +171,17 @@ await session.query(Article).hybrid_search(text_search(article, "winter"), artic
 ```
 
 A `VectorProjection` makes such vectors from events, and calls the model only for texts that have changed.
+
+For places and areas there is [PostGIS](https://postgis.net/). Fields with the types of `pymarten.geometry`, such as
+`Point`, are stored as GeoJSON:
+
+```python
+store.documents.register(Shop, indexes=[SpatialIndex("location")])
+
+shop = fields(Shop)
+here, place = Point.at(-122.33, 47.61), spatial(shop.location)
+nearby = session.query(Shop).where(place.is_within(5000, of=here)).order_by(place.distance_to(here))
+```
 
 A foreign key makes the database check that another document exists. `save_changes` then puts everything in an order that
 this allows:

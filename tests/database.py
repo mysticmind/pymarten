@@ -113,3 +113,10 @@ def vector_databases() -> Iterator[MartenDatabases]:
     """On a server that has the extension pgvector."""
     with _postgres("pgvector/pgvector:0.8.7-pg18") as postgres:
         yield _serve(postgres)
+
+
+@pytest.fixture(scope="session")
+def spatial_databases() -> Iterator[MartenDatabases]:
+    """On a server that has the extension PostGIS."""
+    with _postgres("postgis/postgis:18-3.6-alpine") as postgres:
+        yield _serve(postgres)

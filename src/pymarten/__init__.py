@@ -18,14 +18,18 @@ from pymarten.documents.indexes import (
     IndexCasing,
     IndexMethod,
     NgramIndex,
+    SpatialIndex,
+    SpatialType,
     TextWeight,
     VectorDistance,
     VectorIndex,
 )
 from pymarten.documents.mapping import BinaryData, CascadeAction, Concurrency, ForeignKey, Int64
+from pymarten.documents.paging import CursorPage
 from pymarten.documents.patching import Patch
-from pymarten.documents.query import DocumentMetadata, Page, Query
+from pymarten.documents.query import DocumentMetadata, JsonResults, Page, Query
 from pymarten.documents.search import TextSearch, text_search
+from pymarten.documents.spatial import spatial
 from pymarten.documents.vectors import HybridMatch, VectorMatch
 from pymarten.errors import (
     AmbiguousTagError,
@@ -174,6 +178,7 @@ __all__ = [
     "ConcurrencyError",
     "ConfigurationError",
     "ConjoinedToPartitionedMigration",
+    "CursorPage",
     "DaemonMode",
     "DaemonOptions",
     "DatabasePool",
@@ -226,6 +231,7 @@ __all__ = [
     "IndexUsage",
     "Int64",
     "JsonOptions",
+    "JsonResults",
     "LateEventDetection",
     "ListPartitions",
     "ManagedTenantPartitions",
@@ -284,6 +290,8 @@ __all__ = [
     "SingleStreamProjection",
     "SmallestDatabase",
     "SnapshotLifecycle",
+    "SpatialIndex",
+    "SpatialType",
     "StartFrom",
     "StaticDatabases",
     "StoreOptions",
@@ -328,5 +336,6 @@ __all__ = [
     "has_tag",
     "natural_key_source",
     "projects",
+    "spatial",
     "text_search",
 ]
