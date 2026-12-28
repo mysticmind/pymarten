@@ -473,7 +473,7 @@ async def test_string_keys(string_store: DocumentStore) -> None:
         assert (state.id, state.version) == ("freighter-b", 1)
         assert await raw(session).where(e.stream_id.startswith("freighter-")).count() == 2
         assert await raw(session).where(e.stream_id.in_(["freighter-a"])).count() == 1
-        with pytest.raises(ConfigurationError, match="STRING stream ids, so UUID"):
+        with pytest.raises(ConfigurationError, match=r"STRING stream ids .*, so UUID"):
             await raw(session).where(e.stream_id == uuid4()).to_list()
 
 
@@ -566,7 +566,7 @@ async def test_mistakes(store: DocumentStore) -> None:
         for condition, message in (
             (e.is_archived, r"is_archived cannot be used here: .*include_archived\(\)"),
             (e.correlation_id == "x", "correlation_id cannot be used here: the event store does not record it"),
-            (e.stream_id == "text", "GUID stream ids, so 'text' must be a UUID"),
+            (e.stream_id == "text", r"GUID stream ids \(StoreOptions.stream_identity\), so 'text' must be a UUID"),
             (s.version > 1, "a query for Event cannot use a field of StreamState"),
             (loaded.tonnes > 1, "a query for Event cannot use a field of CargoLoaded"),
         ):

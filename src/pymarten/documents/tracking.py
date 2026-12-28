@@ -151,6 +151,11 @@ class Tracker:
         tracker = self._of(self._registry.mapping_for(model))
         tracker._tracked = {k: item for k, item in tracker._tracked.items() if not isinstance(item.document, model)}
 
+    def start(self, tracking: Tracking) -> None:
+        """Track in another way from now on, without any documents."""
+        self.tracking = tracking
+        self._tracked = {}
+
     def ignore_changes(self) -> None:
         """Do not look for changes to the documents that are known by now."""
         for tracked in self._tracked.values():

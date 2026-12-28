@@ -560,7 +560,8 @@ class QueryEventStore:
         expected = UUID if identity is StreamIdentity.GUID else str
         if not isinstance(stream_id, expected):
             raise ConfigurationError(
-                f"this store has {identity.name} stream ids, so {stream_id!r} must be a {expected.__name__}"
+                f"this store has {identity.name} stream ids (StoreOptions.stream_identity),"
+                f" so {stream_id!r} must be a {expected.__name__}"
             )
         return stream_id
 

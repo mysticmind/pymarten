@@ -1,5 +1,6 @@
 """Queries that are entirely SQL of the user."""
 
+import re
 from collections.abc import Callable
 from string.templatelib import Interpolation, Template
 from typing import Any, TypeIs, get_args
@@ -15,6 +16,14 @@ from pymarten.events.model import Event, StreamState
 
 type _Read = Callable[[tuple[Any, ...]], Any]
 
+
+_CLAUSE = re.compile(
+    r"\s*(,|--|/\*|(left|right)\s+(outer|join)\b"
+    r"|(where|order|limit|offset|group|having|window|fetch|for|join|inner|full|cross|natural|union|intersect|except"
+    r"|tablesample)\b)",
+    re.IGNORECASE,
+)
+"""What can follow a `from` clause. ``left(name, 1) = 'a'`` is a condition."""
 
 _EVENT_TABLES: dict[type, str] = {Event: "mt_events", StreamState: "mt_streams"}
 
@@ -36,6 +45,19 @@ async def with_tables(reader: Reader, query: Template) -> Template:
         else:
             parts.append(part)
     return Template(*parts)
+
+
+def is_condition(clauses: Template) -> bool:
+    """Whether SQL that follows a `from` clause begins with a condition, so that it lacks the `where`."""
+    for part in clauses:
+        if isinstance(part, str):
+            if part.strip():
+                return _CLAUSE.match(part) is None
+        elif isinstance(part.value, Template):
+            return is_condition(part.value)
+        else:
+            return not isinstance(part.value, sql.Composable)
+    return False
 
 
 def is_model(value: object) -> TypeIs[type[BaseModel]]:

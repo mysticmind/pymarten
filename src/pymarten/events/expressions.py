@@ -32,7 +32,8 @@ class _StreamIdType(sa.TypeDecorator[Any]):
         expected = UUID if dialect.stream_identity is StreamIdentity.GUID else str
         if value is not None and not isinstance(value, expected):
             raise ConfigurationError(
-                f"this store has {dialect.stream_identity.name} stream ids, so {value!r} must be a {expected.__name__}"
+                f"this store has {dialect.stream_identity.name} stream ids (StoreOptions.stream_identity),"
+                f" so {value!r} must be a {expected.__name__}"
             )
         return value
 

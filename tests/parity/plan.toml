@@ -844,3 +844,73 @@ tests = [
     "EventSourcingTests.aggregation_projection_regressions.plain_document_numeric_revisions_then_optimistic_concurrency_is_last_wins",
     "EventSourcingTests.aggregation_projection_regressions.plain_document_optimistic_concurrency_then_numeric_revisions_is_last_wins",
 ]
+
+[[baseline.not_applicable]]
+reason = "Newtonsoft.Json, which only .NET has, and the JSON that only it writes"
+tests = [
+    "LinqTests.Bug_6328_newtonsoft_union_round_trip.a_row_written_before_the_converter_existed_reads_back",
+    "LinqTests.Bug_6328_newtonsoft_union_round_trip.a_type_that_is_not_a_case_is_refused",
+    "LinqTests.Bug_6328_newtonsoft_union_round_trip.a_union_member_round_trips_and_survives_the_next_save",
+    "LinqTests.Bug_6328_newtonsoft_union_round_trip.an_untyped_object_case_that_could_be_either_case_is_refused_rather_than_read_as_the_default",
+    "LinqTests.Bug_6328_newtonsoft_union_round_trip.round_trips_with_camel_casing_and_no_type_name_handling",
+    "LinqTests.Bug_6328_newtonsoft_union_round_trip.the_default_union_round_trips",
+    "LinqTests.casing_support.serializer_casing_should_work_with_selects_newtonsoft",
+    "LinqTests.date_time_regressions.select_dateonly_scalar_directly_with_newtonsoft",
+    "LinqTests.enum_regressions.can_query_with_is_one_of_on_an_enum_type_with_newtonsoft",
+    "LinqTests.enum_usage.use_enum_values_with_newtonsoft_that_are_duplicated",
+    "LinqTests.enum_usage.use_enum_values_with_newtonsoft_that_are_duplicated_with_bulk_import",
+    "LinqTests.enum_usage.use_enum_values_with_newtonsoft_that_are_not_duplicated",
+    "LinqTests.enum_usage.use_enum_values_with_newtonsoft_that_are_not_duplicated_and_stored_as_strings",
+    "LinqTests.query_with_inner_query_with_CollectionToArrayJsonConverter_onProperty.having_type_with_CollectionToArrayJsonConverter_can_query_against_array_of_string",
+    "LinqTests.query_with_inner_query_with_global_CollectionStorage_WithArray.having_store_options_with_CollectionStorage_AsArray_can_query_against_array_of_string",
+    "LinqTests.serializer_regressions.containskey_quote_cannot_break_out_under_newtonsoft",
+    "LinqTests.union_member_linq_tests.newtonsoft_is_refused_because_it_does_not_write_the_bare_case",
+]
+
+[[baseline.not_applicable]]
+reason = "Types of F#"
+tests = [
+    "LinqTests.is_one_of_operator.can_query_against_fsharp_guid_option_array",
+    "LinqTests.is_one_of_operator.can_query_against_fsharp_guid_option_array_with_unwrapped_guid",
+    "LinqTests.is_one_of_operator.can_query_against_fsharp_guid_option_list",
+    "LinqTests.is_one_of_operator.can_query_against_fsharp_guid_option_with_not_operator",
+    "LinqTests.is_one_of_operator.can_query_against_fsharp_guid_option_with_not_operator_list",
+    "LinqTests.serializer_regressions.GroupJoin_SelectMany_with_fsharp_record_projection_using_newtonsoft",
+    "LinqTests.serializer_regressions.GroupJoin_SelectMany_with_fsharp_record_projection_using_stj",
+]
+
+[[baseline.not_applicable]]
+reason = "Operators and overloads of LINQ, or .NET code within a query, that Marten cannot translate. Here a query is made of expressions, and has no such methods"
+tests = [
+    "LinqTests.join_operators_are_refused.full_join_says_there_is_no_translation",
+    "LinqTests.join_operators_are_refused.the_comparer_overload_is_refused",
+    "LinqTests.join_operators_are_refused.the_tuple_full_join_overload_is_refused_too",
+    "LinqTests.linq_error_regressions.When_Property_Is_Null_Exception_Should_Be_Null_Reference_Exception",
+    "LinqTests.linq_error_regressions.throw_nice_message",
+    "LinqTests.linq_error_regressions.unknown_linq_operator_names_the_escape_hatches",
+    "LinqTests.linq_error_regressions.unsupported_method_call_names_the_escape_hatches",
+    "LinqTests.group_join_operator.GroupJoin_as_final_operator_should_throw",
+    "LinqTests.distinct_by_operator.distinct_by_without_a_select_throws_actionable_exception",
+    "LinqTests.matches_sql_queries.Throws_NotSupportedException_when_called_directly",
+    "LinqTests.regex_is_match.unsupported_regex_options_throw",
+    "LinqTests.query_against_child_collections.query_array_with_Intersect_should_blow_up",
+    "LinqTests.query_against_child_collections.query_array_with_an_Intersect_that_reads_nothing_from_the_element",
+    "LinqTests.ordering_regressions.a_key_without_an_exact_translation_is_refused",
+    "LinqTests.ordering_regressions.only_closed_keys_leave_no_order_by",
+    "LinqTests.ordering_regressions.unordered_shapes_are_refused",
+    "LinqTests.ordering_regressions.untranslatable_keys_are_refused",
+    "LinqTests.select_regressions.count_over_something_that_is_not_a_stored_collection_falls_back",
+    "LinqTests.select_regressions.untranslatable_projections_are_refused",
+    "LinqTests.select_many_regressions.untranslatable_shapes_are_refused",
+    "LinqTests.custom_linq_extensions.query_with_custom_parser",
+]
+
+[[baseline.not_applicable]]
+reason = "Which PostgreSQL types the registry of all .NET stores in a process knows, or a store that registers what is wrapped by a type. Here the type itself says so"
+tests = [
+    "LinqTests.Bug_money_value_object_misdetected_as_strong_typed_id.multi_property_record_struct_does_not_pollute_global_pg_type_mapping",
+    "LinqTests.Bug_6336_value_type_registration_is_per_store.a_value_type_another_store_registered_is_a_json_comparison_here",
+    "LinqTests.Bug_6336_value_type_registration_is_per_store.each_store_sees_only_the_mappings_it_registered",
+    "LinqTests.Bug_6336_value_type_registration_is_per_store.every_store_finds_the_document_by_either_value",
+    "LinqTests.where_clause_custom_store_regressions.an_ordering_comparison_on_a_bare_value_advises_registering_it_and_not_the_inner_member",
+]

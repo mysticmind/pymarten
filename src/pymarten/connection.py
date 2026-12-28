@@ -43,6 +43,7 @@ class _State:
     """The streams that reads of the batch want to lock."""
     requests: int = 0
     """How many statements were sent."""
+    ended: bool = False
 
     def count(self) -> None:
         self.requests += 1
@@ -115,6 +116,14 @@ class SessionConnection:
         other._access = access
         return other
 
+    def end(self) -> None:
+        """Refuse any further use, at the end of the session."""
+        self._state.ended = True
+
+    def _require_open(self) -> None:
+        if self._state.ended:
+            raise ConfigurationError("this session is closed; use it, and its queries, within its `async with`")
+
     @property
     def in_transaction(self) -> bool:
         return self._state.held is not None
@@ -135,6 +144,7 @@ class SessionConnection:
 
     @asynccontextmanager
     async def __call__(self, purpose: str = "marten.command.execution.started") -> AsyncGenerator[AsyncConnection[Any]]:
+        self._require_open()
         self.span.add(purpose)
         try:
             if self._keeps:
@@ -208,6 +218,7 @@ class SessionConnection:
 
     async def begin(self) -> None:
         """Keep one connection, in a transaction, until `commit` or `rollback`."""
+        self._require_open()
         self._state.keep = True
         if self._state.held is None:
             stack = AsyncExitStack[bool | None]()

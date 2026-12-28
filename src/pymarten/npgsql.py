@@ -2,6 +2,7 @@
 
 import re
 from collections.abc import Iterator
+from datetime import timedelta
 
 from psycopg.conninfo import conninfo_to_dict, make_conninfo
 
@@ -78,6 +79,17 @@ def from_npgsql(text: str) -> str:
         path = schemas.replace("\\", "\\\\").replace(" ", "\\ ")
         settings["options"] = f"{settings.get('options', '')} -c search_path={path}".strip()
     return make_conninfo(**settings)
+
+
+def command_timeout_of(text: str) -> timedelta | None:
+    """The `Command Timeout` in a connection string, or None if it has none, or if commands may take forever."""
+    found = None
+    for name, value in _parts(text):
+        if name == "commandtimeout" and value:
+            if not value.isdecimal():
+                raise ConfigurationError(f"the command timeout {value!r} of a connection string is not in seconds")
+            found = timedelta(seconds=int(value)) or None
+    return found
 
 
 def to_npgsql(conninfo: str) -> str:

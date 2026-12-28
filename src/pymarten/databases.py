@@ -60,7 +60,7 @@ class MultiDatabaseStore:
         self.events = self._model.events
         self.documents = self._model.documents
         self.projections = self._model.projections
-        self._stores: dict[str, tuple[str, DocumentStore]] = {}
+        self._stores: dict[str, tuple[tuple[str, timedelta | None], DocumentStore]] = {}
         """The open ones by the identifiers of their databases, with their connection strings."""
         self._replaced: list[DocumentStore] = []
         """Sessions may still use these, whose databases have moved."""
@@ -281,8 +281,9 @@ class MultiDatabaseStore:
     async def _open(self, database: TenantDatabase) -> DocumentStore:
         self._require_open()
         async with self._locks.setdefault(database.identifier, asyncio.Lock()):
-            conninfo, store = self._stores.get(database.identifier, (None, None))
-            if store is not None and conninfo == database.conninfo:
+            settings = database.conninfo, database.command_timeout
+            known, store = self._stores.get(database.identifier, (None, None))
+            if store is not None and known == settings:
                 return store
             opened = await self._store_for(database).__aenter__()
             try:
@@ -292,13 +293,17 @@ class MultiDatabaseStore:
                 raise
             if store is not None:
                 self._replaced.append(store)
-            self._stores[database.identifier] = database.conninfo, opened
+            self._stores[database.identifier] = settings, opened
             return opened
 
     def _store_for(self, database: TenantDatabase) -> DocumentStore:
         identifier = database.identifier
         return DocumentStore.part_of(
-            self._model, identifier, database.conninfo, lambda tenant: self.tenancy.holds(identifier, tenant)
+            self._model,
+            identifier,
+            database.conninfo,
+            lambda tenant: self.tenancy.holds(identifier, tenant),
+            database.command_timeout,
         )
 
     def _require_open(self) -> None:

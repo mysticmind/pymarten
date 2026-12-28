@@ -588,6 +588,9 @@ orders = await (
 
 LINQ syntax is not ported, because Python has no expression trees. The goal is the same query capability and results.
 
+Python itself evaluates `and`, `or`, `not` and `in`, which would silently drop part of a query. Conditions refuse them;
+use `&`, `|`, `~` and `in_()`.
+
 Raw SQL is fully supported through template strings, which send values as parameters:
 
 ```python

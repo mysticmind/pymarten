@@ -126,6 +126,7 @@ class DocumentStore:
 
     def _set_up(self, conninfo: str, model: StoreModel, database: str | None) -> None:
         self.options = model.options
+        self._command_timeout = model.options.command_timeout
         self.events = model.events
         self.documents = model.documents
         self.projections = model.projections
@@ -162,11 +163,19 @@ class DocumentStore:
         )
 
     @classmethod
-    def part_of(cls, model: StoreModel, database: str, conninfo: str, holds: Callable[[str], bool]) -> Self:
+    def part_of(
+        cls,
+        model: StoreModel,
+        database: str,
+        conninfo: str,
+        holds: Callable[[str], bool],
+        command_timeout: timedelta | None = None,
+    ) -> Self:
         """The store for one database of a `MultiDatabaseStore`, which holds these tenants."""
         store = cls.__new__(cls)
         store._set_up(conninfo, model, database)
         store._holds = holds
+        store._command_timeout = model.options.command_timeout or command_timeout
         return store
 
     @property
@@ -358,23 +367,25 @@ class DocumentStore:
     ) -> Generator[SessionConnection]:
         span = SessionSpan(self.options.telemetry.track_connections, tenant)
         options = options or SessionOptions()
-        timeout = options.timeout or self.options.command_timeout
+        timeout = options.timeout or self._command_timeout
         pool = self._reading_pool if reads_only else self._pool
         connect: Connect = pool.connection
         if options.connection is not None:
             connect = partial(joining, options.connection, self.documents.tenant_settings)
         elif options.isolation is not None or timeout is not None:
             connect = partial(limited, connect, options, timeout, reads_only=reads_only)
+        connection = SessionConnection(
+            connect,
+            span,
+            keeps=options.isolation is not None,
+            is_nested=options.connection is not None,
+            recover=pool.check,
+            translate=self.options.translate_error,
+        )
         try:
-            yield SessionConnection(
-                connect,
-                span,
-                keeps=options.isolation is not None,
-                is_nested=options.connection is not None,
-                recover=pool.check,
-                translate=self.options.translate_error,
-            )
+            yield connection
         finally:
+            connection.end()
             span.end()
 
     @asynccontextmanager

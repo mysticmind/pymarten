@@ -5,6 +5,7 @@ from abc import ABC, abstractmethod
 from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass, replace
+from datetime import timedelta
 from typing import Any, override
 
 from psycopg import sql
@@ -14,7 +15,7 @@ from psycopg.rows import scalar_row
 
 from pymarten.errors import ConfigurationError, DisabledTenantError, UnknownTenantError
 from pymarten.liveness import OwnConnection
-from pymarten.npgsql import from_npgsql, to_npgsql
+from pymarten.npgsql import command_timeout_of, from_npgsql, to_npgsql
 from pymarten.options import check_schema
 
 
@@ -29,6 +30,13 @@ class TenantDatabase:
     """Those that are known by now."""
     exists: bool = True
     """Whether it is there already. See `Tenancy.planned`."""
+    command_timeout: timedelta | None = None
+    """How long each statement of a session may take there, unless `StoreOptions.command_timeout` says it for all."""
+
+    @classmethod
+    def of_dotnet(cls, identifier: str, text: str, tenants: frozenset[str]) -> TenantDatabase:
+        """From a connection string of .NET, whose `Command Timeout` counts too."""
+        return cls(identifier, from_npgsql(text), tenants, command_timeout=command_timeout_of(text))
 
 
 class Tenancy(ABC):
@@ -316,4 +324,4 @@ class DatabaseTable(Tenancy):
 
 def _describe(tenant: str, conninfo: str) -> TenantDatabase:
     # As in .NET, tenants that share a database each have an entry for it.
-    return TenantDatabase(tenant, from_npgsql(conninfo), frozenset({tenant}))
+    return TenantDatabase.of_dotnet(tenant, conninfo, frozenset({tenant}))

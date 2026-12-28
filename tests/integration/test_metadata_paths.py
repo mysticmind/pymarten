@@ -85,6 +85,14 @@ def is_recent(moment: datetime | None) -> bool:
     f"{MARKERS}.implementing_ISoftDeleted_makes_a_document_soft_deleted",
     f"{MARKERS}.implementing_ITracked_makes_a_document_have_metadata",
     f"{MARKERS}.using_ITracked_end_to_end",
+    "DocumentDbTests.when_mapping_to_the_version_and_others.last_modified_is_updated_on_the_document_when_it_is_saved",
+    "DocumentDbTests.when_mapping_to_the_version_and_others.version_is_available_on_query_only",
+    "DocumentDbTests.when_mapping_to_the_version_and_others.version_is_updated_on_the_document_when_it_is_saved",
+    "DocumentDbTests.when_mapping_to_the_correlation_tracking.save_and_load_metadata_causation",
+    "DocumentDbTests.when_mapping_to_the_correlation_tracking.save_and_load_metadata_correlation",
+    "DocumentDbTests.when_mapping_to_the_correlation_tracking.save_and_load_metadata_last_modified_by",
+    "DocumentDbTests.when_mapping_to_the_created_at_metadata.created_at_is_populated_on_query_only",
+    "DocumentDbTests.when_using_the_user_defined_header_metadata.save_and_load_and_see_header_values",
 )
 async def test_every_way_to_read(store: DocumentStore) -> None:
     first = Tracked(name="first", tenant="nobody", by="nobody", headers={"no": 1})

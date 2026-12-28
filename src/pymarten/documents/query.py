@@ -451,7 +451,7 @@ class BaseQuery[T]:
 
     # What to return
 
-    def order_by(self, *order: sa.ColumnElement[Any]) -> Self:
+    def order_by(self, *order: sa.ColumnElement[Any] | sa.TextClause) -> Self:
         """Sort by these fields, after those of earlier calls. Use ``o.total.desc()`` for the opposite order."""
         self._require_unpaged("order_by")
         return self._with(_order=(*self._order, *order))

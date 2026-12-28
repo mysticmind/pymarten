@@ -31,6 +31,7 @@ from sqlalchemy.sql.elements import AsBoolean, BooleanClauseList, Grouping
 from sqlalchemy.sql.operators import OperatorType
 
 from pymarten.documents.cases import cases_of, is_case
+from pymarten.documents.indexes import GinIndex
 from pymarten.documents.mapping import DocumentMapping, field_type, may_be_none, plain, unwrap, value_type_of
 from pymarten.errors import ConfigurationError, SerializationError
 from pymarten.metadata import Metadata
@@ -44,6 +45,10 @@ EACH = "each_"
 _ITEM = "i"
 _TWO_VALUED = {operators.eq: operators.is_not_distinct_from, operators.ne: operators.is_distinct_from}
 """What the aliases of joined items of lists start with."""
+
+
+_AS_NUMBER = "(CASE WHEN jsonb_typeof(CAST({0} as jsonb)) = 'number' THEN CAST(CAST({0} as jsonb) as numeric) END)"
+"""Other values are neither less nor greater than a number."""
 
 
 class _Compiler(PGCompiler_psycopg):
@@ -453,13 +458,56 @@ def locate(
     return alias, contents if alias == DOCUMENT else None
 
 
+def _refuse_truth(_: object) -> bool:
+    """SQLAlchemy lets Python decide whether `a == b` is true, so ``a == 1 and b == 2`` would silently lose a part."""
+    raise TypeError(
+        "a condition of a query is not true or false in Python: combine conditions with &, | and ~, each in"
+        " parentheses, instead of and, or and not, and use in_() instead of in"
+    )
+
+
+class _Operation(sa.BinaryExpression[Any]):
+    """Something that was made from a field with an operator, such as a comparison or a sum."""
+
+    inherit_cache = False
+    __bool__ = _refuse_truth
+
+    @classmethod
+    def marked(cls, expression: Any) -> Any:  # noqa: ANN401
+        """The same expression, if it is made with an operator that has two sides."""
+        if type(expression) is sa.BinaryExpression:
+            expression.__class__ = cls
+        return expression
+
+    @override
+    def operate(self, op: OperatorType, *other: Any, **kw: Any) -> Any:
+        return self.marked(super().operate(op, *other, **kw))
+
+    @override
+    def reverse_operate(self, op: OperatorType, other: Any, **kw: Any) -> Any:
+        return self.marked(super().reverse_operate(op, other, **kw))
+
+    @override
+    def _negate(self) -> Any:
+        return self.marked(super()._negate())  # type: ignore[no-untyped-call]
+
+
 class Expression(sa.ColumnElement[Any]):
     """An expression that is written out when the settings of the store are known."""
 
     inherit_cache = False
+    __bool__ = _refuse_truth
 
     def write(self, compiler: SQLCompiler, **kw: Any) -> str:  # noqa: ANN401
         raise NotImplementedError
+
+    @override
+    def operate(self, op: OperatorType, *other: Any, **kw: Any) -> Any:
+        return _Operation.marked(super().operate(op, *other, **kw))
+
+    @override
+    def reverse_operate(self, op: OperatorType, other: Any, **kw: Any) -> Any:
+        return _Operation.marked(super().reverse_operate(op, other, **kw))
 
 
 @compiles(Expression)
@@ -685,6 +733,8 @@ class Field(Expression):
         if not isinstance(other, Iterable):
             raise TypeError("in_() needs a list of values; use join() to compare with other documents")
         options = _values_of(other, "in_()")
+        if self._is_open and any(isinstance(option, bool | int | float | Decimal) for option in options):
+            return sa.or_(*(self.is_(None) if option is None else self == option for option in options))
         given = [self._same_type(value) for value in options if value is not None]
         found = _OneOf(self, given)
         return found if len(given) == len(options) else Condition("({} OR {} IS NULL)", found, self)
@@ -705,7 +755,18 @@ class Field(Expression):
         is_item = self._alias == _ITEM or self._alias.startswith(f"{_ITEM}_")
         if is_item and op in _TWO_VALUED and other[0] is not None:
             op = _TWO_VALUED[op]
+        if self._is_open and other and isinstance(other[0], bool | int | float | Decimal):
+            json = _JsonField(self._alias, self._root, self._path, str, big=False)
+            if op in {*_TWO_VALUED, *_TWO_VALUED.values()}:
+                return Condition("CAST({} as jsonb)", json, sql_type=JSONB()).operate(op, _Json(other[0]), **kw)
+            return Condition(_AS_NUMBER, json, sql_type=sa.Numeric()).operate(op, *other, **kw)
         return super().operate(op, *other, **kw)
+
+    @property
+    def _is_open(self) -> bool:
+        """Whether this can hold values of several kinds, such as a `JsonValue`."""
+        # Fields of events have only a type in SQL.
+        return self.annotation in (object, Any) or not isinstance(self.annotation, type | None)
 
     # Unlike SQLAlchemy's, these take % and _ literally unless told otherwise.
     @override
@@ -796,12 +857,28 @@ class _Holds(Expression):
     @override
     def write(self, compiler: SQLCompiler, **kw: Any) -> str:
         serializer = dialect_of(compiler).serializer
-        value: object = _stored(self._values, serializer)
-        for step in reversed(self._path):
-            value = {step.stored(serializer): value}
-        alias, _ = locate(self._alias, self._path[0].model if self._path else None, kw.get("contents"))
-        text = compiler.process(sa.bindparam(None, serializer.dumps(value), sa.Text(), unique=True), **kw)
-        return f"({alias}.data @> CAST({text} as jsonb))"
+        alias, contents = locate(self._alias, self._path[0].model if self._path else None, kw.get("contents"))
+
+        def holds(depth: int) -> str:
+            """The same, asked of the part of the document that is this deep."""
+            value: object = _stored(self._values, serializer)
+            for step in reversed(self._path[depth:]):
+                value = {step.stored(serializer): value}
+            text = compiler.process(sa.bindparam(None, serializer.dumps(value), sa.Text(), unique=True), **kw)
+            part = "".join(f" -> {_quote(step.stored(serializer))}" for step in self._path[:depth])
+            return f"{alias}.data{part} @> CAST({text} as jsonb)"
+
+        depth = self._indexed_depth(contents)
+        # The first one is false, and not null, if the document lacks the part, so that it can be negated.
+        return f"({holds(0)} AND {holds(depth)})" if depth else f"({holds(0)})"
+
+    def _indexed_depth(self, contents: DocumentMapping[Any] | RecordSource | None) -> int | None:
+        """How deep the part is that has a GIN index of its own, unless there is one on the whole document."""
+        if not isinstance(contents, DocumentMapping) or contents.gin_index:
+            return None
+        indexed = {index.field for index in contents.indexes if isinstance(index, GinIndex)}
+        keys = [str(step.key) for step in self._path]
+        return next((depth for depth in range(len(keys), 0, -1) if ".".join(keys[:depth]) in indexed), None)
 
 
 @dataclass(frozen=True, slots=True)
@@ -1039,7 +1116,7 @@ class Items(_Collection):
         return self._alias, self._path, self._suffix
 
     def length(self) -> sa.ColumnElement[int]:
-        return sa.func.jsonb_array_length(sa.cast(self.whole(), JSONB), type_=sa.Integer())
+        return Condition("jsonb_array_length({})", sa.cast(self.whole(), JSONB), sql_type=sa.Integer())
 
     def __getitem__(self, position: int) -> Any:  # noqa: ANN401
         if position < 0:
@@ -1273,11 +1350,15 @@ class _JsonField(Field):
         return f"CASE WHEN {super().text(compiler, **kw)} IS NOT NULL THEN {self._json(compiler, **kw)} END"
 
     def _json(self, compiler: SQLCompiler, **kw: Any) -> str:  # noqa: ANN401
-        alias, _ = locate(self._alias, self._path[0].model if self._path else self._root, kw.get("contents"))
-        steps = (step for step in self._path if step.union is None)
+        alias, contents = locate(self._alias, self._path[0].model if self._path else self._root, kw.get("contents"))
+        path, column = self._path, "data"
+        markers = contents.metadata_fields if isinstance(contents, DocumentMapping) else {}
+        if path and path[0].model and markers.get(str(path[0].key)) is Metadata.HEADERS:
+            path, column = path[1:], "headers"
+        steps = (step for step in path if step.union is None)
         serializer = dialect_of(compiler).serializer
         keys = (_quote(step.stored(serializer)) for step in steps)
-        return "".join(["(", f"{alias}.data", *(f" -> {key}" for key in keys), ")::text"]).replace("%", "%%")
+        return "".join(["(", f"{alias}.{column}", *(f" -> {key}" for key in keys), ")::text"]).replace("%", "%%")
 
 
 def whole(value: Any) -> Any:  # noqa: ANN401

@@ -595,7 +595,14 @@ class EventProjection(Projection):
     A document that is returned is stored. Methods can be async, and can take a session for other work. It belongs to
     the save that is under way, so it cannot be saved itself, and cannot append events. Every method that accepts
     the type of an event receives it, in the order in which they were written.
+
+    A document that a method stores is written once the events that were read together are handled. Set
+    `tracks_documents` if a method for a later event has to load it. Documents built from events that way are usually
+    better off as a `SingleStreamProjection` or `MultiStreamProjection`.
     """
+
+    tracks_documents: bool = False
+    """Whether `session.load` returns what methods have stored for earlier events, which takes more memory."""
 
     async def enrich_events(self, session: QuerySession, events: Sequence[Event[Any]]) -> None:
         """Override this to add to the data of the events before they are handled, such as from other documents.

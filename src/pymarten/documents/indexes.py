@@ -109,8 +109,8 @@ class Index:
 class GinIndex:
     """A GIN index on one list or object in the documents, which finds what it contains.
 
-    .NET Marten uses it for conditions on lists. PyMarten does so only for `contains`, and only with `gin_index`, which
-    covers whole documents. This is for tables that .NET uses too.
+    It helps `contains`, `contains_all`, and what `any` compares with ``==``, as in .NET. The option `gin_index` covers
+    whole documents instead, which takes more space.
     """
 
     field: str

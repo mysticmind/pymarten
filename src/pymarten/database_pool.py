@@ -246,7 +246,7 @@ class DatabasePool(Tenancy):
             nonlocal result
             async with await self._connect() as connection:
                 rows = await (await connection.execute(self._sql(_TENANTS))).fetchall()
-            result = [TenantDatabase(name, from_npgsql(dsn), frozenset(tenants)) for name, dsn, tenants in rows]
+            result = [TenantDatabase.of_dotnet(name, dsn, frozenset(tenants)) for name, dsn, tenants in rows]
             return {tenant: database for database in result for tenant in database.tenants}
 
         await self._known.replace(read)
@@ -283,7 +283,7 @@ class DatabasePool(Tenancy):
             raise DisabledTenantError(tenant)
         if conninfo is None:
             raise ConfigurationError(f"the database {identifier!r} of tenant {tenant!r} is not in the pool any more")
-        return TenantDatabase(identifier, from_npgsql(conninfo), frozenset({tenant}))
+        return TenantDatabase.of_dotnet(identifier, conninfo, frozenset({tenant}))
 
     async def _list(self, connection: AsyncConnection[Any]) -> list[PooledDatabase]:
         rows = await (await connection.execute(self._sql(_LIST))).fetchall()

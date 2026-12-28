@@ -31,7 +31,7 @@ from pymarten.documents.indexes import VectorDistance
 from pymarten.documents.mapping import Concurrency
 from pymarten.documents.patching import Patch
 from pymarten.documents.query import DocumentMetadata, Query, Reader, TenantScope, only_one
-from pymarten.documents.rows import RowQuery, with_tables
+from pymarten.documents.rows import RowQuery, is_condition, with_tables
 from pymarten.documents.storage import DocumentId, DocumentStorage, check_id, known_version, show_deleted
 from pymarten.documents.tracking import Tracker, Tracking
 from pymarten.errors import ConfigurationError, StreamId
@@ -40,7 +40,7 @@ from pymarten.events.model import Event, NewEvent, PendingAppend
 from pymarten.events.operations import EventStore, QueryEventStore
 from pymarten.events.parking import Failure, Isolation
 from pymarten.events.progress import EventPosition, wait_for_all
-from pymarten.events.projections import AggregateSource, MultiStreamProjection, SingleProjection
+from pymarten.events.projections import AggregateSource, EventProjection, MultiStreamProjection, SingleProjection
 from pymarten.events.runner import ProjectionRunner, outcomes
 from pymarten.events.side_effects import MessageMetadata, SideEffects
 from pymarten.events.tombstones import TombstoneWriter
@@ -209,6 +209,7 @@ class QuerySession:
 
             await session.query_sql(Order, t"where d.data ->> 'Carrier' = {carrier} order by d.id limit 10")
 
+        If it begins with a condition, you can leave out the `where`.
         Values in braces are sent as parameters, and ``{Customer}`` stands for the table of another document type. The
         results include soft-deleted documents, as in .NET, but never those of other tenants. A table that you join has
         the documents of all tenants, so compare its `tenant_id`.
@@ -225,6 +226,8 @@ class QuerySession:
         if conditions:
             source = sql.SQL("(select * from {} as d where {})").format(source, sql.SQL(" and ").join(conditions))
         clauses = await with_tables(self._reader, t"" if clauses is None else clauses)
+        if is_condition(clauses):
+            clauses = t"where {clauses:q}"
         async with self._connection() as connection, connection.cursor(row_factory=tuple_row) as cursor:
             await cursor.execute(t"select {columns:q} from {source:q} as d {clauses:q}")
             return [self._reader.read(table, row) for row in await cursor.fetchall()]
@@ -874,10 +877,19 @@ class ProjectionSession(DocumentSession):
         Returns what a later stage of a composite projection is told about it.
         """
         runner = ProjectionRunner(self, self._reader, self._context, connection, inline=inline, isolation=isolation)
-        changes = await runner.run(projection, events)
+        if isinstance(projection, EventProjection) and projection.tracks_documents:
+            self._track(Tracking.IDENTITY)
+        try:
+            changes = await runner.run(projection, events)
+        finally:
+            self._track(Tracking.NONE)
         self._changes.add(*changes)
         await self._write(connection)
         return outcomes(projection, changes, self._tenant_id)
+
+    def _track(self, tracking: Tracking) -> None:
+        for session in self._all:
+            session._tracker.start(tracking)
 
     async def refold(
         self,

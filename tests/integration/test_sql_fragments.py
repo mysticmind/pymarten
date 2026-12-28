@@ -7,6 +7,7 @@ from uuid import UUID, uuid4
 
 import psycopg
 import pytest
+from psycopg import sql
 from pydantic import BaseModel, Field
 
 from pymarten import AutoCreate, DocumentStore, StoreOptions, TenancyStyle
@@ -149,3 +150,27 @@ async def test_mistakes(store: DocumentStore) -> None:
         with pytest.raises(psycopg.errors.SyntaxError):
             await session.query_sql(User, t"where")
         assert len(await session.query_sql(User)) == 4
+
+
+async def test_conditions_without_where(store: DocumentStore) -> None:
+    is_conjoined = store.options.tenancy is TenancyStyle.CONJOINED
+    async with store.query_session(tenant="acme" if is_conjoined else None) as session:
+        everyone = await session.query_sql(User, t"where true order by d.id")
+        assert everyone
+        nested, name = t"d.id is not null", sql.SQL("order by d.id")
+        for clauses in (
+            t"true order by d.id",
+            t"\n  d.id is not null order by d.id",
+            t"{True} order by d.id",
+            t"{nested:q} order by d.id",
+            t"(d.id is not null or false) order by d.id",
+            t"left(d.id::text, 0) = '' order by d.id",
+            t"d.data ->> 'x' is distinct from ' where ' order by d.id",
+            t"{name:q}",
+            t"-- a comment\nwhere true order by d.id",
+            t"left join (select 1) as o(x) on true order by d.id",
+            t", (select 1) as o(x) order by d.id",
+        ):
+            assert await session.query_sql(User, clauses) == everyone
+        assert await session.query_sql(User, t"false") == []
+        assert await session.query_sql(User, t"  ") != []

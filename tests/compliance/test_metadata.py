@@ -179,6 +179,9 @@ async def test_headers(store: DocumentStore) -> None:
     assert (await save(store, other)).headers == {}
     async with store.query_session() as session:
         assert await session.query(Note).where(n.headers["name"] == "Jeremy").select(n.id).to_list() == [note.id]
+        for condition in (n.headers["hour"] == 5, n.headers["hour"] > 4, n.headers["hour"].in_([4, 5])):
+            assert await session.query(Note).where(condition).select(n.id).to_list() == [note.id]
+        assert not await session.query(Note).where(n.headers["hour"] == 6).exists()
         assert await session.query(Note).where(n.headers.has_key("hour")).select(n.headers).to_list() == [
             {"name": "Jeremy", "hour": 5}
         ]
