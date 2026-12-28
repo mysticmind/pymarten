@@ -1,6 +1,6 @@
 # Where the work stands
 
-Paused on 2026-12-28, on the local branch `main`. Nothing has been pushed.
+Work goes on in the local branch `parity`, which starts from `main`.
 
 ## What works
 
@@ -37,8 +37,7 @@ That is 679 open. Some of them only concern .NET, but are not recorded as such y
 
 ## Where to go on
 
-1. The rest of the event sourcing tests. Real gaps among them: rewinding a projection (only subscriptions can be
-   rewound), and holding or waiting for the replay or discard of parked documents on the command line.
+1. The rest of the event sourcing tests.
 2. The daemon tests, which are the largest group.
 3. Events partitioned by tenant, documents, core, LINQ and multi-tenancy.
 4. The user guide, which was put off.

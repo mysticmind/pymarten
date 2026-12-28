@@ -219,10 +219,15 @@ class ParkingLot:
         await connection.execute(query, {**_key(projection), "tenant": tenant, "identity": str(identity)})
         await self._count(connection, projection, self._context.partition_of(tenant))
 
-    async def clear(self, connection: AsyncConnection[Any], projection: Versioned, tenant: str | None = None) -> None:
+    async def clear(
+        self, connection: AsyncConnection[Any], projection: Versioned, tenant: str | None = None, *, after: int = 0
+    ) -> None:
+        """Forget what is parked because of an event after a sequence number."""
         if await self.exists(connection):
-            query = sql.SQL("delete from {} where {}").format(self._table, _own(tenant))
-            await connection.execute(query, {**_key(projection), "tenant": tenant})
+            query = sql.SQL("delete from {} where {} and first_failing_seq > %(after)s").format(
+                self._table, _own(tenant)
+            )
+            await connection.execute(query, {**_key(projection), "tenant": tenant, "after": after})
             await self._count(connection, projection, tenant)
 
     async def note_attempt(

@@ -1,6 +1,7 @@
 """Parked documents with natural keys, of tenants, and when the data they are about is deleted."""
 
 import asyncio
+import logging
 from datetime import timedelta
 from typing import Annotated, Any, ClassVar
 from uuid import UUID, uuid4
@@ -11,7 +12,9 @@ from pydantic import BaseModel, RootModel
 
 from pymarten import (
     AutoCreate,
+    DaemonMode,
     DaemonOptions,
+    DeadLetterEvent,
     DocumentStore,
     MappedNaturalKey,
     MultiStreamProjection,
@@ -333,3 +336,248 @@ async def test_commands(conninfo: str, poisoned: set[object], capsys: pytest.Cap
     assert (code, output.count(str(ledger)), "KeyedLedger" in output) == (0, 1, False)
     code, output = await command("--projection", "PlainLedger", "--discard", "--all", "--yes")
     assert (code, "--discard needs --identity" in output) == (1, True)
+
+
+@pytest.mark.baseline(f"{COMMANDS}.a_replay_waits_for_the_node_running_the_shard")
+async def test_commands_wait_for_another_process(
+    conninfo: str, poisoned: set[object], capsys: pytest.CaptureFixture[str]
+) -> None:
+    settings = options()
+
+    def new_store() -> DocumentStore:
+        store = DocumentStore(conninfo, settings)
+        store.projections.snapshot(PlainLedger, SnapshotLifecycle.ASYNC)
+        return store
+
+    async def replay(*arguments: str) -> tuple[int, str]:
+        capsys.readouterr()
+        command = ("projections", "parked", "--projection", "PlainLedger", "--replay", "--yes", *arguments)
+        return await asyncio.to_thread(run, new_store(), command), capsys.readouterr().out.splitlines()[-1]
+
+    ledger = uuid4()
+    busy = DaemonOptions(
+        mode=DaemonMode.HOT_COLD,
+        fast_polling=timedelta(milliseconds=10),
+        slow_polling=timedelta(milliseconds=50),
+        heartbeat=timedelta(milliseconds=100),
+    )
+    async with new_store() as store:
+        await append(store, ledger, Posted())
+        async with store.projection_daemon(busy) as daemon:
+            await store.wait_for_non_stale_projection_data(SOON)
+            poisoned.add(ledger)
+            await append(store, ledger, Broken(), Posted())
+            await store.wait_for_non_stale_projection_data(SOON)
+            only = ("--identity", str(ledger))
+            assert await replay(*only, "--wait", "15s") == (1, f"{ledger}: failed again: poisoned")
+            poisoned.clear()
+            assert await replay(*only, "--wait", "15s") == (0, f"{ledger}: replayed")
+            assert await daemon.parked_identities() == []
+            async with store.query_session() as session:
+                assert await session.load(PlainLedger, ledger) == PlainLedger(id=ledger, postings=2)
+
+
+@pytest.mark.baseline(f"{COMMANDS}.a_discard_is_held_until_the_shard_next_starts")
+async def test_a_discard_while_nothing_runs(
+    conninfo: str, poisoned: set[object], capsys: pytest.CaptureFixture[str]
+) -> None:
+    """.NET leaves this to the next daemon. Here the command does it, with the same result."""
+    settings, ledger = options(), uuid4()
+
+    def new_store() -> DocumentStore:
+        store = DocumentStore(conninfo, settings)
+        store.projections.snapshot(PlainLedger, SnapshotLifecycle.ASYNC)
+        return store
+
+    async with new_store() as store:
+        await append(store, ledger, Posted())
+        await store.projection_daemon(QUICK).catch_up()
+        poisoned.add(ledger)
+        await append(store, ledger, Broken(), Posted())
+        await store.projection_daemon(QUICK).catch_up()
+        command = ("projections", "parked", "--projection", "PlainLedger", "--discard", "--identity", str(ledger))
+        assert await asyncio.to_thread(run, new_store(), (*command, "--yes")) == 0
+        assert f"{ledger}: discarded" in capsys.readouterr().out
+        async with store.projection_daemon(QUICK) as daemon:
+            await append(store, uuid4(), Posted())
+            await store.wait_for_non_stale_projection_data(SOON)
+            assert await daemon.parked_identities() == []
+        async with store.query_session() as session:
+            assert await session.load(PlainLedger, ledger) == PlainLedger(id=ledger, postings=2)
+            assert await session.query(DeadLetterEvent).count() == 1
+
+
+@pytest.mark.baseline(
+    f"{PARKING}.a_rewind_at_or_above_the_failing_event_keeps_the_park",
+    f"{PARKING}.a_rewind_below_the_park_deletes_it_and_the_index_rows_above_the_floor",
+)
+async def test_rewinding_parked_documents(conninfo: str) -> None:
+    accounts = Accounts("index")
+    async with DocumentStore(conninfo, options()) as store:
+        store.projections.add(accounts, ProjectionLifecycle.ASYNC)
+        daemon, account = store.projection_daemon(QUICK), uuid4()
+        await append(store, uuid4(), PostedTo(account=account), PostedTo(account=uuid4()), PostedTo(account=account))
+        await daemon.catch_up()
+        accounts.refuses = True
+        await append(store, uuid4(), Refused(account=account), PostedTo(account=account))
+        await daemon.catch_up()
+        [row] = await daemon.parked_identities()
+        assert row.first_failing_sequence == 4
+
+        async def noted() -> list[int]:
+            index = f"select seq_id from {store.options.schema}.mt_slice_index_account_v1 order by 1"  # noqa: S608
+            async with await psycopg.AsyncConnection.connect(conninfo) as connection:
+                return [each for (each,) in await (await connection.execute(index.encode())).fetchall()]
+
+        assert await noted() == [1, 2, 3, 4, 5]
+        await daemon.rewind_subscription(Accounts, after=4)
+        assert (await daemon.parked_identities(), await noted()) == ([row], [1, 2, 3, 4])
+        await daemon.catch_up()
+        await daemon.rewind_subscription("Account", after=3)
+        assert (await daemon.parked_identities(), await noted()) == ([], [1, 2, 3])
+        accounts.refuses = False
+        await daemon.catch_up()
+        assert await noted() == [1, 2, 3, 4, 5]
+        async with store.query_session() as session:
+            document = await session.load(Account, account)
+            assert document is not None
+            assert document.postings == 4
+        await daemon.rewind_subscription(Account)
+        await daemon.catch_up()
+        async with store.query_session() as session:
+            document = await session.load(Account, account)
+            assert document is not None
+            assert document.postings == 8  # Such documents do not know which events they have.
+
+
+async def test_rewinding_a_document_of_one_stream(conninfo: str) -> None:
+    """It knows its version, so it takes no event twice. One that is gone comes back."""
+    async with DocumentStore(conninfo, options()) as store:
+        store.projections.snapshot(PlainLedger, SnapshotLifecycle.ASYNC)
+        daemon, kept, lost = store.projection_daemon(QUICK), uuid4(), uuid4()
+        for ledger in (kept, lost):
+            await append(store, ledger, Posted(), Posted())
+        await daemon.catch_up()
+        async with store.lightweight_session() as session:
+            session.delete(PlainLedger, lost)
+            await session.save_changes()
+        await daemon.rewind_subscription(PlainLedger)
+        await daemon.catch_up()
+        async with store.query_session() as session:
+            for ledger in (kept, lost):
+                assert await session.load(PlainLedger, ledger) == PlainLedger(id=ledger, postings=2)
+
+
+class ScannedAccounts(Accounts):
+    def __init__(self) -> None:
+        super().__init__("index")
+        self.slice_index = None
+
+
+@pytest.mark.baseline(
+    f"{PARKING}.building_the_daemon_logs_how_each_async_projection_handles_a_failing_identity",
+    f"{PARKING}.the_parked_table_is_always_created_and_a_slice_index_only_for_a_projection_that_asks",
+)
+async def test_what_a_failure_does(conninfo: str, caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.INFO, "pymarten")
+    for projection, says in ((Accounts("index"), "is parked"), (ScannedAccounts(), "holds up the projection")):
+        caplog.clear()
+        async with DocumentStore(conninfo, options()) as store:
+            store.projections.snapshot(PlainLedger, SnapshotLifecycle.ASYNC)
+            store.projections.add(projection, ProjectionLifecycle.ASYNC)
+            await store.storage.apply_all_configured_changes_to_database()
+            async with store.projection_daemon(QUICK):
+                pass
+            async with await psycopg.AsyncConnection.connect(conninfo) as connection:
+                rows = await connection.execute(
+                    "select table_name, column_name, data_type from information_schema.columns where table_schema = %s"
+                    " and (table_name = 'mt_parked_identities' or table_name like 'mt_slice_index%%')"
+                    " order by ordinal_position",
+                    (store.options.schema,),
+                )
+                columns = await rows.fetchall()
+        assert "PlainLedger (SINGLE_STREAM): a document that fails is parked" in caplog.messages
+        access = projection.identity_access.name
+        assert f"Account ({access}): a document that fails {says}" in caplog.messages
+        assert any(table == "mt_parked_identities" for table, *_ in columns)
+        assert [column for table, *column in columns if table != "mt_parked_identities"] == (
+            [["tenant_id", "character varying"], ["identity", "uuid"], ["seq_id", "bigint"]]
+            if access == "SLICE_INDEX"
+            else []
+        )
+
+
+@pytest.mark.baseline(f"{PARKING}.removing_tenants_deletes_their_parks_and_index_rows")
+async def test_removing_a_tenant_with_parked_documents(conninfo: str) -> None:
+    accounts, account = Accounts("index"), uuid4()
+    async with DocumentStore(conninfo, options(tenancy=TenancyStyle.CONJOINED)) as store:
+        store.projections.add(accounts, ProjectionLifecycle.ASYNC)
+        daemon = store.projection_daemon(QUICK)
+        accounts.refuses = True
+        for tenant in ("one", "two"):
+            await append(store, uuid4(), PostedTo(account=account), Refused(account=account), tenant=tenant)
+        await daemon.catch_up()
+
+        async def left() -> tuple[list[str], list[str]]:
+            index = f"select tenant_id from {store.options.schema}.mt_slice_index_account_v1 order by 1"  # noqa: S608
+            async with await psycopg.AsyncConnection.connect(conninfo) as connection:
+                rows = [each for (each,) in await (await connection.execute(index.encode())).fetchall()]
+            return [row.tenant_id for row in await daemon.parked_identities()], rows
+
+        assert await left() == (["one", "two"], ["one", "one", "two", "two"])
+        await store.clean.delete_all_tenant_data("else")
+        assert await left() == (["one", "two"], ["one", "one", "two", "two"])
+        await store.clean.delete_all_tenant_data("one")
+        assert await left() == (["two"], ["two", "two"])
+
+
+@pytest.mark.baseline(f"{PARKING}.the_fetch_apis_see_the_right_aggregate_before_while_and_after_a_park")
+@pytest.mark.parametrize("model", [PlainLedger, KeyedLedger, KeyedNamedLedger])
+async def test_fetching_a_parked_document(conninfo: str, poisoned: set[object], model: type[Ledger]) -> None:
+    named = model is KeyedNamedLedger
+    identity = StreamIdentity.STRING if named else StreamIdentity.GUID
+    async with DocumentStore(conninfo, options(stream_identity=identity)) as store:
+        store.projections.snapshot(model, SnapshotLifecycle.ASYNC)
+        daemon = store.projection_daemon(QUICK)
+        ledger, other = ("ledger", "other") if named else (uuid4(), uuid4())
+        key: Any = Number("L-1") if model is KeyedLedger else ledger
+
+        async def fetched() -> list[int]:
+            found = []
+            for fetch in ("latest", "writing", "many"):
+                async with store.lightweight_session() as session:
+                    if fetch == "latest":
+                        document = await session.events.fetch_latest(model, key)
+                    elif fetch == "writing":
+                        document = (await session.events.fetch_for_writing(model, key)).aggregate
+                    else:
+                        [stream] = await session.events.fetch_many_for_writing(model, [key])
+                        document = stream.aggregate
+                assert document is not None
+                found.append(document.postings)
+            return found
+
+        async def stored(stream_id: UUID | str) -> int:
+            async with store.query_session() as session:
+                document = await session.load(model, stream_id)
+                assert document is not None
+                return document.postings
+
+        await append(store, ledger, Opened(number=Number("L-1")), Posted(), Posted())
+        await append(store, other, Opened(number=Number("L-2")), Posted())
+        await daemon.catch_up()
+        assert await fetched() == [2, 2, 2]
+        poisoned.add(ledger)
+        await append(store, ledger, Broken(), Posted())
+        await append(store, other, Posted())
+        await daemon.catch_up()
+        [row] = await daemon.parked_identities()
+        assert (row.identity, row.failure_category) == (ledger, "ApplyEvent")
+        assert (await stored(ledger), await stored(other)) == (2, 2)
+        with pytest.raises(ValueError, match="poisoned"):
+            await fetched()
+        poisoned.clear()
+        assert (await fetched(), await stored(ledger)) == ([3, 3, 3], 2)
+        assert (await daemon.replay_parked_identity(model, ledger)).outcome is ParkedOutcome.REPLAYED
+        assert (await fetched(), await stored(ledger)) == ([3, 3, 3], 3)
+        assert await daemon.parked_identities() == []

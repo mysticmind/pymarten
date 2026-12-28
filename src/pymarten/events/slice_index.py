@@ -59,6 +59,18 @@ class SliceIndex:
         await connection.execute(query, {"tenant": self._partition})
         await write_mark(self._context, connection, self.mark_key, 0, self._partition)
 
+    async def exists(self, connection: AsyncConnection[Any]) -> bool:
+        return await self._context.has_table(connection, self.name)
+
+    async def rewind(self, connection: AsyncConnection[Any], after: int) -> None:
+        """Forget the events after a sequence number, because the projection is about to apply them again."""
+        query = sql.SQL(
+            "delete from {} where seq_id > %(after)s and (%(tenant)s::text is null or tenant_id = %(tenant)s)"
+        ).format(self.table)
+        await connection.execute(query, {"tenant": self._partition, "after": after})
+        if (mark := await self.starts_after(connection)) is not None and mark > after:
+            await write_mark(self._context, connection, self.mark_key, after, self._partition)
+
     async def starts_after(self, connection: AsyncConnection[Any]) -> int | None:
         """The mark, or `None` if the projection has never run with this index."""
         return await read_mark(self._context, connection, self.mark_key, self._partition)

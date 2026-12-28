@@ -21,7 +21,7 @@ import sys
 import time
 from argparse import ArgumentParser, ArgumentTypeError, BooleanOptionalAction, Namespace, RawDescriptionHelpFormatter
 from collections.abc import AsyncGenerator, Awaitable, Callable, Iterable, Mapping, Sequence
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -57,6 +57,8 @@ type Command = Callable[[Store, Namespace], Awaitable[bool]]
 
 VARIABLE = "PYMARTEN_STORE"
 _SUBJECT = "marten://main/"
+_LOOK_AGAIN = 0.25
+"""Seconds between looks at what another process does."""
 _E, _S = RECORDS[Event], RECORDS[StreamState]
 
 
@@ -470,10 +472,32 @@ async def _parked(store: Store, options: Namespace) -> bool:
             settle = daemon.replay_parked_identity if options.replay else daemon.discard_parked_identity
             for parked in group:
                 result = await settle(parked.projection_name, parked.identity, tenant=parked.tenant_id)
-                succeeded &= result.outcome not in (ParkedOutcome.FAILED_AGAIN, ParkedOutcome.NOT_PARKED)
-                reason = f": {result.error}" if result.error is not None else ""
-                print(f"{plain(result.identity)}: {result.outcome.name.lower().replace('_', ' ')}{reason}")
+                outcome, reason = result.outcome, str(result.error or "")
+                if outcome is ParkedOutcome.REQUESTED and options.wait is not None:
+                    done = ParkedOutcome.REPLAYED if options.replay else ParkedOutcome.DISCARDED
+                    outcome, reason = await _answer(daemon, parked, done, options.wait)
+                    succeeded &= outcome is done
+                succeeded &= outcome not in (ParkedOutcome.FAILED_AGAIN, ParkedOutcome.NOT_PARKED)
+                text = outcome.name.lower().replace("_", " ")
+                print(f"{plain(parked.identity)}: {text}{f': {reason}' if reason else ''}")
     return succeeded
+
+
+async def _answer(
+    daemon: ProjectionDaemon, asked: ParkedIdentity, done: ParkedOutcome, patience: timedelta
+) -> tuple[ParkedOutcome, str]:
+    """Wait until the process that runs a projection has done what it was asked to do with a parked document."""
+    with suppress(TimeoutError):
+        async with asyncio.timeout(patience.total_seconds()):
+            while True:
+                rows = await daemon.parked_identities(asked.projection_name, tenant=asked.tenant_id)
+                row = next((each for each in rows if each.identity == asked.identity), None)
+                if row is None:
+                    return done, ""
+                if row.requested_action is None and row.replay_attempts > asked.replay_attempts:
+                    return ParkedOutcome.FAILED_AGAIN, row.last_attempt_error or ""
+                await asyncio.sleep(_LOOK_AGAIN)
+    return ParkedOutcome.REQUESTED, f"not done after {patience.total_seconds():g} seconds"
 
 
 def _parked_row(database: str, parked: ParkedIdentity) -> list[object]:
@@ -976,6 +1000,9 @@ def _parser(*, finds_store: bool) -> ArgumentParser:
     change.add_argument("--discard", action="store_true", help="build one again without the events that fail")
     parked.add_argument("--identity", metavar="ID", help="this document")
     parked.add_argument("--all", action="store_true", help="all of them")
+    parked.add_argument(
+        "--wait", type=_duration, metavar="TIME", help="such as 60s, for another process that runs the projection"
+    )
     parked.add_argument("--oldest", type=_positive, metavar="N", help="the ones that have waited the longest")
     for each in (run_all, rebuild, floor, parked):
         each.add_argument("-p", "--projection", metavar="NAME", help="only this one")

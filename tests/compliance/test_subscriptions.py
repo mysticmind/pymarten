@@ -253,7 +253,7 @@ async def test_rewinding(open_store: OpenStore, running: bool) -> None:
         for nothing in ({"after": 9}, {"since": datetime.now(UTC)}):
             await daemon.rewind_subscription(Recorder, **nothing)
             assert await finish() == []
-        with pytest.raises(ConfigurationError, match="no subscription"):
+        with pytest.raises(ConfigurationError, match="no async projection or subscription"):
             await daemon.rewind_subscription("Other")
         with pytest.raises(ConfigurationError, match="no inline or async projection"):
             await daemon.rebuild("Recorder")

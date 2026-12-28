@@ -228,7 +228,7 @@ async def test_the_snapshot_changes_between_two_reads(
 async def test_a_stream_grows_between_two_reads(
     store: DocumentStore, monkeypatch: pytest.MonkeyPatch, before: int
 ) -> None:
-    """The decision may be based on either state, but is not saved if something happened after its version."""
+    """The decision is based on the stream as it is then, unless it had not been there. Then the save finds out."""
     if before:
         await tick(store, 1, 2, 3)
         await catch_up(store)
@@ -241,12 +241,16 @@ async def test_a_stream_grows_between_two_reads(
         done = between(monkeypatch, QueryEventStore, "_fetch_stream_row", grow)
         stream = await session.events.fetch_for_writing(Clock, "clock")
         assert done
-        assert stream.current_version == before
+        seen = stream.current_version, stream.aggregate
+        assert seen == ((4, Clock(id="clock", ticks=[1, 2, 3, 4])) if before else (0, None))
         stream.append(Ticked(number=5))
-        with pytest.raises((ConcurrencyError, StreamAlreadyExistsError)):
+        if before:
             await session.save_changes()
+        else:
+            with pytest.raises((ConcurrencyError, StreamAlreadyExistsError)):
+                await session.save_changes()
     async with store.lightweight_session() as session:
-        assert await latest(session) == Clock(id="clock", ticks=[1, 2, 3, 4] if before else [4])
+        assert await latest(session) == Clock(id="clock", ticks=[1, 2, 3, 4, 5] if before else [4])
 
 
 @pytest.mark.baseline(

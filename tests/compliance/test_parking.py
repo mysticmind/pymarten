@@ -321,6 +321,7 @@ async def test_replaying_several(new_world: NewWorld) -> None:
     "a_durable_request_is_run_by_the_shard_on_its_heartbeat",
     "parked_identities_and_a_pending_request_survive_a_restart",
 )
+@pytest.mark.baseline("EventSourcingTests.parking_failing_identities.a_durable_request_from_any_process_marks_the_rows")
 async def test_asking_another_process(new_world: NewWorld) -> None:
     world: World = await new_world()
     daemon = world.store.projection_daemon(QUICK)

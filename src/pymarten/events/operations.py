@@ -1011,7 +1011,16 @@ class EventStore(QueryEventStore):
         if expected_version is not None and expected_version != version:
             raise StreamVersionError(plain(reference), expected_version, version)
         _replayed.set(0)
-        aggregate = await self._load_for_writing(aggregate_type, stream_id, row)
+        aggregate, reached = await self._load_for_writing(aggregate_type, stream_id, row)
+        while not lock and reached is not None and reached > version:
+            # An event has arrived between the two reads, or this is a snapshot with a version of its own.
+            row, before = await self._fetch_stream_row(stream_id), version
+            version = row["version"] if row else 0
+            if expected_version is not None and expected_version != version:
+                raise StreamVersionError(plain(reference), expected_version, version)
+            if version in (before, reached):
+                break
+            aggregate, reached = await self._load_for_writing(aggregate_type, stream_id, row)
         if self._context.options.telemetry.fetch_for_writing_metrics:
             plan = self._source(aggregate_type).lifecycle.name.capitalize()
             measure_fetch(aggregate_type, plan, _replayed.get())
@@ -1032,21 +1041,22 @@ class EventStore(QueryEventStore):
 
     async def _load_for_writing[T: BaseModel](
         self, aggregate_type: type[T], stream_id: StreamId, row: DictRow | None
-    ) -> T | None:
-        """The aggregate of a stream, from the cache if possible."""
+    ) -> tuple[T | None, int | None]:
+        """The aggregate of a stream, from the cache if possible, and the version of the last event in it, if known."""
         version = row["version"] if row else 0
         if row is None:
             await self._check_no_snapshot(aggregate_type, stream_id)
         if aggregate_type not in self._context.registry.cached_for_writing:
-            return await self._current(aggregate_type, stream_id, version) if row else None
+            return await self._read_current(aggregate_type, stream_id, version) if row else (None, None)
         key = AggregateKey(aggregate_type, self._context.name, self._tenant_id, stream_id)
         # Even if there is no stream, or an entry could outlive it and be taken for that of a new one with this id.
         cached = self._context.options.aggregate_write_cache.take(key)
         self._fetched.pop(key, None)
         if row is None:
-            return None
+            return None, None
         if row["is_archived"]:
-            return await self._current(aggregate_type, stream_id, version)
+            return await self._read_current(aggregate_type, stream_id, version)
+        reached: int | None = version
         source = self._source(aggregate_type)
         aggregate = await self._continue(source, stream_id, cached, version) if cached is not None else None
         if source.lifecycle is ProjectionLifecycle.LIVE:
@@ -1057,13 +1067,13 @@ class EventStore(QueryEventStore):
             is_current = aggregate is not None
         else:
             if aggregate is None:
-                aggregate = await self._current(aggregate_type, stream_id, version)
+                aggregate, reached = await self._read_current(aggregate_type, stream_id, version)
             # A snapshot that was patched has another version, which says nothing about its stream.
             is_current = aggregate is not None and version_of(self._reader, aggregate) == version
         if is_current:
             # A copy, because the caller can change the aggregate.
             self._fetched[key] = CachedAggregate(deepcopy(aggregate), version)
-        return aggregate
+        return aggregate, reached
 
     async def _continue[T: BaseModel](
         self, source: AggregateSource[T], stream_id: StreamId, cached: CachedAggregate, version: int

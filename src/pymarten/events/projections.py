@@ -893,6 +893,8 @@ class ProjectionRegistry:
         is_global: bool = False,
     ) -> AggregateSource[Any]:
         """Register an aggregate, without deciding what runs it."""
+        if issubclass(aggregate, Projection):
+            raise ConfigurationError(f"{aggregate.__name__} is a projection, so use add({aggregate.__name__}(), ...)")
         grouping: MultiStreamProjection[Any] | None = None
         if by_tag is not None:
             grouping = MultiStreamProjection()
@@ -1148,7 +1150,7 @@ class ProjectionRegistry:
         return [each for each in self.asynchronous if not isinstance(each, Subscription) and builds(each)]
 
     def find_async(self, name: str | type) -> Runnable | Subscription:
-        """An async projection or subscription, by what `find` or `find_subscription` accepts, also of its parts."""
+        """An async projection or subscription, by its name or class, or by what one of its parts builds."""
         for each in self.asynchronous:
             if isinstance(each, Subscription):
                 if name in (each.versioned_name, type(each)):
@@ -1156,13 +1158,6 @@ class ProjectionRegistry:
             elif _is_named(each, name) or any(_is_named(member, name) for member in members_of(each)):
                 return each
         raise ConfigurationError(f"there is no async projection or subscription for {name!r}")
-
-    def find_subscription(self, subscription: str | type) -> Subscription:
-        """A subscription by its name or class."""
-        for each in self.asynchronous:
-            if isinstance(each, Subscription) and subscription in (each.versioned_name, type(each)):
-                return each
-        raise ConfigurationError(f"there is no subscription {subscription!r}")
 
     def _claim(self, name: str) -> None:
         if name in self._names:

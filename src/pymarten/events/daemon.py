@@ -416,6 +416,7 @@ class ProjectionDaemon:
             if self._task is not None:
                 raise ConfigurationError("the daemon has already been started")
             await self._context.prepare()
+            self._describe_parking()
             self._stopping.clear()
             for shard in self._shards:
                 shard.first_mark, shard.begun = None, False
@@ -430,6 +431,15 @@ class ProjectionDaemon:
                 raise
             finally:
                 waiter.cancel()
+
+    def _describe_parking(self) -> None:
+        """Log what a document that fails does to the others, which depends on how its events can be found again."""
+        for projection in self._context.projections.asynchronous:
+            for member in [] if isinstance(projection, Subscription) else members_of(projection):
+                if isinstance(member, AggregateSource):
+                    parks = self._options.park_failures and self._parks(projection)
+                    outcome = "is parked" if parks else "holds up the projection"
+                    logger.info("%s (%s): a document that fails %s", member.name, member.identity_access.name, outcome)
 
     async def stop(self) -> None:
         """Finish the work that is under way, and let other processes take over. It can be started again."""
@@ -852,13 +862,17 @@ class ProjectionDaemon:
     ) -> None:
         """Repeat all events after a sequence number, or since a time, for a subscription given by its name or class.
 
+        This also takes an async projection. Its documents stay as they are. Those of a single stream skip the events
+        that they have, but others take them twice, so consider `rebuild`. Documents that were parked because of an
+        event that is repeated are no longer parked.
+
         If the subscription started from its first run, events before that are not repeated. If another process runs it,
         that one notices when the next event is appended.
 
         With `StoreOptions.partition_events_by_tenant`, this can be limited to the events of one tenant. A sequence
         number needs that, because it means something else for each.
         """
-        runnable = self._context.projections.find_subscription(subscription)
+        runnable = self._context.projections.find_async(subscription)
         apart = self._context.options.partition_events_by_tenant
         if tenant is not None and not apart:
             raise ConfigurationError("to repeat the events of one tenant, use partition_events_by_tenant=True")
@@ -872,7 +886,12 @@ class ProjectionDaemon:
                 floor = await read_floor(self._context, connection, runnable.name, each) or 0
                 start = min(position, max(start, floor))
                 await self._record(connection, runnable, start, each)
-                await forget_dead_letters(self._context, connection, runnable.name, start, each)
+                members = [runnable] if isinstance(runnable, Subscription) else members_of(runnable)
+                for name in {runnable.name, *(member.name for member in members)}:
+                    await forget_dead_letters(self._context, connection, name, start, each)
+                    await self._parking.clear(connection, _Part(name, runnable.version), each, after=start)
+                if (index := self._slice_index(runnable, each)) is not None and await index.exists(connection):
+                    await index.rewind(connection, start)
         for shard in self._shards:
             if shard.projection is runnable and tenant in (None, shard.tenant):
                 shard.rewound = True
