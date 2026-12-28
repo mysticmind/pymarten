@@ -72,7 +72,14 @@ async def registered_tenants(connection: AsyncConnection[Any], options: StoreOpt
         if exists:
             query = sql.SQL("select partition_value, coalesce(partition_suffix, partition_value) from {} order by 1")
             table = sql.Identifier(schema, TENANTS_TABLE)
-            return dict(await (await connection.execute(query.format(table))).fetchall())
+            tenants = dict(await (await connection.execute(query.format(table))).fetchall())
+            # These become parts of names, also in the function that appends events, which does not expect such text.
+            if wrong := {tenant: suffix for tenant, suffix in tenants.items() if _is_unsafe(suffix)}:
+                raise ConfigurationError(
+                    f"{schema}.{TENANTS_TABLE} has names for partitions with a quote, \\ or control character, which"
+                    f" neither PyMarten nor .NET Marten writes: {wrong}. Find out where they come from and delete them"
+                )
+            return tenants
     return {}
 
 
@@ -133,9 +140,13 @@ def check_reserved(tenants: Mapping[str, str]) -> None:
             )
 
 
+def _is_unsafe(name: str) -> bool:
+    return any(character in "\"'\\" or unicodedata.category(character) == "Cc" for character in name)
+
+
 def check_tenant_name(tenant: str) -> None:
     """Refuse what .NET refuses in names that it derives from a tenant."""
-    if any(character in "\"'\\" or unicodedata.category(character) == "Cc" for character in tenant):
+    if _is_unsafe(tenant):
         raise ConfigurationError(f"tenant {tenant!r} cannot have partitions, with a quote, \\ or control character")
 
 

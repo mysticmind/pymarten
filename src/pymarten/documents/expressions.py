@@ -35,6 +35,7 @@ from pymarten.documents.indexes import GinIndex
 from pymarten.documents.mapping import DocumentMapping, field_type, may_be_none, plain, unwrap, value_type_of
 from pymarten.errors import ConfigurationError, SerializationError
 from pymarten.metadata import Metadata
+from pymarten.naming import column_name
 from pymarten.options import EnumStorage, StreamIdentity
 from pymarten.serialization import JsonSerializer
 
@@ -142,7 +143,9 @@ class _EnumType(sa.TypeDecorator[Any]):
     @override
     def process_bind_param(self, value: object, dialect: Dialect) -> object:
         assert isinstance(dialect, MartenDialect)  # noqa: S101
-        return dialect.serializer.enum_value(value, self._storage(dialect)) if isinstance(value, Enum) else value
+        if not isinstance(value, Enum):
+            return value
+        return dialect.serializer.enum_in_column(value) if self._in_column else dialect.serializer.enum_value(value)
 
 
 class _ValueType(sa.TypeDecorator[Any]):
@@ -272,7 +275,7 @@ def _json_text(alias: str | None, path: _Path, serializer: JsonSerializer, colum
 def field_sql(mapping: DocumentMapping[Any], field: str, serializer: JsonSerializer, schema: str) -> str:
     """The expression Marten puts in an index on a field."""
     if column := mapping.own_column(field):
-        return column
+        return column_name(column)
     return f"({value_sql(mapping, field, serializer, schema)})"
 
 
@@ -293,7 +296,7 @@ def column_or_text(
 ) -> str:
     """The text of a field, from its own column if it has one."""
     if column := mapping.own_column(field):
-        return f"{alias}.{column}" if alias else column
+        return f"{alias}.{column}" if alias else column_name(column)
     return json_text(mapping, field, serializer, alias)
 
 
@@ -336,10 +339,9 @@ def copy_sql(mapping: DocumentMapping[Any], field: str, serializer: JsonSerializ
         return f"nullif({data}, 'null')" if column == "jsonb" else f"nullif({data}, 'null')::{column}"
     path, python_type, _ = _resolve(mapping.owner_of(field), field)
     if not column.endswith("[]"):
-        if _is_enum(python_type) and serializer.column_enums is not serializer.enums:
+        if _is_enum(python_type) and serializer.differs_in_columns(python_type):
             members = " ".join(
-                f"WHEN {_quote(str(serializer.enum_value(member)))}"
-                f" THEN {_quote(serializer.enum_value(member, serializer.column_enums))}"
+                f"WHEN {_quote(str(serializer.enum_value(member)))} THEN {_quote(serializer.enum_in_column(member))}"
                 for member in python_type
             )
             return f"CASE {_json_text(None, path, serializer)} {members} END"
@@ -667,7 +669,7 @@ class Field(Expression):
         if self._root is not None and contents is None and kw.get("contents") is not None:
             raise ConfigurationError(f"nothing in this query has the alias {alias!r}; join it")
         # If columns have enums in another form than the JSON, only comparisons with a value and the order use them.
-        differs = _is_enum(self.annotation) and dialect.serializer.column_enums is not dialect.serializer.enums
+        differs = _is_enum(self.annotation) and dialect.serializer.differs_in_columns(self.annotation)
         if (column := self._column(contents)) and (kw.get("in_order") or not differs):
             return f"{alias}.{column}"
         text = self.text(compiler, **kw)

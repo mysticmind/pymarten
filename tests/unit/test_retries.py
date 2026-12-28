@@ -8,6 +8,52 @@ from psycopg_pool import PoolTimeout
 from pymarten.retries import can_read_again, can_save_again
 
 READS = "CoreTests.read_retry_classification"
+WRITES = "CoreTests.write_retry_classification"
+
+
+def of_state(state: str) -> psycopg.Error:
+    return errors.lookup(state)()
+
+
+@pytest.mark.baseline(f"{WRITES}.server_reported_and_transient_is_safe_to_retry")
+@pytest.mark.parametrize(
+    "state",
+    [
+        *("40P01", "40000", "53000", "53300", "53200", "53100", "53400"),
+        *("55P03", "55006", "55000", "57P03", "58000", "58030"),
+    ],
+)
+def test_saves_that_are_repeated(state: str) -> None:
+    assert can_save_again(of_state(state))
+
+
+@pytest.mark.baseline(
+    f"{WRITES}.a_stale_snapshot_failure_is_never_replayed",
+    f"{WRITES}.npgsql_transient_but_outcome_unknown_is_not_retried",
+    f"{WRITES}.deterministic_failures_are_not_retried",
+)
+@pytest.mark.parametrize(
+    "state",
+    [
+        "40001",  # The data that the save was based on has changed.
+        # It may have been saved.
+        *("08000", "08003", "08006", "08001", "08004", "08007", "57P01", "57P02", "57P05"),
+        # It would fail again.
+        *("23505", "23503", "23502", "42601", "42P01", "42703", "22P02", "25P02", "40003", "57014", "57P04"),
+    ],
+)
+def test_saves_that_are_not_repeated(state: str) -> None:
+    assert not can_save_again(of_state(state))
+
+
+@pytest.mark.baseline(
+    f"{WRITES}.raw_io_failures_are_not_retried",
+    f"{WRITES}.a_read_timeout_is_not_retried",
+    f"{WRITES}.pool_exhaustion_is_not_retried_because_it_cannot_be_told_apart_from_a_read_timeout",
+)
+@pytest.mark.parametrize("error", [psycopg.OperationalError("broken pipe"), PoolTimeout(), psycopg.InterfaceError()])
+def test_saves_are_not_repeated_without_an_answer(error: psycopg.Error) -> None:
+    assert not can_save_again(error)
 
 
 @pytest.mark.baseline(

@@ -24,7 +24,7 @@ from pymarten.events.base import Projection
 from pymarten.events.explicit import ActionType, Annotate, ExplicitCode, code_of_projection
 from pymarten.events.flat_tables import TableProjection
 from pymarten.events.model import Archived, Event, References, SyntheticEvent, blame, label, without_stream
-from pymarten.events.natural_keys import LookupKey, NaturalKeys, read_natural_keys
+from pymarten.events.natural_keys import LookupKey, NaturalKeys, find_key_field, read_natural_keys
 from pymarten.events.registry import EventRegistry
 from pymarten.events.side_effects import EventSlice
 from pymarten.events.signatures import event_option, signature_of
@@ -1188,6 +1188,15 @@ class ProjectionRegistry:
             if source.grouping is not None
             for tag_type in source.grouping.tag_types
         }
+
+    def check_key_is_registered(self, aggregate: type[BaseModel], key_type: type) -> None:
+        """Refuse a natural key of an aggregate without a projection: nobody would have written it with the events."""
+        is_id = key_type is (UUID if self._options.stream_identity is StreamIdentity.GUID else str)
+        if aggregate not in self._aggregates and not is_id and (name := find_key_field(aggregate, key_type)):
+            raise ConfigurationError(
+                f"the natural key {aggregate.__name__}.{name} is only stored if {aggregate.__name__} has a projection;"
+                f" register it, for example with store.projections.live_stream_aggregation({aggregate.__name__})"
+            )
 
     def source_of[T: BaseModel](self, aggregate: type[T], *, grouped: bool = False) -> AggregateSource[T]:
         """How to build an aggregate. One that is not registered is built from its stream whenever it is needed.

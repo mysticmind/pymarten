@@ -210,7 +210,9 @@ class DocumentStore:
             database=self.database,
             uri=self.uri,
         )
-        self._storage = DocumentStorage(self._lifeline, self.options, self.documents, serializer)
+        self._storage = DocumentStorage(
+            self._lifeline, self.options, self.documents, serializer, self.storage.create_own_objects
+        )
         self._tombstones = TombstoneWriter(self._context)
         return self
 

@@ -1,7 +1,7 @@
 """What the sessions of a store share about documents."""
 
 import asyncio
-from collections.abc import Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import replace
 from datetime import UTC, date, datetime
 from typing import Any
@@ -62,6 +62,7 @@ class DocumentStorage:
         options: StoreOptions,
         registry: DocumentRegistry,
         serializer: JsonSerializer,
+        create_own_objects: Callable[[], Awaitable[None]],
     ) -> None:
         self.options = options
         self.registry = registry
@@ -75,6 +76,8 @@ class DocumentStorage:
         self._flat_tables: set[sa.Table] = set()
         self._key_tables: set[str] = set()
         self._slice_indexes: set[str] = set()
+        self._create_own_objects = create_own_objects
+        self._has_own_objects = not options.schema_objects
         self._sequences: dict[str, _Sequence] = {}
 
     async def table[T: BaseModel](self, model: type[T]) -> DocumentTable[T]:
@@ -101,6 +104,7 @@ class DocumentStorage:
         self._flat_tables.clear()
         self._key_tables.clear()
         self._slice_indexes.clear()
+        self._has_own_objects = not self.options.schema_objects
 
     async def flat_table(self, table: sa.Table, hypertable: Hypertable | None = None) -> None:
         """Create or check the table of a projection, when it is first needed."""
@@ -109,6 +113,15 @@ class DocumentStorage:
                 async with await self._lifeline.connect() as connection:
                     await open_flat_table(connection, table, self.options, hypertable)
                 self._flat_tables.add(table)
+
+    async def own_objects(self) -> None:
+        """Create or update `StoreOptions.schema_objects`, before SQL that could need them is first run."""
+        if self._has_own_objects:
+            return
+        async with self._lock:
+            if not self._has_own_objects:
+                await self._create_own_objects()
+                self._has_own_objects = True
 
     async def key_table(self, name: str, column_type: str) -> None:
         """Create or check the table of a natural key, when it is first needed."""

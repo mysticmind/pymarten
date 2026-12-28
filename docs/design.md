@@ -376,8 +376,8 @@ such as an enum as an integer or a name, or a decimal as a number or a string.
 | `Decimal` | Written as a JSON number, never through `float`; Pydantic's default is a string |
 | `timedelta` | Written in .NET form (`01:00:00`); Pydantic's default is ISO 8601 |
 | `datetime` | Must be timezone-aware; .NET's seventh fractional digit is lost in Python |
-| String enums | Mapped to the .NET member name (`SHIPPED` to `Shipped`) |
-| Enums as dictionary keys | Always the .NET member name, whatever the setting for enums, as .NET does |
+| String enums | Mapped to the .NET member name (`SHIPPED` to `Shipped`), or in the JSON to the one that `@json_names` gives it, for .NET's `[JsonStringEnumMemberName]` |
+| Enums as dictionary keys | Always that name, whatever the setting for enums, as .NET does |
 | Computed fields | Written, as .NET writes properties without a setter, and never read; they are calculated again |
 | Unions | The value itself. Models are told apart by a `Literal` field, or by the fields that only some have. `$type` as the alias of such a field reads and writes what .NET stores for `[JsonDerivedType]` |
 | Pydantic serializers | Used for the field or model they are for. Reading that back is up to its validators |
@@ -709,6 +709,8 @@ missing.
 | Waking daemons | `UseListenNotifyForEventAppends` | `notify_daemons` | On the same channel, so each side wakes the daemons of the other |
 | Several servers | `MultiHostSettings`, with a preference for reading and one for writing | `read_from` for sessions that only read; the rest uses the primary server | Tables can only be created and written there |
 | Errors of the application | `ExceptionTransforms` | `translate_error`, a function | It is not asked about errors that are tried again |
+| A session whose transaction has failed | `SessionTransactionUnusableException` | `SessionUnusableError`, with what failed as its cause | With a connection of your own, only what failed is undone, so both go on |
+| The statement that failed | `MartenCommandException.CommandText` | A note on the error (`__notes__`), which tracebacks show | Without the values of parameters |
 | Logging | `IMartenLogger` and `IMartenSessionLogger` | The logger `pymarten.sql` on the level DEBUG, and `session.request_count` | As usual in Python. Values of parameters are never logged |
 | Selecting a field that a stored document lacks, such as a new one | The default of the C# type, 0 or `false` | The default of the model, as in the loaded document. `None` if it may be `None`, if the class of the document does not have the field, or with `distinct()` and `group_by()` | A selected field is what the loaded document has |
 | `!=` on plain values in a list | `Words.Any(w => w != "a")` finds documents that do not have the word | Finds documents that have another word | That is what it says |

@@ -2,7 +2,7 @@
 
 from abc import ABC, abstractmethod
 from collections import defaultdict
-from collections.abc import Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Self
 from uuid import UUID
@@ -118,6 +118,8 @@ class SideEffects:
     messages: list[tuple[object, MessageMetadata]] = field(default_factory=list)
     drawn: dict[str, list[int]] = field(default_factory=lambda: defaultdict(list))
     """The sequence numbers that each tenant's events have taken. They need tombstones if the transaction fails."""
+    callbacks: list[Callable[[], Awaitable[None]]] = field(default_factory=list)
+    """What to call when the transaction is committed."""
     _batch: tuple[MessageBatch, DocumentSession] | None = None
 
     async def before_commit(self, session: ProjectionSession) -> None:
@@ -132,6 +134,8 @@ class SideEffects:
         self._batch = batch, session
 
     async def after_commit(self) -> None:
+        for callback in self.callbacks:
+            await callback()
         if self._batch is not None:
             batch, session = self._batch
             await batch.after_commit(session)

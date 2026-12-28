@@ -26,7 +26,7 @@ from pymarten.documents.mapping import DocumentMapping
 from pymarten.documents.search import vector_sql
 from pymarten.errors import ConfigurationError
 from pymarten.metadata import Metadata
-from pymarten.naming import shorten
+from pymarten.naming import column_name, shorten
 from pymarten.schema.migration import extension_object
 from pymarten.schema.snapshot import TEMPORARY
 from pymarten.serialization import JsonSerializer
@@ -42,7 +42,7 @@ def index_statements(mapping: DocumentMapping[Any], serializer: JsonSerializer) 
     """Create the indexes in the temporary schema, under the names that .NET gives them."""
     table = mapping.table
     automatic = {
-        shorten(f"{table}_idx_{column}"): f"({column})"
+        shorten(f"{table}_idx_{column}"): f"({column_name(column)})"
         for column, path in mapping.duplicated_columns.items()
         if path not in mapping.not_indexed
     }
@@ -160,14 +160,15 @@ def _columns(mapping: DocumentMapping[Any], index: Index, serializer: JsonSerial
     if mapping.tenant_first and of_fields and (index.per_tenant or not index.unique):
         tenant = f"tenant_id{order}"
         columns = [tenant, *(column for column in columns if column != tenant)]
-    if (split := mapping.partition_column) and index.unique and not {split, f"{split}{order}"} & set(columns):
+    split = column_name(mapping.partition_column or "")
+    if split and index.unique and not {split, f"{split}{order}"} & set(columns):
         columns.append(split)  # PostgreSQL can only keep apart what is in the same partition.
 
     included = []
     for field in index.include:
         if (column := mapping.own_column(field)) is None:
             raise ConfigurationError(f"{mapping.model.__name__}.{field} has no column that an index could include")
-        included.append(column)
+        included.append(column_name(column))
 
     where = index.where
     if index.fields == (Metadata.DELETED_AT,) and where is None:
@@ -184,7 +185,8 @@ def _columns(mapping: DocumentMapping[Any], index: Index, serializer: JsonSerial
 
 
 def _value(mapping: DocumentMapping[Any], field: str, serializer: JsonSerializer) -> str:
-    return mapping.own_column(field) or value_sql(mapping, field, serializer, TEMPORARY)
+    column = mapping.own_column(field)
+    return column_name(column) if column else value_sql(mapping, field, serializer, TEMPORARY)
 
 
 def _require_text(mapping: DocumentMapping[Any], field: str) -> None:

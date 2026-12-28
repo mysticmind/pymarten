@@ -158,6 +158,17 @@ class NaturalKeys:
     """Whose table to use for a key of each type."""
 
 
+def find_key_field(model: type[BaseModel], key_type: type) -> str | None:
+    """The natural key of a model that has this type, if any."""
+    for name, info in model.model_fields.items():
+        is_key = any(
+            isinstance(marker, NaturalKey | MappedNaturalKey) for marker in markers(info.annotation, info.metadata)
+        )
+        if is_key and _key_type(model, name).outer is key_type:
+            return name
+    return None
+
+
 def read_natural_keys(
     aggregator: Aggregator[Any],
     model: type[BaseModel],

@@ -243,7 +243,8 @@ class StoreOptions:
         )
 
     In SQL, ``{schema}`` is the schema of the store, and everything has to be in there. This is done by
-    `apply_all_configured_changes_to_database` only. A `TenantTable` has a partition for each tenant.
+    `apply_all_configured_changes_to_database`. If `auto_create` allows it, `queue_sql` does the same when it is first
+    used. A `TenantTable` has a partition for each tenant.
     What you remove from here stays in the database.
     """
     schema_role: str | None = None

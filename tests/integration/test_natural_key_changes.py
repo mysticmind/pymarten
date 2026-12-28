@@ -502,3 +502,45 @@ async def test_a_rebuild_keeps_to_the_last_keys(make_store: MakeStore) -> None:
                     product = await session.events.fetch_latest(Product, sku)
                     assert product is not None
                     assert (product.name, product.sku) == (name, sku)
+
+
+@baseline(
+    "natural_key_regressions",
+    "fetch_for_writing_with_natural_key_with_inline_snapshot"
+    ""
+    " fetch_for_writing_with_natural_key_on_self_aggregating_record_with_static_source"
+    " should_work_with_explicit_inline_projection",
+)
+@pytest.mark.parametrize("lifecycle", [None, INLINE, ASYNC])
+async def test_the_first_use_is_a_fetch(make_store: MakeStore, lifecycle: SnapshotLifecycle | None) -> None:
+    async with make_store((Ticket, lifecycle)) as store, store.lightweight_session() as session:
+        nothing = await session.events.fetch_for_writing(Ticket, 1)
+        assert nothing.aggregate is None
+        stream = await start(store, Opened(number=1), Noted())
+        found = await session.events.fetch_for_writing(Ticket, 1)
+        assert found.aggregate == Ticket(id=stream, number=1, notes=1)
+
+
+@baseline("natural_key_regressions", "rebuild_after_compaction_keeps_the_natural_key")
+@pytest.mark.parametrize("lifecycle", [INLINE, ASYNC])
+async def test_a_rebuild_after_compacting(make_store: MakeStore, lifecycle: SnapshotLifecycle) -> None:
+    async with make_store((Ticket, lifecycle)) as store:
+        stream = await start(store, Opened(number=1), Noted(), Noted())
+        await store.projection_daemon().catch_up()
+        async with store.lightweight_session() as session:
+            await session.events.compact_stream(Ticket, stream)
+            await session.save_changes()
+        await append(store, stream, Noted())
+        for _ in range(2):
+            await store.projection_daemon().rebuild(Ticket)
+            async with store.query_session() as session:
+                assert await session.events.fetch_latest(Ticket, 1) == Ticket(id=stream, number=1, notes=3)
+
+
+async def test_a_key_needs_a_projection(make_store: MakeStore) -> None:
+    """.NET finds the key when it is first used, and has not stored those of earlier events."""
+    async with make_store() as store, store.lightweight_session() as session:
+        stream = await start(store, Opened(number=1))
+        assert (await session.events.fetch_for_writing(Ticket, stream)).aggregate == Ticket(id=stream, number=1)
+        with pytest.raises(ConfigurationError, match=r"live_stream_aggregation\(Ticket\)"):
+            await session.events.fetch_for_writing(Ticket, 1)

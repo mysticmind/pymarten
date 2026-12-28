@@ -315,6 +315,16 @@ class MultipleDocumentsError(MartenError):
         super().__init__(f"The query for {model.__name__} has more than one result.")
 
 
+class SessionUnusableError(MartenError):
+    """A session that keeps one transaction cannot go on, because something in it failed before.
+
+    That is the `__cause__`. Open another session and do everything again: what this one has read may be outdated.
+    """
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(f"This session cannot be used any more, because {reason}. Open another one.")
+
+
 _TEMPORARY = frozenset(
     {
         "40000",  # transaction_rollback

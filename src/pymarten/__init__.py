@@ -57,6 +57,7 @@ from pymarten.errors import (
     SchemaMigrationError,
     SchemaMismatchError,
     SerializationError,
+    SessionUnusableError,
     SnapshotWithoutStreamError,
     StreamAlreadyExistsError,
     StreamLockedError,
@@ -161,6 +162,7 @@ from pymarten.partitioning import (
 )
 from pymarten.schema.migration import Migration
 from pymarten.schema.storage import MartenStorage
+from pymarten.serialization import json_names
 from pymarten.session import DocumentSession, QuerySession, SubscriptionSession, TransactionParticipant
 from pymarten.store import DocumentStore, EventStoreStatistics
 from pymarten.telemetry import TelemetryOptions, TrackLevel
@@ -310,6 +312,7 @@ __all__ = [
     "SerializationError",
     "SessionListener",
     "SessionOptions",
+    "SessionUnusableError",
     "ShardState",
     "SingleServer",
     "SingleStreamProjection",
@@ -364,6 +367,7 @@ __all__ = [
     "each",
     "fields",
     "has_tag",
+    "json_names",
     "natural_key_source",
     "nested_event_alias",
     "projects",

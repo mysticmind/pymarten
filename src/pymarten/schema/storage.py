@@ -126,6 +126,22 @@ class MartenStorage:
         allowed = auto_create or self._options.auto_create
         if allowed is AutoCreate.NONE:
             allowed = AutoCreate.CREATE_OR_UPDATE
+        migration = await self._apply(allowed)
+        if migration.indexes:
+            async with await OwnConnection.connect(self._conninfo, autocommit=True) as connection:
+                await build(connection, migration.indexes, migration.role)
+        if migration:
+            await self._changed()
+        return migration
+
+    async def create_own_objects(self) -> None:
+        """Do that for SQL of the user, which can need any of `StoreOptions.schema_objects`, if the options allow."""
+        if self._options.auto_create is AutoCreate.CREATE_ONLY:
+            await self._apply(AutoCreate.CREATE_ONLY)
+        elif self._options.auto_create is not AutoCreate.NONE:
+            await self._apply(AutoCreate.CREATE_OR_UPDATE)
+
+    async def _apply(self, allowed: AutoCreate) -> Migration:
         async with self._connect() as connection:
             await lock_schema(connection)
             replace = AutoCreate.ALL if allowed is AutoCreate.ALL else AutoCreate.CREATE_OR_UPDATE
@@ -135,11 +151,6 @@ class MartenStorage:
                     f"AutoCreate.CREATE_ONLY does not allow these changes:\n{migration.update_sql}"
                 )
             await apply(connection, migration)
-        if migration.indexes:
-            async with await OwnConnection.connect(self._conninfo, autocommit=True) as connection:
-                await build(connection, migration.indexes, migration.role)
-        if migration:
-            await self._changed()
         return migration
 
     async def apply_rolling_partitions(self) -> list[str]:

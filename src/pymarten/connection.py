@@ -10,8 +10,9 @@ from typing import Any, Self
 
 import psycopg
 from psycopg import AsyncConnection, IsolationLevel, sql
+from psycopg.pq import TransactionStatus
 
-from pymarten.errors import ConfigurationError, StreamId, StreamLockedError, is_temporary
+from pymarten.errors import ConfigurationError, SessionUnusableError, StreamId, StreamLockedError, is_temporary
 from pymarten.row_security import Access, access_of, apply_access, current_settings
 from pymarten.statements import WatchedConnection
 from pymarten.telemetry import SessionSpan, TrackLevel
@@ -28,6 +29,15 @@ class _Transaction:
     access: Access = ()
     """What is set, for whom."""
     users: list[tuple[asyncio.Task[Any] | None, Access]] = field(default_factory=list)
+    failure: psycopg.Error | None = None
+    """The last thing that went wrong in it."""
+
+    def require_usable(self) -> None:
+        """Tell what went wrong first, where PostgreSQL would only say that it ignores all statements since."""
+        if self.connection.closed:
+            raise SessionUnusableError("it has lost its connection") from self.failure
+        if self.connection.info.transaction_status is TransactionStatus.INERROR:
+            raise SessionUnusableError("something in its transaction has failed") from self.failure
 
 
 @dataclass(slots=True)
@@ -150,6 +160,8 @@ class SessionConnection:
             if self._keeps:
                 await self.begin()
             if self._state.held is not None:
+                if not self._state.batching:
+                    self._state.held.require_usable()
                 async with self.acting():
                     yield self._state.held.connection
             else:
@@ -158,6 +170,7 @@ class SessionConnection:
                     with self._counting(connection):
                         yield connection
         except Exception as error:
+            self._remember(error)
             if error is not self._state.reported:  # by a use within this one
                 self._state.reported = error
                 self.span.fail(error)
@@ -165,6 +178,10 @@ class SessionConnection:
                 self._state.reported = translated
                 raise translated from error
             raise
+
+    def _remember(self, error: BaseException) -> None:
+        if self._state.held is not None and isinstance(error, psycopg.Error):
+            self._state.held.failure = error
 
     def _translated(self, error: Exception) -> Exception | None:
         if self._translate is None or not isinstance(error, psycopg.Error) or is_temporary(error):
@@ -227,6 +244,8 @@ class SessionConnection:
             self._state.held = _Transaction(connection, stack)
             async with self.acting():
                 pass
+        elif not self._state.batching:
+            self._state.held.require_usable()
 
     async def batch(self, reads: Sequence[Awaitable[Any]]) -> list[Any]:
         """Do several reads at once, with as few round trips to the database as possible."""
@@ -246,7 +265,9 @@ class SessionConnection:
                     results = await asyncio.gather(*tasks, return_exceptions=True)
             except psycopg.OperationalError as end:
                 # Without a connection, the pipeline cannot even end. The reads know why.
-                raise next((each for each in results if isinstance(each, psycopg.OperationalError)), end) from None
+                known = next((each for each in results if isinstance(each, psycopg.OperationalError)), end)
+                self._remember(known)
+                raise known from None
             error = self._as_locked(_cause(results), tasks)
             failed = error is not None
         finally:
@@ -257,6 +278,7 @@ class SessionConnection:
             if not self._state.keep:
                 await self.rollback()
         if error is not None:
+            self._remember(error)  # The other reads had to fail because of it.
             raise error
         return results
 

@@ -8,7 +8,7 @@ meaning is clear, and leaves validation to Pydantic.
 import base64
 import json
 import re
-from collections.abc import Collection, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterator, Mapping
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from enum import Enum
@@ -19,12 +19,48 @@ from uuid import UUID
 
 from pydantic import BaseModel, PlainSerializer, RootModel, TypeAdapter, ValidationError, WrapSerializer
 
-from pymarten.errors import SerializationError
+from pymarten.errors import ConfigurationError, SerializationError
 from pymarten.naming import json_name, pascal
 from pymarten.options import EnumStorage, JsonOptions
 
 # .NET's constant TimeSpan format: [-][d.]hh:mm:ss[.fffffff]
 _TIMESPAN = re.compile(r"(?P<sign>-)?(?:(?P<days>\d+)\.)?(?P<h>\d{2}):(?P<m>\d{2}):(?P<s>\d{2})(?:\.(?P<f>\d{1,7}))?")
+
+
+_ENUM_NAMES = "__pymarten_json_names__"
+
+
+def json_names[E: type[Enum]](**names: str) -> Callable[[E], E]:
+    """Name members of an enum as .NET does with `[JsonStringEnumMemberName]`, where the JSON has names of enums::
+
+        @json_names(PICK_UP="pick-up")
+        class Delivery(Enum):
+            HOME = 0
+            PICK_UP = 1
+
+    As in .NET, columns with names of enums still have `PickUp`. Queries compare with the right one.
+    """
+
+    def name(enum: E) -> E:
+        if unknown := names.keys() - enum.__members__.keys():
+            raise ConfigurationError(f"{enum.__name__} has no {', '.join(sorted(unknown))}")
+        given = {enum.__members__[member].name: text for member, text in names.items()}
+        texts = [given.get(member.name, pascal(member.name)) for member in enum]
+        if len({text.casefold() for text in texts}) < len(texts) or any(
+            pascal(other).casefold() == text.casefold()
+            for member, text in given.items()
+            for other in given.keys() - {member}
+        ):
+            raise ConfigurationError(f"two members of {enum.__name__} would have the same name")
+        setattr(enum, _ENUM_NAMES, given)
+        return enum
+
+    return name
+
+
+def _json_name_of(member: Enum) -> str:
+    names: dict[str, str] = getattr(type(member), _ENUM_NAMES, {})
+    return names.get(member.name) or pascal(member.name)
 
 
 def format_timespan(value: timedelta) -> str:
@@ -109,10 +145,22 @@ class JsonSerializer:
         """The JSON name of a field."""
         return self._field_names(model).get(field) or self._computed_names(model)[field]
 
-    def enum_value(self, value: Enum, storage: EnumStorage | None = None) -> str | int:
-        """The stored form of an enum, in the JSON unless told otherwise."""
-        if (storage or self._options.enums) is EnumStorage.STRING:
-            return pascal(value.name)
+    def enum_value(self, value: Enum) -> str | int:
+        """The form of an enum in the JSON."""
+        return _json_name_of(value) if self.enums is EnumStorage.STRING else self._number_of(value)
+
+    def enum_in_column(self, value: Enum) -> str | int:
+        """The form of an enum in a column, where its name is always that of the member."""
+        return pascal(value.name) if self.column_enums is EnumStorage.STRING else self._number_of(value)
+
+    def differs_in_columns(self, enum: type[Enum]) -> bool:
+        """Whether columns have another form of this enum than the JSON."""
+        if self.enums is not self.column_enums:
+            return True
+        return self.enums is EnumStorage.STRING and bool(getattr(enum, _ENUM_NAMES, None))
+
+    @staticmethod
+    def _number_of(value: Enum) -> int:
         if isinstance(value.value, int):
             return int(value.value)
         raise SerializationError(f"{type(value).__name__} needs integer values, because enums are stored as integers")
@@ -232,7 +280,7 @@ class JsonSerializer:
         """The JSON form of a dictionary key."""
         match key:
             case Enum():
-                return pascal(key.name)  # Also if enums are stored as numbers.
+                return _json_name_of(key)  # Also if enums are stored as numbers.
             case str():
                 return key
             case int() | UUID():
@@ -342,4 +390,8 @@ class JsonSerializer:
 
 
 def _member(enum: type[Enum], name: str) -> Enum | str:
-    return next((member for member in enum if pascal(member.name).casefold() == name.casefold()), name)
+    """The member with this name in the JSON or in a column, or the name itself if there is none."""
+    text = name.casefold()
+    return next(
+        (member for member in enum if text in (_json_name_of(member).casefold(), pascal(member.name).casefold())), name
+    )

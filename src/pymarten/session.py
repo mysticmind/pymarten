@@ -356,7 +356,7 @@ class DocumentSession(QuerySession):
         self._events: EventStore = EventStore(context, self._connection, self._reader.untracked, self)
         self._changes = DocumentChanges(self._reader, self.metadata, check_versions=check_versions)
         self._messages: list[tuple[object, MessageMetadata]] = []
-        self._participants: list[TransactionParticipant] = []
+        self._participants: list[tuple[TransactionParticipant, Callable[[], Awaitable[None]] | None]] = []
         self._last_appended: EventPosition | None = None
         self._nested: dict[str, DocumentSession] = {}
         """Sessions of other tenants that are saved with this one."""
@@ -577,13 +577,16 @@ class DocumentSession(QuerySession):
         """
         self._changes.add(RunSql(statement))
 
-    def add_transaction_participant(self, participant: TransactionParticipant) -> None:
+    def add_transaction_participant(
+        self, participant: TransactionParticipant, after_commit: Callable[[], Awaitable[None]] | None = None
+    ) -> None:
         """Call this with the connection as the last thing before the next save is committed.
 
         If it fails, nothing is saved. It must not commit. A save that is tried again, for instance after a deadlock,
-        also calls it again.
+        also calls it again. Only when `after_commit` is called has it happened for good, unless the session is in a
+        transaction of your own.
         """
-        self._participants.append(participant)
+        self._participants.append((participant, after_commit))
 
     def publish_message(self, message: object, metadata: MessageMetadata | None = None) -> None:
         """Give a message to `StoreOptions.message_outbox` when the session is saved. Without one, it is discarded."""
@@ -621,7 +624,7 @@ class DocumentSession(QuerySession):
         for session in self._all:
             await session._events.prepare()
         # A transaction that is already open cannot be repeated.
-        for delay in SAVE_DELAYS if self._can_repeat_save else ():
+        for delay in SAVE_DELAYS if self._connection.can_repeat else ():
             try:
                 effects = await self._save_once()
             except psycopg.Error as error:
@@ -704,10 +707,6 @@ class DocumentSession(QuerySession):
     def _all(self) -> Sequence[DocumentSession]:
         return (self, *self._nested.values())
 
-    @property
-    def _can_repeat_save(self) -> bool:
-        return not self._connection.in_transaction and not self._connection.is_nested
-
     async def _save_once(self) -> SideEffects:
         # Anew for every attempt, because projections have their side effects again.
         effects = SideEffects(self._context.options.message_outbox, may_append=False, messages=[*self._messages])
@@ -726,7 +725,7 @@ class DocumentSession(QuerySession):
                         )
                     await session._events.finish(connection)
                 await effects.before_commit(self._projection_session(effects))
-                for participant in self._participants:
+                for participant, _ in self._participants:
                     await participant(connection)
             await self._connection.commit()
         except BaseException:  # A cancelled save leaves gaps too.
@@ -735,6 +734,7 @@ class DocumentSession(QuerySession):
                 self._tombstones.enqueue(sequences, tenant)
             raise
         self._changes.saved()
+        effects.callbacks = [after_commit for _, after_commit in self._participants if after_commit is not None]
         self._clear(saved=True)
         if drawn := {tenant: max(sequences) for tenant, sequences in effects.drawn.items() if sequences}:
             # With partitions, the numbers of different tenants cannot be compared.

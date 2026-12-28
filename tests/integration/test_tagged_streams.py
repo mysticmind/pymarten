@@ -3,6 +3,7 @@
 import asyncio
 import itertools
 from collections.abc import AsyncIterator, Iterator
+from datetime import UTC, datetime
 from uuid import UUID, uuid4
 
 import psycopg
@@ -11,16 +12,19 @@ from psycopg import sql
 from pydantic import BaseModel, RootModel
 
 from pymarten import (
+    DEFAULT_TENANT,
     AutoCreate,
     DocumentStore,
     Event,
     NewEvent,
     StoreOptions,
     StreamIdentity,
+    StreamState,
     TagConcurrencyError,
     TagQuery,
     TagStorage,
     TenancyStyle,
+    fields,
 )
 from pymarten.errors import StreamId
 from tests.database import MartenDatabases
@@ -30,6 +34,9 @@ DELETING = "EventSourcingTests.deleting_tagged_events"
 TOMBSTONES = "EventSourcingTests.Bug_6035_tombstone_moves_the_dcb_tag_version"
 REGRESSIONS = "EventSourcingTests.dcb_tag_storage_regressions"
 CONDITIONS = "EventSourcingTests.dcb_append_condition_exploration"
+BOUNDARIES = "EventSourcingTests.dcb_boundary_regressions"
+VERSIONS = "position(':' in tag_table) = 0"
+"""The rows of `mt_dcb_tag_version` for a tag, without those for the tag with a type of events."""
 
 
 class LedgerId(RootModel[UUID], frozen=True):
@@ -351,3 +358,88 @@ async def test_a_limit_holds_however_many_decide_at_once(ledgers: Ledgers) -> No
     others = [LedgerId(uuid4()) for _ in range(6)]
     await asyncio.gather(*(decide(other, retries=0) for other in others))
     assert [await ledgers.amounts(other, tenant) for other in others] == [[1]] * 6
+
+
+@pytest.mark.baseline(
+    f"{BOUNDARIES}.a_tombstone_does_not_create_a_row",
+    f"{BOUNDARIES}.a_tenant_only_loses_its_own_row",
+    f"{BOUNDARIES}.erased_with_or_without_archived_partitioning",
+    f"{BOUNDARIES}.a_tag_only_compacted_events_carried_keeps_its_row",
+)
+async def test_versions_of_tags_go_with_the_last_event(ledgers: Ledgers) -> None:
+    """They hold personal data if tags do."""
+    store, tenant = ledgers.store, ledgers.tenants[0]
+    own, shared, compacted = LedgerId(uuid4()), LedgerId(uuid4()), LedgerId(uuid4())
+    doomed, *_ = [await ledgers.start(1, tags=(own, Auditor("Ann")), tenant=each) for each in ledgers.tenants]
+    other = await ledgers.start(1, tags=(shared,), tenant=tenant)
+    await ledgers.start(2, tags=(shared,), tenant=tenant)
+    folded = await ledgers.start(1, tags=(compacted,), tenant=tenant)
+
+    async def versions(tag: LedgerId) -> int:
+        return await ledgers.rows("mt_dcb_tag_version", f"{VERSIONS} and tag_value = '{tag.root}'")
+
+    async with store.lightweight_session(tenant=tenant) as session:
+        session.events.append(folded, Booked(amount=3))
+        await session.save_changes()
+        await session.events.compact_stream(ledgers.model, folded)
+        await session.save_changes()
+        for stream in (doomed, other, folded):
+            session.events.tombstone_stream(stream)
+        await session.save_changes()
+    assert await versions(own) == len(ledgers.tenants) - 1
+    assert await versions(shared) == 1
+    # Compacting removed the tag from its event already, so that nothing led to this row any more, as in .NET.
+    assert await versions(compacted) == 1
+    last = await ledgers.start(1, tags=(own,), tenant=tenant)
+    await ledgers.execute("delete from {schema}.mt_dcb_tag_version")
+    async with store.lightweight_session(tenant=tenant) as session:
+        session.events.tombstone_stream(last)
+        await session.save_changes()
+    assert await ledgers.rows("mt_dcb_tag_version") == 0
+
+
+@pytest.mark.baseline(f"{REGRESSIONS}.assign_tag_where_tags_only_the_session_tenants_events")
+async def test_tagging_events_later(ledgers: Ledgers) -> None:
+    store, tag, e = ledgers.store, LedgerId(uuid4()), fields(Event)
+    for amount, tenant in enumerate(ledgers.tenants, start=1):
+        await ledgers.start(amount, amount * 10, tags=(), tenant=tenant)
+    async with store.lightweight_session(tenant=ledgers.tenants[0]) as session:
+        session.events.assign_tag_where(tag, (e.type_name == "booked") | (e.type_name == "nothing"))
+        await session.save_changes()
+    assert await ledgers.amounts(tag, ledgers.tenants[0]) == [1, 10]
+    if len(ledgers.tenants) > 1:
+        assert await ledgers.amounts(tag, ledgers.tenants[1]) == []
+
+
+@pytest.mark.baseline(f"{REGRESSIONS}.the_streaming_import_writes_the_tags_across_several_blocks")
+@pytest.mark.parametrize("keep", [False, True])
+async def test_imported_events_keep_their_tags(ledgers: Ledgers, *, keep: bool) -> None:
+    tags, tenant = [LedgerId(uuid4()) for _ in range(5)], ledgers.tenants[-1]
+    stream: StreamId = "imported" if ledgers.is_string else uuid4()
+    now = datetime.now(UTC)
+    events = [
+        Event(
+            data=Booked(amount=i),
+            id=uuid4(),
+            sequence=i,
+            version=i,
+            timestamp=now,
+            stream_id=stream,
+            tenant_id=tenant or DEFAULT_TENANT,
+            type_name="booked",
+            tags=(tag,),
+        )
+        for i, tag in enumerate(tags, start=1)
+    ]
+    state = StreamState(
+        id=stream,
+        version=5,
+        aggregate_type=None,
+        last_timestamp=now,
+        created=now,
+        is_archived=False,
+        tenant_id=tenant or DEFAULT_TENANT,
+    )
+    assert await ledgers.store.import_events([state], events, tenant=tenant, keep_sequences=keep) == 5
+    assert [await ledgers.amounts(tag, tenant) for tag in tags] == [[1], [2], [3], [4], [5]]
+    assert await ledgers.rows("mt_dcb_tag_version", VERSIONS) == 5

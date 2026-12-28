@@ -914,3 +914,10 @@ tests = [
     "LinqTests.Bug_6336_value_type_registration_is_per_store.every_store_finds_the_document_by_either_value",
     "LinqTests.where_clause_custom_store_regressions.an_ordering_comparison_on_a_bare_value_advises_registering_it_and_not_the_inner_member",
 ]
+
+[[baseline.not_applicable]]
+reason = "Natural keys of an aggregate that was never registered. .NET finds them when they are first fetched, and has not stored those of earlier events. Here such a fetch is refused, and says what to register"
+tests = [
+    "EventSourcingTests.natural_key_regressions.fetch_for_writing_with_natural_key_without_explicit_projection_registration",
+    "EventSourcingTests.natural_key_regressions.should_auto_create_natural_key_table_on_fetch_for_writing",
+]

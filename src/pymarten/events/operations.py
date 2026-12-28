@@ -427,6 +427,7 @@ class QueryEventStore:
         # First, because this checks the type.
         key = self._source(aggregate_type).natural_keys.lookups.get(type(reference))
         if key is None:
+            self._context.projections.check_key_is_registered(aggregate_type, type(reference))
             return FoundStream(self._check_identity(self._own_id(aggregate_type, reference)), None)
         await self._context.prepare()
         await open_lookups(self._context, self._reader.storage)

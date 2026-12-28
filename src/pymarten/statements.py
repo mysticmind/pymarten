@@ -2,15 +2,19 @@
 
 import logging
 from collections.abc import Callable
+from textwrap import shorten
 from time import perf_counter
 from typing import Any, Self, override
 
 import psycopg
 from psycopg import AsyncCursor, AsyncServerCursor
+from psycopg.pq import PipelineStatus
 
 from pymarten.liveness import CheckedConnection
 
 _LOGGER = logging.getLogger("pymarten.sql")
+_LONGEST = 2000
+"""How much of a statement an error tells."""
 
 
 class WatchedConnection(CheckedConnection):
@@ -31,15 +35,17 @@ class _Watched(AsyncCursor[Any]):
         connection = self.connection
         if isinstance(connection, WatchedConnection) and connection.count is not None:
             connection.count()
-        if not _LOGGER.isEnabledFor(logging.DEBUG):
-            return await super().execute(query, params, **settings)
         start = perf_counter()
         try:
             await super().execute(query, params, **settings)
         except psycopg.Error as error:
-            _LOGGER.debug("failed after %.1f ms with %s: %s", _since(start), type(error).__name__, self._text(query))
+            text = self._text(query)
+            _LOGGER.debug("failed after %.1f ms with %s: %s", _since(start), type(error).__name__, text)
+            if connection.info.pipeline_status is PipelineStatus.OFF:  # Or it can be the error of an earlier one.
+                error.add_note(f"The statement was: {shorten(text, _LONGEST, placeholder=' …')}")
             raise
-        _LOGGER.debug("%.1f ms: %s", _since(start), self._text(query))
+        if _LOGGER.isEnabledFor(logging.DEBUG):
+            _LOGGER.debug("%.1f ms: %s", _since(start), self._text(query))
         return self
 
     def _text(self, query: Any) -> str:  # noqa: ANN401

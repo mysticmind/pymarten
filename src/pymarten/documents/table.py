@@ -1,7 +1,7 @@
 """The table of a document type: its definition, and the SQL that writes to it."""
 
 import re
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from enum import Enum
@@ -25,7 +25,7 @@ from pymarten.documents.mapping import (
 )
 from pymarten.errors import ConfigurationError, SchemaMismatchError
 from pymarten.metadata import Metadata
-from pymarten.naming import MAX_IDENTIFIER, shorten
+from pymarten.naming import MAX_IDENTIFIER, column_name, shorten
 from pymarten.options import AutoCreate, StoreOptions
 from pymarten.partitioning import Hypertable, ManagedTenantPartitions, PartitionOwner
 from pymarten.row_security import policy_statements
@@ -152,8 +152,8 @@ def document_table(
     key_name = shorten(f"pkey_{mapping.table}_{'_'.join(key)}")
     body = ", ".join(
         [
-            *(f"{name} {definition}" for name, definition in columns.items()),
-            f"constraint {key_name} primary key ({', '.join(key)})",
+            *(f"{column_name(name)} {definition}" for name, definition in columns.items()),
+            f"constraint {key_name} primary key ({_names(key)})",
         ]
     )
     own = f" with ({written(mapping.storage_parameters)})" if mapping.storage_parameters else ""
@@ -169,7 +169,7 @@ def document_table(
             bounds = partitions.bounds(literal)
         if too_long := [name for name in bounds if len(f"{mapping.table}_{name}") > MAX_IDENTIFIER]:
             raise ConfigurationError(f"{mapping.table}_{too_long[0]} is too long for the name of a partition")
-        by = f"{partitions.strategy} ({mapping.partition_column})"
+        by = f"{partitions.strategy} ({column_name(mapping.partition_column or '')})"
         create = create_partitioned(TEMPORARY, mapping.table, body, by, bounds)
 
     if mapping.tenant_setting:
@@ -200,6 +200,10 @@ def document_table(
 _EXTENSIONS: dict[type, str] = {VectorIndex: "vector", SpatialIndex: "postgis"}
 
 
+def _names(columns: Iterable[str]) -> str:
+    return ", ".join(map(column_name, columns))
+
+
 def key_of(mapping: DocumentMapping[Any]) -> tuple[str, ...]:
     """The columns of the primary key. PostgreSQL wants the one that decides about partitions in there."""
     key = ("tenant_id", "id") if mapping.conjoined else ("id",)
@@ -210,7 +214,7 @@ def _literal(serializer: JsonSerializer, value: object) -> str:
     """A value as it is in the column of a field. PostgreSQL finds out the type."""
     value = plain(value)
     if isinstance(value, Enum):
-        value = serializer.enum_value(value, serializer.column_enums)
+        value = serializer.enum_in_column(value)
     if isinstance(value, datetime):
         if value.tzinfo is None:
             raise ConfigurationError(f"{value} needs a time zone to be the limit of a partition")
@@ -355,7 +359,7 @@ class DocumentTable[T: Any]:
             changes["mt_dotnet_type"] = f"coalesce({changes['mt_dotnet_type']}, {self.name}.mt_dotnet_type)"
         if self.mapping.concurrency is Concurrency.REVISIONS:
             changes["mt_version"] = f"case when %(revision)s = 0 then {self.name}.mt_version + 1 else %(revision)s end"
-        return ", ".join(f"{column} = {value}" for column, value in changes.items())
+        return ", ".join(f"{column_name(column)} = {value}" for column, value in changes.items())
 
     @cached_property
     def copied(self) -> dict[str, str]:
@@ -372,11 +376,11 @@ class DocumentTable[T: Any]:
 
     @property
     def _conflict(self) -> str:
-        return f"on conflict ({', '.join(key_of(self.mapping))})"
+        return f"on conflict ({_names(key_of(self.mapping))})"
 
     def _merge(self, change: str, *, only_new: bool = False) -> sql.SQL:
         """Copies documents from a temporary table that has them."""
-        columns = ", ".join(self.copied)
+        columns = _names(self.copied)
         where = ""
         if column := self.mapping.moving_column:
             elsewhere = "" if only_new else f" and o.{column} <> s.{column}"
@@ -421,7 +425,8 @@ class DocumentTable[T: Any]:
         if (column := self.mapping.moving_column) is None:
             return None
         return _sql(
-            f"update {self.name} set {column} = {target}{source} where {where} and {self.name}.{column} <> {target}"
+            f"update {self.name} set {column_name(column)} = {target}{source}"
+            f" where {where} and {self.name}.{column} <> {target}"
         )
 
     @cached_property
@@ -498,11 +503,11 @@ class DocumentTable[T: Any]:
             return self._insert_into
         values = ", ".join(f"({value})::{self.columns[column]}" for column, value in self._values.items())
         taken = f"select from {self.name} where {self._key}{taken}"
-        return f"insert into {self.name} ({', '.join(self._values)}) select {values} where not exists ({taken})"
+        return f"insert into {self.name} ({_names(self._values)}) select {values} where not exists ({taken})"
 
     @cached_property
     def _insert_into(self) -> str:
-        return f"insert into {self.name} ({', '.join(self._values)}) values ({', '.join(self._values.values())})"
+        return f"insert into {self.name} ({_names(self._values)}) values ({', '.join(self._values.values())})"
 
     @cached_property
     def _key(self) -> str:
@@ -510,7 +515,7 @@ class DocumentTable[T: Any]:
 
     def _upsert(self, where: str) -> sql.SQL:
         changes = self._changes(excluded=True)
-        insert = self._insert_unless(f" and {self.mapping.moving_column} <> {self._moved}")
+        insert = self._insert_unless(f" and {column_name(self.mapping.moving_column or '')} <> {self._moved}")
         return _sql(f"{insert} {self._conflict} do update set {changes}{where} {self._returning}")
 
     @cached_property
@@ -539,7 +544,7 @@ class DocumentTable[T: Any]:
     def refresh(self, serializer: JsonSerializer) -> sql.SQL:
         """Copies fields of some documents to their duplicated columns again."""
         changes = ", ".join(
-            f"{column} = {copy_sql(self.mapping, path, serializer, self.mapping.functions_schema)}"
+            f"{column_name(column)} = {copy_sql(self.mapping, path, serializer, self.mapping.functions_schema)}"
             for column, path in self.mapping.duplicated_columns.items()
         ).replace("%", "%%")
         tenant = "tenant_id = %(tenant)s and " if self.mapping.conjoined else ""

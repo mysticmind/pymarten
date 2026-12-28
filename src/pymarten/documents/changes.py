@@ -234,6 +234,7 @@ class DocumentChanges:
         """Do what cannot be done within the transaction: find or create tables, and reserve numeric ids."""
         for change in self._pending:
             if isinstance(change, RunSql):
+                await self._reader.storage.own_objects()
                 await with_tables(self._reader, change.statement)
                 continue
             table = await self._reader.storage.table(_model(change))
@@ -499,7 +500,7 @@ class DocumentChanges:
 
 
 def _column_value(value: object, serializer: JsonSerializer) -> object:
-    return serializer.enum_value(value, serializer.column_enums) if isinstance(value, Enum) else value
+    return serializer.enum_in_column(value) if isinstance(value, Enum) else value
 
 
 @contextmanager
