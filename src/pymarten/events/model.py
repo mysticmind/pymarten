@@ -109,6 +109,10 @@ class NewEvent[T: BaseModel]:
     tags: Sequence[RootModel[Any]] = ()
     """Tags of registered types, for example the ids of everything that the event is about."""
 
+    def __post_init__(self) -> None:
+        if not isinstance(self.data, BaseModel):
+            raise TypeError(f"an event must be a Pydantic model, not {type(self.data).__name__}")
+
 
 class Archived(BaseModel):
     """Append this event to archive its stream, for instance as the last one of an order that is done.
