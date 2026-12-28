@@ -261,7 +261,8 @@ async def test_the_table_can_be_left_to_others(marten_databases: MartenDatabases
 
 @pytest.mark.parametrize("mode", DaemonMode)
 @pytest.mark.baseline(
-    f"{TENANCY}.Bug_6348_hotcold_reenabled_tenant_projects_again.a_tenant_disabled_and_enabled_again_projects_again"
+    f"{TENANCY}.Bug_6348_hotcold_reenabled_tenant_projects_again.a_tenant_disabled_and_enabled_again_projects_again",
+    "DaemonTests.dynamic_spin_up_of_dynamic_tenants.add_tenant_database_and_verify_the_daemon_projections_are_running",
 )
 async def test_daemons_follow_the_databases(
     marten_databases: MartenDatabases, caplog: pytest.LogCaptureFixture, mode: DaemonMode

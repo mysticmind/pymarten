@@ -1,6 +1,8 @@
 """Tenants that share the databases of a pool, each with partitions of its own."""
 
+import asyncio
 from datetime import timedelta
+from typing import override
 from uuid import UUID, uuid4
 
 import psycopg
@@ -9,11 +11,15 @@ from pydantic import BaseModel
 
 from pymarten import (
     AutoCreate,
+    DocumentSession,
     DocumentStore,
+    EventProjection,
+    EventSlice,
     ExplicitAssignment,
     ManagedTenantPartitions,
     MultiDatabaseStore,
     MultiStreamProjection,
+    SingleStreamProjection,
     SnapshotLifecycle,
     StoreOptions,
     StreamIdentity,
@@ -21,6 +27,7 @@ from pymarten import (
     TenancyStyle,
     Updated,
     applies,
+    projects,
 )
 from tests.database import MartenDatabases
 from tests.integration.test_database_pool import QUICK, SHARDS, Added, Note, Pool, Sum, write
@@ -385,3 +392,50 @@ async def test_two_stages_in_the_databases_of_a_pool(pool: Pool) -> None:
         own_database = await store.for_tenant("ta")
         assert not [row for row in await own_database.projection_progress() if row.tenant_id == "td"]
         assert await own_database.progress_of("NoSuchProjection", tenant="ta") is None
+
+
+class Notice(BaseModel):
+    id: UUID
+    events: int
+
+
+class Noticed(SingleStreamProjection[Total]):
+    """Publishes messages, but not in a rebuild."""
+
+    @applies
+    def added(self, _: Added, total: Total) -> None:
+        total.events += 1
+
+    @override
+    async def raise_side_effects(self, session: DocumentSession, changes: EventSlice[Total], /) -> None:
+        if changes.snapshot is not None:
+            changes.publish_message(changes.snapshot)
+
+
+class Notices(EventProjection):
+    @projects
+    async def noticed(self, event: Updated[Total]) -> Notice:
+        return Notice(id=event.entity.id, events=event.entity.events)
+
+
+@pytest.mark.baseline(
+    f"{TESTS}.composite_side_effects_rebuild_under_sharded_partitioning"
+    ".optimized_composite_rebuild_with_side_effect_publishing_completes"
+)
+async def test_rebuilds_two_stages_with_side_effects(pool: Pool) -> None:
+    store = shared_store(pool)
+    composite = store.projections.composite("Both")
+    composite.add(Noticed())
+    composite.add(Notices(), stage=2)
+    async with store:
+        for tenant, home in HOMES.items():
+            await store.add_tenant(tenant, home)
+            for _ in range(5):
+                await write(store, tenant, uuid4())
+        async with asyncio.timeout(45):
+            await (await store.for_tenant("ta")).projection_daemon(QUICK).rebuild("Both")
+        for tenant, home in HOMES.items():
+            expected = 5 if home == HOMES["ta"] else 0  # Only the database of this tenant was rebuilt.
+            async with store.query_session(tenant=tenant) as session:
+                assert await session.query(Total).count() == expected
+                assert await session.query(Notice).count() == expected

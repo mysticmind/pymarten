@@ -16,6 +16,7 @@ from pymarten import (
     DaemonOptions,
     DeadLetterEvent,
     DocumentStore,
+    EventStream,
     MappedNaturalKey,
     MultiStreamProjection,
     NaturalKey,
@@ -171,6 +172,72 @@ async def test_keys_of_parked_documents(conninfo: str, poisoned: set[object]) ->
             assert ledger == await session.load(KeyedLedger, keyed)
             assert ledger is not None
             assert (ledger.id, ledger.postings) == (keyed, 2)
+
+
+@pytest.mark.baseline(
+    "EventSourcingTests.batched_natural_key_fetch_over_parked_slices"
+    ".one_batch_folds_each_parked_slice_by_its_own_natural_key",
+)
+@pytest.mark.parametrize("exclusive", [False, True])
+async def test_a_batch_of_parked_documents(conninfo: str, poisoned: set[object], *, exclusive: bool) -> None:
+    """Their snapshots stay behind, so each fetch adds the events that came later, and only its own."""
+    async with DocumentStore(conninfo, options()) as store:
+        store.projections.snapshot(KeyedLedger, SnapshotLifecycle.ASYNC)
+        a, b, c, keyless, bystander = (uuid4() for _ in range(5))
+        numbers = {a: "A", b: "B", c: "C", bystander: "D"}
+        for postings, stream in enumerate((a, b, c, keyless, bystander), start=1):
+            opened = [Opened(number=Number(numbers[stream]))] if stream in numbers else []
+            await append(store, stream, *opened, *(Posted() for _ in range(postings)))
+        for _ in range(5):  # Enough healthy ones that the projection goes on.
+            await append(store, uuid4(), Posted())
+        daemon = store.projection_daemon(QUICK)
+        await daemon.catch_up()
+        parked = {a, b, c, keyless}
+        poisoned |= parked
+        for stream in parked:
+            await append(store, stream, Broken(), Posted())
+        await append(store, bystander, Posted())
+        await daemon.catch_up()
+        assert {row.identity for row in await daemon.parked_identities()} == parked
+        poisoned.clear()
+
+        async with store.lightweight_session() as session:
+            stored = {each.id: each.postings for each in await session.load_many(KeyedLedger, [*parked, bystander])}
+            assert stored == {a: 1, b: 2, c: 3, keyless: 4, bystander: 6}
+            events = session.events
+            for_writing = events.fetch_for_exclusive_writing if exclusive else events.fetch_for_writing
+            found = await session.batch(
+                events.fetch_latest(KeyedLedger, Number("A")),
+                for_writing(KeyedLedger, Number("B")),
+                events.fetch_latest(KeyedLedger, keyless),
+                events.fetch_latest(KeyedLedger, Number("C")),
+                for_writing(KeyedLedger, keyless),
+                for_writing(KeyedLedger, Number("C")),
+                events.fetch_latest(KeyedLedger, Number("Z")),
+                events.fetch_latest(KeyedLedger, Number("D")),
+            )
+            latest_a, writing_b, latest_keyless, latest_c, writing_keyless, writing_c, nobody, latest_d = found
+
+            def ledger(stream: UUID, postings: int) -> KeyedLedger:
+                number = numbers.get(stream)
+                return KeyedLedger(id=stream, number=Number(number) if number else None, postings=postings)
+
+            assert latest_a == ledger(a, 2)
+            assert latest_c == ledger(c, 4)
+            assert latest_keyless == ledger(keyless, 5)
+            assert latest_d == ledger(bystander, 6)
+            assert nobody is None
+            writing = [each for each in (writing_b, writing_c, writing_keyless) if isinstance(each, EventStream)]
+            assert [each.aggregate for each in writing] == [ledger(b, 3), ledger(c, 4), ledger(keyless, 5)]
+            assert [(each.id, each.current_version) for each in writing] == [(b, 5), (c, 6), (keyless, 6)]
+            for each in writing:
+                each.append(Posted())
+            await session.save_changes()
+            assert [
+                state.version
+                for stream in (b, c, keyless)
+                if (state := await events.fetch_stream_state(stream)) is not None
+            ] == [6, 7, 7]
 
 
 @pytest.mark.baseline(

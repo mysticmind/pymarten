@@ -2,6 +2,7 @@
 
 import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable
+from datetime import timedelta
 from typing import Any
 from uuid import uuid4
 
@@ -13,6 +14,7 @@ from pymarten import (
     ConcurrencyError,
     DocumentSession,
     DocumentStore,
+    SessionOptions,
     SnapshotLifecycle,
     SnapshotWithoutStreamError,
     StoreOptions,
@@ -21,6 +23,7 @@ from pymarten import (
     applies,
 )
 from pymarten.documents.query import Reader
+from pymarten.errors import StreamLockedError
 from pymarten.events.operations import QueryEventStore
 from tests.database import MartenDatabases
 
@@ -295,3 +298,48 @@ async def test_a_refused_batch_releases_its_lock(store: DocumentStore) -> None:
             await session.batch(session.events.fetch_for_exclusive_writing(Clock, "held"), for_writing(session))
     async with asyncio.timeout(5), store.lightweight_session() as session:
         assert (await session.events.fetch_for_exclusive_writing(Clock, "held")).current_version == 1
+
+
+@pytest.mark.baseline(f"{EDGES}.a_compacted_stream_is_fetched_whole_while_the_daemon_writes")
+@pytest.mark.parametrize("fetch", [latest, for_writing, exclusively])
+async def test_a_compacted_stream(
+    store: DocumentStore, monkeypatch: pytest.MonkeyPatch, fetch: Callable[[DocumentSession], Awaitable[Clock | None]]
+) -> None:
+    await tick(store, 1, 2, 3, 4)
+    async with store.lightweight_session() as session:
+        assert await session.events.compact_stream(Clock, "clock", version=3)
+        await session.save_changes()
+    await catch_up(store)
+    await tick(store, 5)
+    async with store.lightweight_session() as session:
+        done = between(monkeypatch, Reader, "load", lambda: catch_up(store))
+        assert await fetch(session) == Clock(id="clock", ticks=[1, 2, 3, 4, 5])
+    assert done
+
+
+@pytest.mark.baseline(f"{EDGES}.one_of_several_fetches_in_a_batch_with_an_exclusive_one_races_the_daemon")
+@pytest.mark.parametrize("moment", ["the stream", "the snapshot"])
+async def test_a_batch_beside_the_daemon(store: DocumentStore, monkeypatch: pytest.MonkeyPatch, moment: str) -> None:
+    names = ("locked", "writing", "latest")
+    async with store.lightweight_session() as session:
+        for each in names:
+            session.events.append(each, *(Ticked(number=number) for number in (1, 2, 3)))
+        await session.save_changes()
+    owner, name = (QueryEventStore, "_fetch_stream_row") if moment == "the stream" else (Reader, "load")
+    async with store.lightweight_session() as session:
+        done = between(monkeypatch, owner, name, lambda: catch_up(store))
+        locked, writing, newest = await session.batch(
+            session.events.fetch_for_exclusive_writing(Clock, "locked"),
+            session.events.fetch_for_writing(Clock, "writing"),
+            session.events.fetch_latest(Clock, "latest"),
+        )
+        assert done
+        assert [locked.aggregate, writing.aggregate, newest] == [Clock(id=each, ticks=[1, 2, 3]) for each in names]
+        assert (locked.current_version, writing.current_version) == (3, 3)
+        async with store.lightweight_session(options=SessionOptions(timeout=timedelta(seconds=0.5))) as other:
+            with pytest.raises(StreamLockedError):
+                await other.events.fetch_for_exclusive_writing(Clock, "locked")
+        locked.append(Ticked(number=4))
+        await session.save_changes()
+    async with asyncio.timeout(5), store.lightweight_session() as session:
+        assert (await session.events.fetch_for_exclusive_writing(Clock, "locked")).current_version == 4

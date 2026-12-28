@@ -20,6 +20,7 @@ from pymarten import (
     ConfigurationError,
     DaemonMode,
     DaemonOptions,
+    DeadLetterEvent,
     DocumentStore,
     Event,
     EventNotFoundError,
@@ -1305,3 +1306,42 @@ async def test_repeating_since_a_time_finds_the_place_of_each_tenant(database: D
             await daemon.catch_up()
             assert recorder.seen == expected
             recorder.seen.clear()
+
+
+class Doubtful(Subscription):
+    """Reports some events, and goes on."""
+
+    async def process_events(
+        self, page: EventRange, controller: SubscriptionController, _: SubscriptionSession
+    ) -> ChangeListener | None:
+        for event in page.events:
+            if event.sequence in (2, 4):
+                controller.record_dead_letter_event(event, ValueError("strange"))
+        return None
+
+
+@baseline(
+    "per_tenant_subscription_starting_position", "rewinding_a_tenant_shard_moves_only_that_tenants_row_and_dead_letters"
+)
+@pytest.mark.parametrize("floor", [0, 1, 3])
+async def test_repeating_events_forgets_only_what_this_tenant_noted(database: Database, floor: int) -> None:
+    store = database.store()
+    store.projections.subscribe(Doubtful())
+
+    async def noted(tenant: str) -> list[int]:
+        async with store.query_session(tenant=tenant) as session:
+            letters = await session.query(DeadLetterEvent).to_list()
+        return sorted(each.event_sequence for each in letters if each.tenant_id == tenant)
+
+    async with store:
+        await store.storage.add_tenants(["acme", "beta"])
+        for tenant in ("acme", "beta"):
+            await append(store, tenant, 1, 2, 3, 4, 5)
+        daemon = store.projection_daemon(QUICK)
+        await daemon.catch_up()
+        assert await noted("acme") == await noted("beta") == [2, 4]
+        await daemon.rewind_subscription(Doubtful, after=floor, tenant="acme")
+        progress = database.progress()
+        assert (progress["Doubtful:All:acme"], progress["Doubtful:All:beta"]) == (floor, 5)
+        assert await noted("acme") == [sequence for sequence in (2, 4) if sequence <= floor]
+        assert await noted("beta") == [2, 4]

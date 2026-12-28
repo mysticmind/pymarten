@@ -21,11 +21,13 @@ from pymarten import (
     DaemonOptions,
     DocumentStore,
     Event,
+    MultiDatabaseStore,
     NaturalKey,
     NewEvent,
     ProjectionLifecycle,
     SingleStreamProjection,
     SnapshotLifecycle,
+    StaticDatabases,
     StoreOptions,
     StreamIdentity,
     TenancyStyle,
@@ -161,31 +163,49 @@ def snapshots(model: type[BaseModel], lifecycle: SnapshotLifecycle) -> Callable[
 # Listening
 
 
+async def wait_for_listeners(conninfo: str, application: str, expected: int) -> None:
+    query = f"select from pg_stat_activity where application_name = '{application}' and query ilike 'listen%'"
+    async with asyncio.timeout(SOON.total_seconds()):
+        while len(await rows(conninfo, query)) != expected:  # noqa: ASYNC110
+            await asyncio.sleep(0.02)
+
+
 @pytest.mark.baseline(
     f"{LISTENING}.disposing_a_daemon_closes_its_listen_connection_and_a_new_daemon_opens_one",
     f"{LISTENING}.the_listen_connection_is_closed_when_the_host_stops",
 )
 async def test_a_daemon_that_stops_no_longer_listens(conninfo: str) -> None:
-    async def listeners(expected: int) -> bool:
-        query = "select from pg_stat_activity where application_name = 'listens' and query ilike 'listen%'"
-        async with asyncio.timeout(SOON.total_seconds()):
-            while len(await rows(conninfo, query)) != expected:  # noqa: ASYNC110
-                await asyncio.sleep(0.02)
-        return True
-
     settings = options(notify_daemons=True)
     async with DocumentStore(make_conninfo(conninfo, application_name="listens"), settings) as store:
         store.projections.snapshot(Order, SnapshotLifecycle.ASYNC)
         for _ in range(2):
             async with store.projection_daemon(QUICK):
-                assert await listeners(1)
-            assert await listeners(0)
+                await wait_for_listeners(conninfo, "listens", 1)
+            await wait_for_listeners(conninfo, "listens", 0)
+
+
+@pytest.mark.baseline(f"{LISTENING}.each_database_closes_its_own_listen_connection_when_the_host_stops")
+async def test_daemons_of_several_databases_no_longer_listen(marten_databases: MartenDatabases) -> None:
+    databases = {name: marten_databases.new(None) for name in ("first", "second")}
+    tenancy = StaticDatabases(
+        {name: (make_conninfo(conninfo, application_name=name), [name]) for name, conninfo in databases.items()}
+    )
+    async with MultiDatabaseStore(tenancy, options(notify_daemons=True)) as store:
+        store.projections.snapshot(Order, SnapshotLifecycle.ASYNC)
+        async with store.projection_daemon(QUICK):
+            for name, conninfo in databases.items():
+                await wait_for_listeners(conninfo, name, 1)
+        for name, conninfo in databases.items():
+            await wait_for_listeners(conninfo, name, 0)
 
 
 # Importing
 
 
-@pytest.mark.baseline(f"{BULK}.streaming_import_refills_sequences_across_multiple_blocks")
+@pytest.mark.baseline(
+    f"{BULK}.streaming_import_refills_sequences_across_multiple_blocks",
+    f"{BULK}.batch_import_assigns_seq_ids_in_source_order_across_streams",
+)
 @pytest.mark.parametrize("rounds", [3, 700])
 async def test_imports_keep_the_order_between_streams(open_store: OpenStore, rounds: int) -> None:
     """Also if there are more events than are stored at a time, which is 1000."""

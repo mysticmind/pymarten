@@ -14,20 +14,20 @@ Counted without the tests that only concern .NET. Those are in `tests/parity/pla
 
 | Tests | Covered | Of | Open |
 |---|---|---|---|
-| Daemon | 311 | 344 | 33 |
-| Event sourcing | 1579 | 1642 | 63 |
-| Events partitioned by tenant | 231 | 256 | 25 |
+| Daemon | 316 | 344 | 28 |
+| Event sourcing | 1589 | 1642 | 53 |
+| Events partitioned by tenant | 235 | 256 | 21 |
 | LINQ | 1027 | 1068 | 41 |
 | Documents | 1082 | 1105 | 23 |
 | Core | 417 | 441 | 24 |
-| Multi-tenancy | 198 | 223 | 25 |
+| Multi-tenancy | 200 | 223 | 23 |
 | Stress | 5 | 10 | 5 |
 | Value types | 183 | 184 | 1 |
 | Patching | 102 | 104 | 2 |
 | Several hosts | 0 | 4 | 4 |
 | Extensions: vectors, PostGIS, TimescaleDB | 85 | 88 | 3 |
 
-That is 249 open. Some of them only concern .NET, but are not recorded as such yet.
+That is 228 open. Some of them only concern .NET, but are not recorded as such yet.
 
 ## The last batch
 
@@ -71,5 +71,10 @@ Open on purpose, because Python behaves differently:
 - Saving always reads an inline snapshot in its transaction, so that nothing wrong in a cache gets into it, and changes
   that others made to the document are kept. .NET uses what `FetchForWriting` has returned.
 - `StoreOptions.auto_create` is `NONE` by default. .NET creates and updates.
+- Some queries that .NET refuses work: `last`, conditions after selecting from the elements of a list, and conditions on
+  what was selected with `from_self`.
+- The daemon never skips an event because a projection failed. It parks the document, or stops. So there are only dead
+  letters of subscriptions and of parked documents that were discarded.
+- A session that has fetched a stream again after `project_latest_for_commit` still expects the first version.
 - `add_tenants` refuses names that are no partition names, such as `tenant-a`, unless you give a suffix.
 - `MultiDatabaseStore.add_tenant` always repairs lost partitions. .NET does that once in each process.

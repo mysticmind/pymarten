@@ -19,6 +19,7 @@ from pydantic import BaseModel, RootModel
 
 from pymarten import (
     AutoCreate,
+    DatabaseTable,
     DocumentStore,
     Event,
     MultiDatabaseStore,
@@ -453,6 +454,32 @@ async def test_several_databases(marten_databases: MartenDatabases, capsys: pyte
         code, output, _ = await execute("projections", "rebuild", "-p", "Cargo", *choice)
         assert (code, output.startswith("west: rebuilt Cargo"), output.count("\n")) == (0, True, 1)
     assert (await execute("projections", "rebuild"))[1].count("rebuilt") == 6
+
+
+@pytest.mark.baseline(
+    "MultiTenancyTests.using_static_database_multitenancy"
+    ".run_describe_with_single_document_store_and_static_multi_tenancy",
+    "MultiTenancyTests.using_master_table_multi_tenancy.run_describe",
+)
+@pytest.mark.parametrize("in_table", [False, True])
+async def test_describes_a_store_with_several_databases(
+    marten_databases: MartenDatabases, capsys: pytest.CaptureFixture[str], *, in_table: bool
+) -> None:
+    east, west = marten_databases.empty(), marten_databases.new(None)
+    command = Commands(east, capsys)
+    tenancy: DatabaseTable | StaticDatabases
+    if in_table:
+        tenancy = DatabaseTable(marten_databases.new(None), "tenants")
+        for name, conninfo in (("east", east), ("west", west)):
+            await tenancy.add(name, conninfo)
+    else:
+        tenancy = StaticDatabases({"east": (east, ["a", "b"]), "west": (west, ["west"])})
+    code, output, _ = await command(
+        "describe", store=lambda: configure(MultiDatabaseStore(tenancy, StoreOptions(schema=command.schema)))
+    )
+    assert code == 0
+    for expected in (command.schema, "Manifest", "mt_doc_manifest", "loaded"):
+        assert expected in output
 
 
 CREATION = "MultiTenancyTests.single_server_command_line_database_creation"

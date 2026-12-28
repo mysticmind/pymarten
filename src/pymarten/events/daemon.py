@@ -82,11 +82,12 @@ from pymarten.events.subscriptions import (
 from pymarten.events.tag_storage import TagStore
 from pymarten.events.tombstones import TombstoneWriter
 from pymarten.listeners import ChangeListener, ChangeLog, describe_saved
-from pymarten.liveness import CheckedConnection, Lifeline
+from pymarten.liveness import Lifeline
 from pymarten.options import DEFAULT_TENANT, StreamIdentity
 from pymarten.row_security import access_of, apply_access, is_restricted
 from pymarten.schema.tenants import hold_tenant
 from pymarten.session import DocumentSession, ProjectionSession, SubscriptionSession
+from pymarten.statements import WatchedConnection
 from pymarten.telemetry import SessionSpan, ShardTelemetry
 
 logger = logging.getLogger(__name__)
@@ -1763,7 +1764,7 @@ class ProjectionDaemon:
             async with turns, pool.connection() as connection:
                 yield connection
 
-        async with self._lifeline.make_pool(CheckedConnection, min_size=0, max_size=_AT_ONCE) as pool:
+        async with self._lifeline.make_pool(WatchedConnection, min_size=0, max_size=_AT_ONCE) as pool:
             level = self._context.options.telemetry.track_connections
             yield lambda: _enter_transaction(take_turn, SessionSpan(level, DEFAULT_TENANT))
 
