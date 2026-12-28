@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import logging
 from collections import defaultdict
 from typing import Annotated
 from uuid import UUID, uuid4
@@ -291,3 +292,43 @@ def test_an_alias_becomes_lower_case() -> None:
     store.documents.register(Pair, alias="Pairs", schema="other")
     assert store.documents.mapping_for(Item).location == ("public", "mt_doc_users")
     assert store.documents.mapping_for(Pair).location == ("other", "mt_doc_pairs")
+
+
+LOGGED = f"{TENANTS}.first_use_ddl_goes_to_the_migration_logger"
+
+
+@pytest.mark.baseline(
+    f"{LOGGED}.the_events_features_ddl_goes_to_the_stores_logger_by_default",
+    f"{LOGGED}.the_events_features_ddl_goes_to_the_databases_migration_logger",
+)
+async def test_changes_of_the_schema_are_logged(
+    marten_databases: MartenDatabases, caplog: pytest.LogCaptureFixture
+) -> None:
+    options = StoreOptions(
+        auto_create=AutoCreate.CREATE_OR_UPDATE,
+        tenancy=TenancyStyle.CONJOINED,
+        partition_events_by_tenant=True,
+        partition_tenants=ManagedTenantPartitions(schema="parts"),
+    )
+    conninfo = marten_databases.new(None)
+    async with DocumentStore(conninfo, options) as store:
+        with caplog.at_level(logging.DEBUG, "pymarten.schema"):
+            await store.storage.add_tenants(["alpha"])
+        logged = "\n".join(caplog.messages)
+        assert "mt_events" in logged
+        assert "mt_streams" in logged
+        caplog.clear()
+        store.documents.register(Item, indexes=[Index("name", name="by_name")])
+        with caplog.at_level(logging.INFO, "pymarten.schema"):
+            await store.storage.apply_all_configured_changes_to_database()
+        assert [record.levelname for record in caplog.records] == ["INFO"]
+        assert caplog.messages[0].startswith("Changing the schema, in ")
+        caplog.clear()
+        with caplog.at_level(logging.DEBUG, "pymarten.schema"):
+            await store.storage.apply_all_configured_changes_to_database()
+        assert not caplog.messages
+    async with DocumentStore(conninfo, options) as store:
+        store.documents.register(Item, indexes=[Index("name", name="another", concurrent=True)])
+        with caplog.at_level(logging.INFO, "pymarten.schema"):
+            await store.storage.apply_all_configured_changes_to_database()
+        assert any(message.startswith("Building the index") and "another" in message for message in caplog.messages)

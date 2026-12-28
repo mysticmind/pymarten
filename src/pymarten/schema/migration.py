@@ -30,7 +30,7 @@ from pymarten.schema.snapshot import (
     take_snapshot,
 )
 
-logger = logging.getLogger(__name__)
+logger = logging.getLogger("pymarten.schema")
 
 _APPLY_CHANGES_LOCK = 4004
 """The advisory lock .NET Marten takes while it changes a schema."""
@@ -404,6 +404,9 @@ async def apply(connection: AsyncConnection[Any], migration: Migration) -> None:
     """Change the database, in the current transaction."""
     if migration.obstacles:
         raise SchemaMigrationError(f"the schema cannot be updated: {'; '.join(migration.obstacles)}")
+    if migration.updates:
+        logger.info("Changing the schema, in %s statements", len(migration.updates))
+        logger.debug("%s", migration.update_sql)
     try:
         async with connection.transaction():
             if migration.role is None or not migration.updates:

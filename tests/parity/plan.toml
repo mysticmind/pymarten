@@ -2200,3 +2200,56 @@ reason = "Errors that the .NET daemon has wrapped in others. Here the daemon not
 tests = [
     "CoreTests.EventFailureContextTests.shard_failure_classifies_an_unknown_event_type_through_wrapping",
 ]
+
+[[baseline.not_applicable]]
+reason = "Settings and classes inside of Marten, looked at without a database: how it maps its own dead letters, which partitions it sweeps, and its lists of types"
+tests = [
+    "CoreTests.RestoreV9DefaultsTests.dcb_conflicts_are_scoped_by_event_type_by_default",
+    "CoreTests.RestoreV9DefaultsTests.event_skipping_is_on_by_default",
+    "EventSourcingTests.dcb_tag_storage_regressions.discovery_keeps_an_identity_it_can_store",
+    "EventSourcingTests.dcb_tag_storage_regressions.discovery_passes_over_an_identity_wrapping_an_unsupported_type_and_says_why",
+    "LinqTests.multi_level_is_null_querying.UnknownPGTypesMapToJsonb",
+    "MultiTenancyTests.SingleServerMultiTenancyTests.can_get_at_the_master_database",
+    "TenantPartitionedEventsTests.Bug_4944_database_driven_partition_sweep.opting_out_of_the_sweep_restores_the_old_under_provisioning_behavior",
+    "TenantPartitionedEventsTests.admin_api_tenant_overloads.find_event_store_floor_at_time_delegates_to_tenantless_when_tenant_is_null",
+    "TenantPartitionedEventsTests.dead_letter_under_partitioning.dead_letter_event_lives_under_events_schema_not_doc_schema",
+    "TenantPartitionedEventsTests.dead_letter_under_partitioning.dead_letter_event_mapping_stays_single_tenanted_under_partitioning",
+]
+
+[[baseline.not_applicable]]
+reason = "How System.Text.Json finds the type of an object by a property that is not the first. Pydantic does not depend on the order"
+tests = [
+    "CoreTests.RestoreV9DefaultsTests.out_of_order_metadata_properties_are_allowed_by_default",
+]
+
+[[baseline.not_applicable]]
+reason = "The NpgsqlDataSource that a .NET application hands over. Here a store makes its own pool from a connection string"
+tests = [
+    "StressTests.create_database_Tests.can_create_new_database_using_a_maintenance_NpgsqlDataSource",
+    "StressTests.create_database_Tests.maintenance_datasource_overload_wins_over_a_previously_set_connection_string",
+]
+
+[[baseline.not_applicable]]
+reason = "A second way of creating databases in .NET, with the same timeout. Here `SingleServer` is the only one, and its timeout is tested"
+tests = [
+    "MultiTenancyTests.provisioning_command_timeout.the_database_generator_creates_a_database_under_a_one_second_store_command_timeout",
+    "MultiTenancyTests.provisioning_command_timeout.the_database_generator_times_out_with_a_one_second_provisioning_timeout",
+]
+
+[[baseline.not_applicable]]
+reason = "Marten compares its own SQL text, or looks for one operator in it. What these queries find is tested"
+tests = [
+    "LinqTests.collection_filter_improvements.numeric_collection_is_one_of_keeps_array_overlap",
+    "LinqTests.collection_filter_improvements.string_collection_is_one_of_uses_jsonb_any_key_operator",
+    "LinqTests.paging_regressions.paged_count_sql_counts_a_paged_cte",
+    "LinqTests.select_regressions.only_the_non_nullable_scalar_goes_through_jsonb_strip_nulls",
+    "LinqTests.select_regressions.only_the_scalar_pairs_go_through_jsonb_strip_nulls",
+]
+
+[[baseline.not_applicable]]
+reason = "An order as text, such as `OrderBy(\"FirstName asc\")`. Here fields are values, so `order_by(getattr(fields(User), name))` does that"
+tests = [
+    "LinqTests.using_dynamic_props.batch_order_by_prop_with_sort_order_asc_text",
+    "LinqTests.using_dynamic_props.batch_order_by_prop_with_sort_order_desc_text",
+    "LinqTests.using_dynamic_props.order_by_prop_with_sort_order_asc_text",
+]

@@ -5,6 +5,7 @@ after all other changes, and only when somebody asks for these: a session that n
 """
 
 import asyncio
+import logging
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -14,6 +15,8 @@ from psycopg import AsyncConnection, sql
 
 from pymarten.errors import SchemaMigrationError
 from pymarten.naming import shorten
+
+logger = logging.getLogger("pymarten.schema")
 
 _LOCK = "select pg_try_advisory_lock(hashtextextended(%s, 0))"
 _UNLOCK = "select pg_advisory_unlock(hashtextextended(%s, 0))"
@@ -99,6 +102,8 @@ async def _build(connection: AsyncConnection[Any], index: ConcurrentIndex) -> No
         cursor = await connection.execute(_IS_BUILT, (index.full_name, index.definition))
         if await cursor.fetchone() is not None:
             return  # Somebody else has done it meanwhile.
+    logger.info("Building the index %s", index.full_name)
+    logger.debug("%s", ";\n".join((*index.drop, *index.create)))
     try:
         await _run(connection, (*index.drop, *index.create))
     except psycopg.OperationalError:

@@ -721,6 +721,7 @@ missing.
 | A session whose transaction has failed | `SessionTransactionUnusableException` | `SessionUnusableError`, with what failed as its cause | With a connection of your own, only what failed is undone, so both go on |
 | The statement that failed | `MartenCommandException.CommandText` | A note on the error (`__notes__`), which tracebacks show | Without the values of parameters |
 | Logging | `IMartenLogger` and `IMartenSessionLogger` | The logger `pymarten.sql` on the level DEBUG, and `session.request_count` | As usual in Python. Values of parameters are never logged |
+| Logging of schema changes | The same logger, or that of the database | The logger `pymarten.schema`: that something changes on the level INFO, and the SQL on DEBUG | Applications often want one without the other |
 | Selecting a field that a stored document lacks, such as a new one | The default of the C# type, 0 or `false` | The default of the model, as in the loaded document. `None` if it may be `None`, if the class of the document does not have the field, or with `distinct()` and `group_by()` | A selected field is what the loaded document has |
 | `!=` on plain values in a list | `Words.Any(w => w != "a")` finds documents that do not have the word | Finds documents that have another word | That is what it says |
 | `!=` on the fields of items in a list | Also finds stored nulls, but not items without the key | Finds both | Both are `None` when they are read |

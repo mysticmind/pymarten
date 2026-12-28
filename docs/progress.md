@@ -15,19 +15,19 @@ Counted without the tests that only concern .NET. Those are in `tests/parity/pla
 | Tests | Covered | Of | Open |
 |---|---|---|---|
 | Daemon | 317 | 339 | 22 |
-| Event sourcing | 1595 | 1631 | 36 |
-| Events partitioned by tenant | 238 | 255 | 17 |
-| LINQ | 1035 | 1068 | 33 |
+| Event sourcing | 1595 | 1629 | 34 |
+| Events partitioned by tenant | 240 | 251 | 11 |
+| LINQ | 1035 | 1059 | 24 |
 | Documents | 1090 | 1100 | 10 |
-| Core | 420 | 432 | 12 |
-| Multi-tenancy | 216 | 222 | 6 |
-| Stress | 8 | 10 | 2 |
+| Core | 420 | 429 | 9 |
+| Multi-tenancy | 216 | 219 | 3 |
+| Stress | 8 | 8 | 0 |
 | Value types | 183 | 184 | 1 |
 | Patching | 102 | 104 | 2 |
 | Several hosts | 4 | 4 | 0 |
 | Extensions: vectors, PostGIS, TimescaleDB | 85 | 88 | 3 |
 
-That is 144 open. Many of them are the differences listed below.
+That is 119 open. Many of them are the differences listed below.
 
 ## The last batch
 
@@ -37,14 +37,16 @@ That is 144 open. Many of them are the differences listed below.
   limit and timeout of the databases that it creates. There is no callback like `OnDatabaseCreated`, and nothing like
   `DropExisting`, because losing data by starting an application is not worth it.
 - Projections can have a `batch_size` of their own, like subscriptions.
+- Changes of the schema are logged by `pymarten.schema`, with their SQL on the level DEBUG.
 - `StoreOptions.read_from` is tested with a primary server and a standby that lags behind it.
 
 ## Where to go on
 
-1. The rest of the event sourcing tests.
-2. The daemon tests, which are the largest group.
-3. Events partitioned by tenant, documents, core, LINQ and multi-tenancy.
-4. The user guide, which was put off.
+The remaining tests are mostly the differences below. The others are rather about how .NET does something, such as how
+many round trips a batched fetch takes, or are candidates for a closer look, like two hot-cold daemons that share whole
+databases instead of single projections.
+
+What was put off: the user guide, a license, and checks on GitHub.
 
 Open on purpose, because Python behaves differently:
 
