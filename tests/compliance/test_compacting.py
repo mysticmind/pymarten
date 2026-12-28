@@ -257,19 +257,23 @@ async def test_compacting_the_start_of_a_stream(stores: Stores) -> None:
     "the_archiver_is_not_told_about_a_compaction_that_will_not_happen",
 )
 @pytest.mark.baseline(
-    "EventSourcingTests.stream_compacting.compacting_a_type_with_no_aggregation_conventions_is_refused"
+    "EventSourcingTests.stream_compacting.compacting_a_type_with_no_aggregation_conventions_is_refused",
+    "EventSourcingTests.stream_compacting_safety.a_string_stream_folding_to_null_keeps_every_event",
 )
-async def test_nothing_to_compact(stores: Stores) -> None:
+@pytest.mark.parametrize("identity", StreamIdentity)
+async def test_nothing_to_compact(stores: Stores, identity: StreamIdentity) -> None:
     async def archive(_: DocumentSession, events: Sequence[Event[Any]]) -> None:
         raise AssertionError(events)
 
-    async with stores() as store:
-        assert not await compact(store, uuid4(), archive=archive)
+    model = Meter if identity is StreamIdentity.GUID else KeyedMeter
+    async with stores(stream_identity=identity) as store:
+        unknown = uuid4() if identity is StreamIdentity.GUID else "unknown"
+        assert not await compact(store, unknown, model, archive=archive)
         retired = await start(store, *RETIRED)
-        assert not await compact(store, retired, archive=archive)
+        assert not await compact(store, retired, model, archive=archive)
         assert [event.data for event in await fetch(store, retired)] == RETIRED
         carried_on = await start(store, *RETIRED, MeterInstalled(location="Substation C"), MeterRead(reading=5))
-        assert not await compact(store, carried_on, version=4, archive=archive)
+        assert not await compact(store, carried_on, model, version=4, archive=archive)
         assert len(await fetch(store, carried_on)) == 6
         with pytest.raises(ConfigurationError, match="cannot be built from events"):
             await compact(store, carried_on, Reading)

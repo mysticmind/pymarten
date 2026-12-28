@@ -2,13 +2,15 @@
 
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass
-from typing import Any, overload
+from types import UnionType
+from typing import Any, TypeAliasType, overload
 
 from pydantic import BaseModel
 
 from pymarten.errors import ConfigurationError, UnknownEventTypeError
 from pymarten.events.binary import EventBinarySerializer, is_binary
 from pymarten.events.model import Archived, SyntheticEvent
+from pymarten.events.signatures import members_of_union
 from pymarten.events.tags import Tag, TagRegistry
 from pymarten.naming import event_alias
 
@@ -95,9 +97,16 @@ class EventRegistry:
         """Whether there are other events than those that every store has."""
         return self._by_type.keys() > {Archived}
 
-    def register(self, *types: type[BaseModel]) -> None:
-        """Register event types under the names Marten would give them."""
-        for event_type in types:
+    def register(self, *types: type[BaseModel] | UnionType | TypeAliasType) -> None:
+        """Register event types under the names Marten would give them. For a union, these are all types in it::
+
+        type AccountEvent = AccountOpened | AccountClosed
+
+        store.events.register(AccountEvent)
+        """
+        for event_type in [member for given in types for member in members_of_union(given)]:
+            if not (isinstance(event_type, type) and issubclass(event_type, BaseModel)):
+                raise ConfigurationError(f"{event_type!r} is not an event type, which is a Pydantic model")
             self.register_as(self._name_of(event_type), event_type)
 
     def register_as(self, alias: str, event_type: type[BaseModel]) -> None:

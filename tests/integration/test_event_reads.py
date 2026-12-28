@@ -2,23 +2,27 @@
 
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
-from typing import Any, Literal, Self
+from typing import Annotated, Any, Literal, Self
 from uuid import UUID, uuid4
 
 import pytest
-from pydantic import BaseModel
+from psycopg import AsyncCursor
+from pydantic import BaseModel, Field, TypeAdapter
 
 from pymarten import (
     AutoCreate,
+    ConfigurationError,
     DocumentStore,
     Event,
     NewEvent,
     SnapshotLifecycle,
     StoreOptions,
+    StreamAlreadyExistsError,
     StreamIdentity,
     applies,
     fields,
 )
+from pymarten.events.registry import EventRegistry
 from tests.database import MartenDatabases
 
 type MakeStore = Callable[..., DocumentStore]
@@ -267,3 +271,194 @@ async def test_metadata_of_events(make_store: MakeStore, *, recorded: bool) -> N
         assert await query.where(e.correlation_id == "of the session").to_list() == [1, 2, 4]
         assert await query.where(e.causation_id == own).to_list() == [3]
         assert await query.where(e.user_name == "somebody").to_list() == [1, 2, 4]
+
+
+@baseline(
+    "inline_snapshot_reads_when_starting_streams",
+    """
+    starting_a_stream_does_not_look_for_an_existing_snapshot
+    appending_to_an_existing_stream_still_loads_its_snapshot
+    a_start_and_an_append_in_one_commit_load_only_the_appended_snapshot
+    starting_a_stream_with_an_existing_id_still_fails_and_leaves_the_snapshot_alone
+    """,
+)
+@pytest.mark.parametrize("kind", ["lightweight", "identity", "dirty_tracked"])
+async def test_only_existing_snapshots_are_read(
+    make_store: MakeStore, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    store = make_store()
+    store.projections.snapshot(Mutable, SnapshotLifecycle.INLINE)
+    reads: list[str] = []
+    execute = AsyncCursor.execute
+
+    async def note(self: AsyncCursor[Any], query: Any, *args: Any, **options: Any) -> AsyncCursor[Any]:  # noqa: ANN401
+        text = query if isinstance(query, str) else query.as_string(self) if hasattr(query, "as_string") else ""
+        if text.lstrip().lower().startswith("select") and "mt_doc_mutable" in text:
+            reads.append(text)
+        return await execute(self, query, *args, **options)
+
+    async with store:
+        await store.storage.apply_all_configured_changes_to_database()
+        monkeypatch.setattr(AsyncCursor, "execute", note)
+
+        async def save(started: UUID | None, appended: UUID | None) -> int:
+            reads.clear()
+            async with getattr(store, f"{kind}_session")() as session:
+                if started:
+                    session.events.start_stream(started, Started(), Bumped())
+                if appended:
+                    session.events.append(appended, Bumped())
+                await session.save_changes()
+            return len(reads)
+
+        first, second = uuid4(), uuid4()
+        assert await save(first, None) == 0
+        assert await save(None, first) == 1
+        assert await save(second, first) == 1
+        with pytest.raises(StreamAlreadyExistsError):
+            await save(second, None)
+        async with store.query_session() as query:
+            found = await query.load_many(Mutable, [first, second])
+            assert {aggregate.id: aggregate.count for aggregate in found} == {first: 3, second: 1}
+
+
+class Named(BaseModel):
+    name: str
+
+
+class Joined(Named):
+    friends: list[str] = []
+
+
+def hide_name(event: Named) -> None:
+    event.name = "***"
+
+
+def hide_friends(event: Joined) -> Joined:
+    return event.model_copy(update={"friends": ["***"] * len(event.friends)})
+
+
+@baseline(
+    "removing_protected_information",
+    """
+    miss_on_masking match_exactly_on_event_type match_exactly_on_event_type_when_record apply_with_contra_variance
+    every_matching_rule_runs_not_just_the_first every_matching_rule_runs_regardless_of_registration_order
+    """,
+)
+@pytest.mark.parametrize("rules", [[(Named, hide_name), (Joined, hide_friends)]] * 2, ids=["base first", "base last"])
+def test_every_rule_that_fits_hides_something(rules: list[Any], request: pytest.FixtureRequest) -> None:
+    registry = EventRegistry()
+    for event_type, rule in rules if "first" in request.node.name else reversed(rules):
+        registry.add_masking_rule(event_type, rule)
+    assert registry.mask(Bumped(note="open")) is None
+    assert registry.mask(Named(name="Ann")) == Named(name="***")
+    assert registry.mask(Joined(name="Ann", friends=["Bob", "Cid"])) == Joined(name="***", friends=["***", "***"])
+
+
+@baseline(
+    "removing_protected_information",
+    """
+    end_to_end_for_Guid_identified_stream_single_rule
+    end_to_end_for_Guid_identified_stream_multiple_rules_and_single_stream
+    end_to_end_for_Guid_identified_stream_multiple_rules_and_multiple_streams
+    end_to_end_for_Guid_identified_stream_multiple_rules_and_through_filter
+    end_to_end_for_string_identified_stream_multiple_rules_and_multiple_streams
+    end_to_end_masking_by_guid_identified_stream_and_filter_within_stream
+    end_to_end_masking_by_string_identified_stream_and_filter_within_stream
+    """,
+)
+@pytest.mark.parametrize("identity", StreamIdentity)
+async def test_masked_events_keep_everything_else(make_store: MakeStore, identity: StreamIdentity) -> None:
+    e = fields(Event)
+    store = make_store(stream_identity=identity, event_metadata=True)
+    store.events.add_masking_rule(Named, hide_name)
+    store.events.add_masking_rule(Joined, hide_friends)
+    async with store, store.lightweight_session() as session:
+        first, second = (uuid4(), uuid4()) if identity is StreamIdentity.GUID else ("first", "second")
+        session.metadata.headers["color"] = "blue"
+        for stream_id in (first, second):
+            session.events.start_stream(stream_id, Named(name="a"), Joined(name="b", friends=["c"]), Bumped(note="d"))
+        await session.save_changes()
+
+        async def stored(stream_id: UUID | str) -> list[tuple[BaseModel, Any]]:
+            async with store.query_session() as query:
+                return [(event.data, event.headers) for event in await query.events.fetch_stream(stream_id)]
+
+        untouched = await stored(second)
+        green = {"color": "green", "by": 1}
+        named, _, bumped = untouched
+        hidden = [(Named(name="***"), green), (Joined(name="***", friends=["***"]), green), bumped]
+
+        only_second = [e.stream_id == first, e.version == 2]
+        assert await store.apply_event_data_masking(*only_second, headers=green) == 1
+        assert await stored(first) == [named, hidden[1], bumped]
+        assert await store.apply_event_data_masking(e.stream_id == first, headers=green) == 2
+        assert (await stored(first), await stored(second)) == (hidden, untouched)
+        assert await store.apply_event_data_masking(e.type_name == "joined", headers=green) == 2
+        assert await stored(second) == [named, hidden[1], bumped]
+        assert await store.apply_event_data_masking(e.stream_id.in_([first, second]), headers=green) == 4
+        assert (await stored(first), await stored(second)) == (hidden, hidden)
+
+
+class Credited(BaseModel):
+    kind: Literal["credited"] = "credited"
+    amount: int
+
+
+class Debited(BaseModel):
+    kind: Literal["debited"] = "debited"
+    amount: int
+
+
+type AccountEvent = Annotated[Credited | Debited, Field(discriminator="kind")]
+
+
+class Account(BaseModel):
+    id: UUID
+    balance: int = 0
+
+    @applies
+    def on_event(self, event: AccountEvent) -> None:
+        match event:
+            case Credited(amount=amount):
+                self.balance += amount
+            case Debited(amount=amount):
+                self.balance -= amount
+
+
+@baseline(
+    "union_event_tests",
+    """
+    an_appended_union_is_stored_as_its_case appending_to_an_existing_stream_unwraps_too
+    live_aggregation_through_apply_of_the_union an_inline_snapshot_through_apply_of_the_union
+    registering_a_union_registers_its_cases
+    """,
+)
+@pytest.mark.parametrize("lifecycle", [None, SnapshotLifecycle.INLINE])
+async def test_a_union_stands_for_its_event_types(make_store: MakeStore, lifecycle: SnapshotLifecycle | None) -> None:
+    store = make_store()
+    if lifecycle:
+        store.projections.snapshot(Account, lifecycle)
+    store.events.register(AccountEvent, Named | Joined)
+    assert {store.events.type_for(name) for name in ("credited", "debited", "named", "joined")} == {
+        Credited,
+        Debited,
+        Named,
+        Joined,
+    }
+    with pytest.raises(ConfigurationError, match="not an event type"):
+        store.events.register(Bumped | None)
+    async with store, store.lightweight_session() as session:
+        parsed: AccountEvent = TypeAdapter[AccountEvent](AccountEvent).validate_json('{"kind":"debited","amount":3}')
+        stream_id = session.events.start_stream(None, Credited(amount=10))
+        await session.save_changes()
+        session.events.append(stream_id, parsed)
+        await session.save_changes()
+        events = await session.events.fetch_stream(stream_id)
+        assert [(event.type_name, event.data) for event in events] == [
+            ("credited", Credited(amount=10)),
+            ("debited", Debited(amount=3)),
+        ]
+        account = await session.events.fetch_latest(Account, stream_id)
+        assert account is not None
+        assert account.balance == 7

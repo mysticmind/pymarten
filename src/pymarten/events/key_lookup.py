@@ -1,7 +1,7 @@
 """Reads and writes the tables that map natural keys to streams, with the same statements as .NET."""
 
 from collections.abc import Iterable
-from typing import Any
+from typing import Any, NamedTuple
 
 from psycopg import AsyncConnection, AsyncCursor, sql
 
@@ -14,7 +14,7 @@ from pymarten.schema.natural_keys import stream_column
 
 # Whether a stream is archived is only recorded with the stream.
 _FIND = """
-select nk.{stream} from {table} nk join {streams} s on s.id = nk.{stream}{join}
+select nk.{stream}, s.version from {table} nk join {streams} s on s.id = nk.{stream}{join}
 where nk.natural_key_value = %(value)s and not nk.is_archived and not s.is_archived{own}
 """
 
@@ -38,6 +38,12 @@ on conflict (natural_key_value{tenant_column}{archived}) do update set is_archiv
 _RETIRE = "delete from {table} nk where nk.{stream} = %(stream)s{own}"
 
 
+class FoundStream(NamedTuple):
+    id: StreamId
+    version: int | None
+    """What it was when the stream was found by a key. A stream that is given by its id cannot become another."""
+
+
 class KeyLookup:
     """The table of one natural key."""
 
@@ -46,11 +52,11 @@ class KeyLookup:
         self._key = key
         self._name = context.table(key.table)
 
-    async def find(self, connection: AsyncConnection[Any], tenant: str, value: object) -> StreamId | None:
-        """The active stream that has a key."""
+    async def find(self, connection: AsyncConnection[Any], tenant: str, value: object) -> FoundStream | None:
+        """The active stream that has a key, and the version it has at that moment."""
         cursor = await connection.execute(self._statement(_FIND), {"value": value, "tenant": tenant})
-        row: tuple[StreamId] | None = await cursor.fetchone()
-        return row[0] if row else None
+        row: tuple[StreamId, int] | None = await cursor.fetchone()
+        return FoundStream(*row) if row else None
 
     async def claim(self, cursor: AsyncCursor[Any], events: Iterable[Event[Any]]) -> None:
         """Give streams the keys in events that were just appended, or fail if another one has them."""

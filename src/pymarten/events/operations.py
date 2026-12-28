@@ -40,7 +40,7 @@ from pymarten.events.bulk import BulkEvents
 from pymarten.events.compacting import Compaction, check_progress, write_compaction
 from pymarten.events.context import EventStoreContext
 from pymarten.events.document_events import DocumentEvents, find_events, slice_index_of
-from pymarten.events.key_lookup import KeyLookup, open_lookups
+from pymarten.events.key_lookup import FoundStream, KeyLookup, open_lookups
 from pymarten.events.model import Event, NewEvent, PendingAppend, PendingStream, StreamState
 from pymarten.events.notifications import notify_appended
 from pymarten.events.projections import AggregateSource, IdentityAccess, MultiStreamProjection, ProjectionLifecycle
@@ -360,8 +360,11 @@ class QueryEventStore:
         """
         if (home := self._home_of(aggregate_type)) is not self:
             return await home.fetch_latest(aggregate_type, stream_id)
-        found = await self._find_stream(aggregate_type, stream_id)
-        return await self._current(aggregate_type, found, None) if found is not None else None
+        while found := await self._find_stream(aggregate_type, stream_id):
+            aggregate, reached = await self._read_current(aggregate_type, found.id, None)
+            if await self._still_has_key(aggregate_type, stream_id, found, reached):
+                return aggregate
+        return None
 
     async def fetch_latest_json(self, aggregate_type: type[BaseModel], stream_id: StreamReference) -> str | None:
         """Like `fetch_latest`, but as JSON, for a web API that passes it on.
@@ -372,44 +375,69 @@ class QueryEventStore:
             return await home.fetch_latest_json(aggregate_type, stream_id)
         source = self._source(aggregate_type)
         if source.lifecycle is ProjectionLifecycle.INLINE:
-            found = await self._find_stream(aggregate_type, stream_id)
-            if found is None or await find_deleted(self._reader, source, [found]):
-                return None
-            return await self._reader.load_json(aggregate_type, found)
+            while found := await self._find_stream(aggregate_type, stream_id):
+                if await find_deleted(self._reader, source, [found.id]):
+                    return None
+                text = await self._reader.load_json(aggregate_type, found.id)
+                if await self._still_has_key(aggregate_type, stream_id, found, None):
+                    return text
+            return None
         aggregate = await self.fetch_latest(aggregate_type, stream_id)
         return self._context.serializer.dumps(aggregate) if aggregate is not None else None
 
     @repeatable
-    async def _find_stream(self, aggregate_type: type[BaseModel], reference: StreamReference) -> StreamId | None:
+    async def _find_stream(self, aggregate_type: type[BaseModel], reference: StreamReference) -> FoundStream | None:
         """The stream with a natural key, if there is one. An id stands for itself."""
         # First, because this checks the type.
         key = self._source(aggregate_type).natural_keys.lookups.get(type(reference))
         if key is None:
-            return self._check_identity(reference)
+            return FoundStream(self._check_identity(reference), None)
         await self._context.prepare()
         await open_lookups(self._context, self._reader.storage)
         async with self._connection() as connection:
             return await KeyLookup(self._context, key).find(connection, self._tenant_id, plain(reference))
 
+    async def _still_has_key(
+        self, aggregate_type: type[BaseModel], reference: StreamReference, found: FoundStream, reached: int | None
+    ) -> bool:
+        """Whether a stream that was found by its natural key still had that when it was read.
+
+        Only another event can take the key away, or archiving. So this asks again only if there may be one after the
+        version that the stream was found at. `reached` is the version that was read, if that is known.
+        """
+        if found.version is None or (reached and reached <= found.version):
+            return True
+        now = await self._find_stream(aggregate_type, reference)
+        return now is not None and now.id == found.id
+
     async def _current[T: BaseModel](
         self, aggregate_type: type[T], stream_id: StreamId, stream_version: int | None
     ) -> T | None:
         """An aggregate from its snapshot, if it has one, and the events after that."""
+        aggregate, _ = await self._read_current(aggregate_type, stream_id, stream_version)
+        return aggregate
+
+    async def _read_current[T: BaseModel](
+        self, aggregate_type: type[T], stream_id: StreamId, stream_version: int | None
+    ) -> tuple[T | None, int | None]:
+        """Like `_current`, with the version of the last event in it. That is unknown if the aggregate is gone."""
         source = self._source(aggregate_type)
         aggregator = source.aggregator
         if source.lifecycle is ProjectionLifecycle.LIVE:
-            return await aggregator.fold(self._session, await self.fetch_stream(stream_id))
+            events = await self.fetch_stream(stream_id)
+            return await aggregator.fold(self._session, events), events[-1].version if events else None
         snapshot = next(iter(await self._reader.load(aggregate_type, [stream_id])), None)
         known = version_of(self._reader, snapshot) if snapshot is not None else 0
         is_deleted = snapshot is not None and bool(await find_deleted(self._reader, source, [stream_id]))
         if snapshot is not None and (
             source.lifecycle is ProjectionLifecycle.INLINE if stream_version is None else known >= stream_version
         ):
-            return snapshot if not is_deleted else None
+            return (snapshot, known) if not is_deleted else (None, None)
         if is_deleted:
             snapshot = None
         events = await self.fetch_stream(stream_id, from_version=known + 1)
-        return await fold_onto(self._session, self._reader, aggregator, snapshot, events)
+        aggregate = await fold_onto(self._session, self._reader, aggregator, snapshot, events)
+        return aggregate, events[-1].version if events else known
 
     def _home_of(self, aggregate_type: type[BaseModel]) -> QueryEventStore:
         """Where the streams of an aggregate are, which is elsewhere if it is global."""
@@ -796,17 +824,20 @@ class EventStore(QueryEventStore):
             fetched._complete = partial(self._new_event_for, home)
             return fetched
         found = await self._find_stream(aggregate_type, reference)
-        stream_id = self._check_writable(found) if found is not None else self._new_stream_id()
+        stream_id = self._check_writable(found.id) if found is not None else self._new_stream_id()
         try:
             if lock:
                 async with self._connection() as connection:
                     await connection.execute(sql.SQL("set local lock_timeout = {}").format(_LOCK_TIMEOUT))
             # The version first: if events arrive in between, the save is refused rather than based on old state.
             row = await self._fetch_stream_row(stream_id, lock=lock)
-            # The stream may have lost its natural key while this waited for the lock.
-            while lock and (now := await self._find_stream(aggregate_type, reference)) != found:
-                found, stream_id = now, now if now is not None else self._new_stream_id()
-                row = await self._fetch_stream_row(stream_id, lock=True)
+            # The stream may have lost its natural key in between, above all while this waited for the lock.
+            while _may_have_moved(found, row, lock=lock):
+                now = await self._find_stream(aggregate_type, reference)
+                if (now and now.id) == (found and found.id):
+                    break
+                found, stream_id = now, now.id if now is not None else self._new_stream_id()
+                row = await self._fetch_stream_row(stream_id, lock=lock)
         except LockNotAvailable as error:
             await self._connection.rollback()
             raise StreamLockedError(stream_id) from error
@@ -1321,3 +1352,12 @@ def _translate(error: DatabaseError, stream: PendingStream, tenant: str) -> Exce
         found = re.search(r"actual (\d+)$", error.diag.message_primary or "")
         return StreamVersionError(stream.id, stream.expected_version, int(found[1]) if found else None)
     return None
+
+
+def _may_have_moved(found: FoundStream | None, row: DictRow | None, *, lock: bool) -> bool:
+    """Whether a natural key may lead to another stream than when it was looked up, now that the stream was read."""
+    if found is None:
+        return lock
+    if found.version is None:
+        return False
+    return lock or row is None or row["is_archived"] or row["version"] != found.version

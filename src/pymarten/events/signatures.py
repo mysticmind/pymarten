@@ -4,18 +4,21 @@ import inspect
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from types import NoneType, UnionType
-from typing import Any, TypeAliasType, Union, get_args, get_origin, get_type_hints
+from typing import Annotated, Any, TypeAliasType, Union, get_args, get_origin, get_type_hints
 
 from pymarten.errors import ConfigurationError
 from pymarten.events.model import Event
 
 
-def _options(annotation: Any) -> Iterator[Any]:  # noqa: ANN401
+def members_of_union(annotation: Any) -> Iterator[Any]:  # noqa: ANN401
+    """Every type in a union, which can have a name, or an annotation such as a discriminator for Pydantic."""
     if isinstance(annotation, TypeAliasType):
-        yield from _options(annotation.__value__)
+        yield from members_of_union(annotation.__value__)
+    elif get_origin(annotation) is Annotated:
+        yield from members_of_union(annotation.__origin__)
     elif get_origin(annotation) in (Union, UnionType):
         for option in get_args(annotation):
-            yield from _options(option)
+            yield from members_of_union(option)
     else:
         yield annotation
 
@@ -23,10 +26,10 @@ def _options(annotation: Any) -> Iterator[Any]:  # noqa: ANN401
 def event_options(annotation: Any, where: str) -> list[tuple[type, bool]]:  # noqa: ANN401
     """Every event type an annotation stands for, as in ``OrderPlaced | OrderShipped``. See `event_option`."""
     result = []
-    for option in _options(annotation):
+    for option in members_of_union(annotation):
         # Event[OrderPlaced | OrderShipped] is the same as Event[OrderPlaced] | Event[OrderShipped].
         inner = get_args(option) if get_origin(option) is Event else ()
-        for part in _options(inner[0]) if inner else [option]:
+        for part in members_of_union(inner[0]) if inner else [option]:
             event_type, wants_metadata = event_option(part)
             if not isinstance(event_type, type):
                 raise ConfigurationError(f"{where} has an event parameter of type {part}, which is not a class")
