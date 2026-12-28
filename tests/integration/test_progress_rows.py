@@ -28,16 +28,16 @@ class Counted(BaseModel):
 
 class Rows:
     def __init__(self, conninfo: str, store: DocumentStore) -> None:
-        self._conninfo, self.store = conninfo, store
+        self.conninfo, self.store = conninfo, store
 
     def add(self, name: str, sequence: int, status: str | None = None, heartbeat: datetime | None = None) -> None:
-        with psycopg.connect(self._conninfo) as connection:
+        with psycopg.connect(self.conninfo) as connection:
             query = "insert into {} (name, last_seq_id, agent_status, heartbeat) values (%s, %s, %s, %s)"
             table = sql.Identifier(self.store.options.schema, "mt_event_progression")
             connection.execute(sql.SQL(query).format(table), (name, sequence, status, heartbeat))
 
     def park(self, name: str, version: int, key: str, tenant: str) -> None:
-        with psycopg.connect(self._conninfo) as connection:
+        with psycopg.connect(self.conninfo) as connection:
             connection.execute(
                 "insert into mt_parked_identities (projection_name, projection_version, shard_key, tenant_id, identity,"
                 " identity_type, first_failing_seq, resume_after, failure_category)"
@@ -46,7 +46,7 @@ class Rows:
             )
 
     def read(self, query: LiteralString) -> list[tuple[object, ...]]:
-        with psycopg.connect(self._conninfo) as connection:
+        with psycopg.connect(self.conninfo) as connection:
             cursor = connection.execute(query)
             return cursor.fetchall() if cursor.description else []
 
@@ -276,3 +276,57 @@ async def test_what_was_noted_about_documents_goes_too(rows: Rows, name: str, le
     assert kept == left
     index = rows.read("select tenant_id from mt_slice_index_order_s_v2 order by 1")
     assert index == ([("b",)] if name == "Order_s:V2:All:a" else [("a",), ("b",)])
+
+
+@pytest.mark.baseline(
+    f"{STATUS}.without_extended_tracking_both_overloads_still_work_and_report_nulls",
+    "DaemonTests.projection_progression_operations.fetch_all_projections",
+)
+async def test_rows_without_a_status(rows: Rows) -> None:
+    rows.add("five:All", 12)
+    rows.add("six:All", 25)
+    assert {("five:All", 12), ("six:All", 25)} <= set(await rows.names())
+    found = await rows.store.progress_of("five")
+    assert found is not None
+    assert (found.sequence, found.status, found.heartbeat) == (12, None, None)
+
+
+@pytest.mark.baseline(
+    "DaemonTests.progression_regressions.a_configuration_that_declares_no_events_still_reads_a_provisioned_event_store"
+)
+async def test_a_store_that_knows_no_events(rows: Rows) -> None:
+    rows.add("five:All", 42)
+    options = StoreOptions(schema=rows.store.options.schema, auto_create=AutoCreate.NONE)
+    async with DocumentStore(rows.conninfo, options) as monitor:
+        found = await monitor.progress_of("five")
+        assert found is not None
+        assert found.sequence == 42
+        assert await monitor.projection_progress()
+
+
+SURVIVING = "DaemonTests.progression_regressions"
+
+
+@pytest.mark.baseline(
+    f"{SURVIVING}.an_upgrade_does_not_drop_the_columns_from_an_existing_table",
+    f"{SURVIVING}.the_threshold_columns_are_still_created",
+)
+async def test_columns_of_the_progress_stay(rows: Rows) -> None:
+    """.NET creates some that nothing here writes, and a store there may need them."""
+    rows.add("five:All", 4242)
+    query: LiteralString = (
+        "select column_name::text from information_schema.columns where table_name = 'mt_event_progression'"
+    )
+    before = {name for (name,) in rows.read(query)}
+    assert before >= {
+        *("mode", "rebuild_threshold", "assigned_node"),
+        *("warning_behind_threshold", "critical_behind_threshold", "heartbeat", "agent_status", "pause_reason"),
+        *("running_on_node", "failure_category", "failure_event_sequence", "failure_event_type"),
+        "failure_event_tenant_id",
+    }
+    options = StoreOptions(schema=rows.store.options.schema, auto_create=AutoCreate.CREATE_OR_UPDATE)
+    async with DocumentStore(rows.conninfo, options) as store:
+        await store.storage.apply_all_configured_changes_to_database()
+        await store.storage.assert_database_matches_configuration()
+    assert {name for (name,) in rows.read(query)} == before
+    assert await rows.sequence("five") == 4242

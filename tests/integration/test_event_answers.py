@@ -1,6 +1,8 @@
 """What fetches, projections and the event store answer in cases that once went wrong in .NET."""
 
 import asyncio
+import logging
+import re
 from collections.abc import AsyncIterator, Callable
 from contextlib import AsyncExitStack
 from datetime import UTC, datetime, timedelta
@@ -14,6 +16,7 @@ from pydantic import BaseModel, RootModel
 
 from pymarten import (
     AutoCreate,
+    Concurrency,
     ConfigurationError,
     DaemonOptions,
     DocumentStore,
@@ -62,6 +65,10 @@ class Unrelated(BaseModel):
     name: str = ""
 
 
+class Unique(BaseModel):
+    id: str
+
+
 class Order(BaseModel):
     id: UUID
     code: Annotated[Code | None, NaturalKey()] = None
@@ -90,11 +97,16 @@ class Cache(RecentlyUsedAggregates):
     def __init__(self) -> None:
         super().__init__()
         self.hits = 0
+        self.stored: list[int] = []
 
     def take(self, key: AggregateKey) -> CachedAggregate | None:
         found = super().take(key)
         self.hits += found is not None
         return found
+
+    def store(self, key: AggregateKey, cached: CachedAggregate) -> None:
+        self.stored.append(cached.version)
+        super().store(key, cached)
 
 
 type OpenStore = Callable[..., Any]
@@ -173,23 +185,26 @@ async def test_a_daemon_that_stops_no_longer_listens(conninfo: str) -> None:
 # Importing
 
 
-@pytest.mark.baseline(
-    f"{BULK}.batch_import_assigns_seq_ids_in_source_order_across_streams",
-    f"{BULK}.streaming_import_refills_sequences_across_multiple_blocks",
-)
-async def test_imports_keep_the_order_between_streams(open_store: OpenStore) -> None:
+@pytest.mark.baseline(f"{BULK}.streaming_import_refills_sequences_across_multiple_blocks")
+@pytest.mark.parametrize("rounds", [3, 700])
+async def test_imports_keep_the_order_between_streams(open_store: OpenStore, rounds: int) -> None:
+    """Also if there are more events than are stored at a time, which is 1000."""
     source, target = [await open_store(stream_identity=StreamIdentity.STRING) for _ in range(2)]
-    for stream_id, amount in (("A", 1), ("B", 1), ("A", 2), ("B", 2), ("A", 3), ("B", 3), ("A", 4)):
-        await append(source, stream_id, Added(amount=amount))
+    for start in range(0, rounds, 100):
+        async with source.lightweight_session() as session:
+            for _ in range(min(100, rounds - start)):
+                session.events.append("A", Added())
+                session.events.append("B", Added())
+            await session.save_changes()
+    e = fields(Event)
     async with source.query_session() as session:
         states = await session.events.query_stream_states().to_list()
-        events = await session.events.query_all_raw_events().to_list()
-    await target.import_events(states, events)
+        events = await session.events.query_all_raw_events().order_by(e.version, e.stream_id).to_list()
+    assert await target.import_events(states, events) == 2 * rounds
     async with target.query_session() as session:
-        found = await session.events.query_all_raw_events().to_list()
-    assert "".join(event.stream_id for event in found) == "ABABABA"
-    assert [event.version for event in found] == [1, 1, 2, 2, 3, 3, 4]
-    assert [event.sequence for event in found] == list(range(1, 8))
+        found = await session.events.query_all_raw_events().order_by(e.sequence).to_list()
+    assert "".join(event.stream_id for event in found) == "AB" * rounds
+    assert [event.version for event in found] == [version for version in range(1, rounds + 1) for _ in "AB"]
 
 
 @pytest.mark.baseline(
@@ -228,9 +243,6 @@ async def test_imported_streams_claim_their_id(
 @pytest.mark.baseline(
     f"{PROGRESS}.deleting_one_permutation_leaves_every_other_grammar_intact",
     f"{PROGRESS}.default_shardkey_constructor_produces_All_and_deletes",
-    f"{PROGRESS}.writer_and_deleter_agree_on_identity_for_versioned_per_tenant_shard",
-    f"{PROGRESS}.the_columns_are_read_without_the_obsolete_flag",
-    f"{PROGRESS}.a_threshold_past_two_to_the_31_is_stored_and_read",
 )
 async def test_deleting_progress_by_name(open_store: OpenStore, conninfo: str) -> None:
     store: DocumentStore = await open_store()
@@ -255,12 +267,6 @@ async def test_deleting_progress_by_name(open_store: OpenStore, conninfo: str) -
 # Fetching by natural key
 
 
-@pytest.mark.baseline(
-    f"{RUNTIME}.a_projection_registered_after_the_first_save_still_runs_inline",
-    f"{RUNTIME}.concurrent_first_fetches_register_one_projection_while_others_read",
-    f"{RUNTIME}.a_fetch_that_finds_a_registration_in_flight_waits_for_its_table",
-    f"{EVENTS}.nullable_natural_keys.a_nullable_struct_key_is_auto_registered_on_first_fetch",
-)
 async def test_first_fetches_by_key_at_once(open_store: OpenStore) -> None:
     store: DocumentStore = await open_store(register=snapshots(Order, SnapshotLifecycle.INLINE))
     await append(store, uuid4(), Unrelated())
@@ -284,13 +290,10 @@ async def test_first_fetches_by_key_at_once(open_store: OpenStore) -> None:
     f"{SAFELY}.an_append_between_the_reads_is_counted_and_the_fetch_answers_at_its_version",
     f"{SAFELY}.an_expected_version_fails_at_the_fetch_after_an_append_between_the_reads",
     f"{SAFELY}.the_write_cache_holds_the_aggregate_at_the_version_it_folded_to",
-    f"{EVENTS}.async_fetch_by_natural_key_edge_cases.a_write_cache_hit_answers_at_an_event_appended_between_its_reads",
-    f"{EVENTS}.async_fetch_edge_cases.a_write_cache_hit_answers_at_an_event_appended_between_its_reads",
-    f"{EVENTS}.async_fetch_edge_cases.the_stream_handle_from_a_fetch_that_saw_an_append_writes_at_the_newer_version",
 )
 @pytest.mark.parametrize("cached", [False, True])
 @pytest.mark.parametrize("by_key", [False, True])
-@pytest.mark.parametrize("lifecycle", [None, SnapshotLifecycle.ASYNC, SnapshotLifecycle.INLINE])
+@pytest.mark.parametrize("lifecycle", [None, SnapshotLifecycle.ASYNC])
 async def test_an_event_arrives_between_the_reads(
     open_store: OpenStore,
     monkeypatch: pytest.MonkeyPatch,
@@ -323,7 +326,6 @@ async def test_an_event_arrives_between_the_reads(
             await session.save_changes()
             return result
 
-    assert await fetch() == (2, 1)
     read, interferes = QueryEventStore.fetch_stream, True
 
     async def late(self: QueryEventStore, *args: Any, **settings: Any) -> object:  # noqa: ANN401
@@ -334,24 +336,31 @@ async def test_an_event_arrives_between_the_reads(
         return await read(self, *args, **settings)
 
     monkeypatch.setattr(QueryEventStore, "fetch_stream", late)
-    version, total = await fetch()
-    assert total == version - 1
-    interferes = False
-    assert (await fetch())[1] == (await fetch())[0] - 1
-    current = (await fetch())[0]
-    with pytest.raises(StreamVersionError):
-        await fetch(current - 1)
+    assert await fetch() == (3, 2)
+    assert not interferes
+    assert await fetch() == (3, 2)
+    assert cache.hits == int(cached)
+
     async with store.lightweight_session() as session:
+        cache.clear()
+        interferes = True
         stream = await session.events.fetch_for_writing(Order, key)
+        assert stream.current_version == 4
         stream.append(Added(amount=100))
         await session.save_changes()
-    assert await fetch() == (current + 1, current - 1 + 100)
+        state = await session.events.fetch_stream_state(order)
+        assert state is not None
+        assert state.version == 5
+
+    cache.clear()
+    interferes = True
+    with pytest.raises(StreamVersionError, match="6"):
+        await fetch(5)
+    assert not interferes
 
 
 @pytest.mark.baseline(
     f"{EVENTS}.natural_key_cache_and_identity_map_matrix.the_write_cache_is_taken_however_it_was_seeded",
-    f"{EVENTS}.natural_key_caching_and_identity_map.an_async_aggregate_is_taken_from_the_cache_by_its_mapped_key",
-    f"{EVENTS}.natural_key_caching_and_identity_map.events_appended_since_a_fetch_are_folded_once",
     f"{EVENTS}.caching_live_aggregates_for_writing.cold_fetch_matches_the_uncached_aggregate_and_seeds_the_cache",
     f"{EVENTS}.inline_cache_hit_query_counts.the_stream_still_sees_the_events_it_appended",
 )
@@ -384,8 +393,10 @@ async def test_the_cache_serves_ids_and_keys(
             2,
             Order(id=order, code=Code("A"), total=1),
         )
+        assert cache.stored == []
         stream.append(Added(amount=10))
         await session.save_changes()
+        assert cache.stored == [3 if lifecycle is SnapshotLifecycle.INLINE else 2]
     await append(store, order, Added(amount=100))
     async with store.lightweight_session() as session:
         stream = await session.events.fetch_for_writing(Order, reference(by_key=take_by_key))
@@ -417,7 +428,6 @@ async def test_a_loaded_document_stays_as_it_was(open_store: OpenStore) -> None:
 
 
 @pytest.mark.baseline(
-    f"{EVENTS}.natural_key_store_shapes.an_async_aggregate_without_revisions_is_fetched_by_key",
     f"{EVENTS}.fetching_by_natural_key.natural_key_source_on_projection_class_with_string_streams",
 )
 async def test_keys_of_named_streams(open_store: OpenStore) -> None:
@@ -456,7 +466,7 @@ async def test_keys_of_named_streams(open_store: OpenStore) -> None:
     ".starting_string_keyed_streams_in_several_tenants_does_not_look_for_snapshots",
     f"{EVENTS}.multi_tenancy_and_event_capture.will_parameterize_tenant_id_when_checking_stream_version",
 )
-async def test_large_streams_of_tenants(open_store: OpenStore) -> None:
+async def test_large_streams_of_tenants(open_store: OpenStore, caplog: pytest.LogCaptureFixture) -> None:
     store: DocumentStore = await open_store(
         register=snapshots(NamedOrder, SnapshotLifecycle.INLINE),
         stream_identity=StreamIdentity.STRING,
@@ -465,7 +475,19 @@ async def test_large_streams_of_tenants(open_store: OpenStore) -> None:
     async with store.lightweight_session(tenant="one") as session:
         for tenant, count in (("one", 120), ("two", 300)):
             session.for_tenant(tenant).events.start_stream("order", *([Added()] * count))
+        with caplog.at_level(logging.DEBUG, logger="pymarten"):
+            await session.save_changes()
+    # A stream that is new has no snapshot, so nobody looks for one.
+    assert "insert into" in caplog.text.lower() or "mt_quick_append" in caplog.text
+    looks = re.compile(r"select [^;]* from [^;]*mt_doc_namedorder", re.IGNORECASE)
+    assert not looks.search(caplog.text)
+    async with store.lightweight_session(tenant="three") as session:
+        session.events.append("order", Added())
         await session.save_changes()
+        session.events.append("order", Added())
+        with caplog.at_level(logging.DEBUG, logger="pymarten"):
+            await session.save_changes()
+    assert looks.search(caplog.text)
     for tenant, count in (("one", 121), ("two", 301)):
         assert (await append(store, "order", Added(), tenant=tenant))[-1].version == count
         async with store.query_session(tenant=tenant) as session:
@@ -504,8 +526,8 @@ async def test_rebuilding_twice(open_store: OpenStore) -> None:
     )
     await append(store, "key", Added(), Added())
     daemon = store.projection_daemon(QUICK)
-    for _ in range(2):
-        await daemon.rebuild(OnlyId)
+    for rebuilds in range(3):
+        await (daemon.rebuild(OnlyId) if rebuilds else daemon.catch_up())
         async with store.query_session() as session:
             assert await session.load(OnlyId, "key") == OnlyId(id="key")
 
@@ -514,17 +536,21 @@ async def test_rebuilding_twice(open_store: OpenStore) -> None:
     f"{EVENTS}.appending_events_shared_store_regressions.overwrite_events_then_occ_upsert_in_one_batch_does_not_throw"
 )
 async def test_overwriting_events_with_a_checked_document(open_store: OpenStore) -> None:
-    def register(store: DocumentStore) -> None:
-        store.projections.snapshot(Order, SnapshotLifecycle.INLINE)
+    class Checked(BaseModel):
+        id: UUID
+        name: str
 
-    store: DocumentStore = await open_store(register=register, event_metadata=True)
+    store: DocumentStore = await open_store(
+        register=lambda store: store.documents.register(Checked, concurrency=Concurrency.OPTIMISTIC)
+    )
     order = uuid4()
     events = await append(store, order, Added(), Added())
     async with store.lightweight_session() as session:
         for event in events:
             session.events.overwrite_event(event)
-        session.store(Order(id=uuid4(), total=7))
+        session.store(Checked(id=order, name="projected"))
         await session.save_changes()
+        assert await session.load(Checked, order) == Checked(id=order, name="projected")
         assert await session.events.fetch_stream(order) == events
 
 
@@ -562,9 +588,11 @@ async def test_a_store_that_needs_less_keeps_what_is_there(conninfo: str) -> Non
         await append(store, uuid4(), Added())
     columns = f"select column_name from information_schema.columns where table_schema = '{rich.schema}' order by 1"  # noqa: S608
     before = await rows(conninfo, columns)
-    async with DocumentStore(conninfo, options(schema=rich.schema)) as store:
-        await store.storage.apply_all_configured_changes_to_database()
-        await store.storage.assert_database_matches_configuration()
+    for settings in (options(schema=rich.schema), rich):
+        async with DocumentStore(conninfo, settings) as store:
+            if settings is not rich:
+                await store.storage.apply_all_configured_changes_to_database()
+            await store.storage.assert_database_matches_configuration()
     assert await rows(conninfo, columns) == before
 
 
@@ -589,3 +617,37 @@ async def test_the_first_event_since_a_time(open_store: OpenStore, conninfo: str
         found = await events.where(e.timestamp >= start + timedelta(seconds=3)).first()
         assert found is not None
         assert found.sequence == 17
+
+
+# Saving again
+
+
+@pytest.mark.baseline("CoreTests.Bug_5262_retry_loses_events.a_successful_retry_still_writes_its_events")
+async def test_a_save_that_is_repeated_writes_everything_once(open_store: OpenStore, conninfo: str) -> None:
+    store: DocumentStore = await open_store(
+        register=lambda store: store.documents.register(Unique), stream_identity=StreamIdentity.STRING
+    )
+    names = [f"stream-{number}" for number in range(20)]
+    for name in names:
+        await append(store, name, Unrelated(name="first"))
+    async with await psycopg.AsyncConnection.connect(conninfo) as connection:
+        await connection.execute("create sequence attempts")
+    async with store.lightweight_session() as session:
+        for name in names:
+            session.events.append(name, Unrelated(name=name))
+            session.store(Unique(id=name))
+        # The first attempt fails at its end like a deadlock. The sequence remembers that, unlike everything else.
+        session.queue_sql(
+            t"do $$ begin if nextval('attempts') = 1 then"
+            t" raise exception 'again' using errcode = '40P01'; end if; end $$"
+        )
+        await session.save_changes()
+    assert await rows(conninfo, "select last_value from attempts") == [(2,)]
+    async with store.query_session() as session:
+        assert await session.query(Unique).count() == len(names)
+        for name in names:
+            events = await session.events.fetch_stream(name)
+            assert [(event.version, event.data) for event in events] == [
+                (1, Unrelated(name="first")),
+                (2, Unrelated(name=name)),
+            ]

@@ -223,6 +223,7 @@ async def test_the_snapshot_changes_between_two_reads(
 @pytest.mark.baseline(
     f"{SAFELY}.an_event_is_appended_and_projected_mid_fetch",
     f"{SAFELY}.a_stream_is_started_and_projected_mid_fetch",
+    f"{EDGES}.the_stream_handle_from_a_fetch_that_saw_an_append_writes_at_the_newer_version",
 )
 @pytest.mark.parametrize("before", [0, 3])
 async def test_a_stream_grows_between_two_reads(

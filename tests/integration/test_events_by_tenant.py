@@ -990,3 +990,85 @@ async def test_many_tenants_take_turns(database: Database, monkeypatch: pytest.M
             await store.wait_for_non_stale_projection_data(SOON)
             assert not daemon.failures
         assert (slow.done, slow.most_at_work) == (12, 4)
+
+
+@baseline(
+    "removing_a_tenant_clears_its_projection_floors",
+    "RemoveMartenManagedTenantsAsync_removes_the_tenants_high_water_skips_and_late_events",
+)
+async def test_notes_about_gaps_belong_to_a_tenant(database: Database) -> None:
+    async with database.store(late_events=LateEventDetection()) as store:
+        await store.storage.add_tenants(["acme", "beta"])
+        for tenant in ("acme", "beta"):
+            await append(store, tenant, 1)
+        database.execute(
+            "insert into mt_high_water_skips (ending_sequence, tenant_id, starting_sequence, gaps)"
+            " values (10, 'acme', 5, '{6,6}'), (10, 'beta', 5, '{6,6}')"
+        )
+        database.execute(
+            "insert into mt_high_water_late_events (seq_id, tenant_id, stream_id, event_type,"
+            " skip_starting_sequence, skip_ending_sequence)"
+            " values (6, 'acme', 'a', 'x', 5, 10), (6, 'beta', 'b', 'x', 5, 10)"
+        )
+        await store.storage.remove_tenants(["acme"])
+        assert database.execute("select tenant_id from mt_high_water_skips") == [("beta",)]
+        assert database.execute("select tenant_id from mt_high_water_late_events") == [("beta",)]
+
+
+@baseline("Bug_4665_catch_up_uses_global_high_water", "force_catch_up_advances_async_projection_under_partitioning")
+async def test_catching_up_ignores_the_sequence_of_the_store(store: DocumentStore, database: Database) -> None:
+    """Which no tenant uses, but that may have moved on before the events were partitioned."""
+    tenants = ["acme", "beta", "gamma", "delta", "epsilon"]
+    await store.storage.add_tenants(tenants)
+    last = {}
+    for _ in range(16):
+        for tenant in tenants:
+            last[tenant] = await append(store, tenant, 1, 1)
+    database.execute("select setval('mt_events_sequence', 10000)")
+    await store.projection_daemon(QUICK).catch_up()
+    assert {tenant: await total(store, tenant, stream) for tenant, stream in last.items()} == dict.fromkeys(tenants, 2)
+    for tenant in tenants:
+        assert await total(store, tenant, "all", Tally) == 32
+
+
+@baseline(
+    "per_tenant_progression_records_affected_check", "a_clean_per_tenant_daemon_run_reports_no_progression_problems"
+)
+async def test_rebuilding_each_tenant_warns_of_nothing(
+    store: DocumentStore, database: Database, caplog: pytest.LogCaptureFixture
+) -> None:
+    await append(store, "acme", 1, 2, 3)
+    await append(store, "beta", 1, 2, 3, 4, 5)
+    with caplog.at_level("WARNING"):
+        for tenant in ("acme", "beta"):
+            await store.projection_daemon(QUICK).rebuild(Counter, tenant=tenant)
+    progress = database.progress()
+    assert (progress["Counter:All:acme"], progress["Counter:All:beta"]) == (3, 5)
+    assert not caplog.records
+
+
+HYPHENS = "CoreTests.Bug_4924_hyphenated_tenant_id_sequence_name"
+
+
+@pytest.mark.baseline(
+    f"{HYPHENS}.re_applying_schema_does_not_reset_a_hyphenated_tenants_sequence",
+    f"{HYPHENS}.schema_apply_handles_a_partition_suffix_that_needs_quoting",
+)
+@pytest.mark.parametrize("tenant", ["tenant-a", "Tenant.B"])
+async def test_a_partition_name_that_needs_quotes(database: Database, tenant: str) -> None:
+    """`add_tenants` refuses such names, but an older store of .NET can have left some."""
+    async with database.store() as store:
+        await store.storage.apply_all_configured_changes_to_database()
+    database.execute(
+        f"insert into mt_tenant_partitions (partition_value, partition_suffix) values ('{tenant}', '{tenant}')"  # noqa: S608
+    )
+    async with database.store() as store:
+        await store.storage.apply_all_configured_changes_to_database()
+        assert list(database.sequences()) == [tenant]
+        await append(store, tenant, 1, 2)
+        before = database.sequences()
+        assert before[tenant] == 2
+        await store.storage.apply_all_configured_changes_to_database()
+        assert database.sequences() == before
+        await append(store, tenant, 3)
+    assert database.events() == [(tenant, 1), (tenant, 2), (tenant, 3)]

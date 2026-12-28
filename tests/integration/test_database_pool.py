@@ -3,13 +3,13 @@
 import asyncio
 from collections.abc import AsyncIterator, Callable, Sequence
 from datetime import timedelta
-from typing import Any, override
+from typing import Annotated, Any, override
 from uuid import UUID, uuid4
 
 import psycopg
 import pytest
 from psycopg import sql
-from pydantic import BaseModel
+from pydantic import BaseModel, RootModel
 
 from pymarten import (
     AutoCreate,
@@ -20,6 +20,8 @@ from pymarten import (
     ExplicitAssignment,
     ManagedTenantPartitions,
     MultiDatabaseStore,
+    NaturalKey,
+    NewEvent,
     PooledDatabase,
     QuerySession,
     SmallestDatabase,
@@ -29,6 +31,7 @@ from pymarten import (
     TenantAssignment,
     UnknownTenantError,
     applies,
+    natural_key_source,
 )
 from tests.database import MartenDatabases
 
@@ -532,3 +535,62 @@ async def test_queries_of_all_tenants(pool: Pool) -> None:
         with pytest.raises(UnknownTenantError, match="nobody"):
             await store.query_across_databases(never, tenants=["alpha", "nobody"])
         assert queried == []
+
+
+class Label(RootModel[str], frozen=True):
+    pass
+
+
+class CaseNumber(RootModel[str], frozen=True):
+    pass
+
+
+class CaseOpened(BaseModel):
+    number: str
+
+
+class Case(BaseModel):
+    id: UUID
+    number: Annotated[CaseNumber | None, NaturalKey()] = None
+
+    @natural_key_source
+    @applies
+    def opened(self, event: CaseOpened) -> None:
+        self.number = CaseNumber(event.number)
+
+
+@pytest.mark.baseline(
+    "TenantPartitionedEventsTests.removing_a_tagged_tenant_from_its_shard"
+    ".removing_a_tenant_takes_its_tag_rows_and_leaves_another_tenants_alone",
+    "TenantPartitionedEventsTests.removing_a_tenant_with_natural_keys_from_its_shard"
+    ".removing_a_tenant_takes_its_natural_keys_and_leaves_another_tenants_alone",
+)
+async def test_removing_a_tenant_leaves_its_neighbour(pool: Pool) -> None:
+    """Both are in the same database, with the same tag and the same natural key."""
+    store = pool.store()
+    store.events.register_tag(Label, "label")
+    store.projections.snapshot(Case, SnapshotLifecycle.INLINE)
+
+    def rows(table: str) -> list[str]:
+        with psycopg.connect(pool.shards["shard_01"]) as connection:
+            query = sql.SQL("select tenant_id::text from {} order by 1").format(sql.Identifier(table))
+            return [tenant for (tenant,) in connection.execute(query).fetchall()]
+
+    async with store:
+        cases = {}
+        for tenant in ("removed", "survivor"):
+            await store.add_tenant(tenant, "shard_01")
+            cases[tenant] = uuid4()
+            async with store.lightweight_session(tenant=tenant) as session:
+                session.events.append(cases[tenant], NewEvent(CaseOpened(number="CASE-1"), tags=[Label("probe")]))
+                await session.save_changes()
+        tables = ("mt_event_tag_label", "mt_natural_key_case")
+        assert [rows(table) for table in tables] == [["removed", "survivor"]] * 2
+        await store.remove_tenant("removed")
+        assert [rows(table) for table in tables] == [["survivor"]] * 2
+        assert not pool.names("shard_01", like="mt_events_removed")
+        async with store.query_session(tenant="survivor") as query:
+            assert len(await query.events.fetch_stream(cases["survivor"])) == 1
+            assert await query.events.fetch_latest(Case, CaseNumber("CASE-1")) == Case(
+                id=cases["survivor"], number=CaseNumber("CASE-1")
+            )

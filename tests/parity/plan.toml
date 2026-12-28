@@ -1771,3 +1771,53 @@ tests = [
     "EventSourcingTests.EventGraphTests.use_identity_map_for_inline_aggregates_is_true_by_default",
     "EventSourcingTests.EventGraphTests.use_optimized_projection_rebuilds_is_false_by_default",
 ]
+
+[[baseline.not_applicable]]
+reason = "The object that a .NET daemon collects its writes in, fed by hand with operations and loggers made to fail. Here a projection writes with a session"
+tests = [
+    "DaemonTests.daemon_batch_regressions.a_logger_that_throws_does_not_replace_the_real_failure",
+    "DaemonTests.daemon_batch_regressions.an_operation_after_the_failure_is_not_added_to_a_page",
+    "DaemonTests.daemon_batch_regressions.concurrent_CurrentMessageBatch_callers_must_not_deadlock",
+    "DaemonTests.daemon_batch_regressions.no_participant_is_enlisted_when_commit_hooks_are_suppressed",
+    "DaemonTests.daemon_batch_regressions.the_before_commit_hook_is_not_fired_before_the_batch_executes",
+    "DaemonTests.daemon_batch_regressions.the_failure_is_logged_against_the_session",
+    "DaemonTests.daemon_batch_regressions.the_failure_names_the_operation_on_the_exception",
+    "DaemonTests.daemon_batch_regressions.the_original_exception_surfaces_from_the_batch",
+]
+
+[[baseline.not_applicable]]
+reason = "A method of the database that stores a dead letter by hand, and takes the store as an object of any type. Here the daemon does that, or a subscription with `controller.record_dead_letter_event`"
+tests = [
+    "DaemonTests.daemon_batch_regressions.passing_something_other_than_the_document_store_throws",
+    "DaemonTests.daemon_batch_regressions.the_document_store_is_what_the_method_actually_wants",
+]
+
+[[baseline.not_applicable]]
+reason = "How .NET finds a timeout inside of an AggregateException or a MartenCommandException. Here an error of the database is raised as it is"
+tests = [
+    "DaemonTests.event_loader_regressions.deeply_nested_timeout_is_recognized",
+    "DaemonTests.event_loader_regressions.wrapped_client_timeout_is_recognized",
+    "DaemonTests.event_loader_regressions.wrapped_statement_timeout_is_recognized",
+]
+
+[[baseline.not_applicable]]
+reason = "The pipelines of Polly, with which a .NET application replaces how the daemon tries again"
+tests = [
+    "DaemonTests.transient_batch_build_failures.a_pipeline_set_with_ConfigureDaemonPolly_is_the_one_the_daemon_uses",
+    "DaemonTests.transient_batch_build_failures.an_empty_daemon_pipeline_pauses_as_transient_on_the_first_failure",
+]
+
+[[baseline.not_applicable]]
+reason = "The service container of .NET, which makes a projection or a subscription for each scope and wraps it"
+tests = [
+    "DaemonTests.Bug_6471_bare_projection_published_types.a_scoped_projection_that_takes_the_store_and_declares_nothing_still_starts",
+    "DaemonTests.using_simple_subscription_registrations.scoped_subscription_wrapper_propagates_constructor_configured_options_4318",
+    "DaemonTests.using_simple_subscription_registrations.subscription_wrapper_copies_the_filters_from_subscription_base",
+]
+
+[[baseline.not_applicable]]
+reason = "CustomProjectionStorageProviders, with which something other than Marten stores the documents of a projection. Here Marten stores all of them, and a rebuild deletes what `teardown_documents` names"
+tests = [
+    "DaemonTests.AsyncOptionsTests.teardown_for_tenant_skips_view_types_that_are_not_stored_by_marten",
+    "DaemonTests.AsyncOptionsTests.teardown_skips_view_types_that_are_not_stored_by_marten",
+]

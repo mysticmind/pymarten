@@ -398,3 +398,34 @@ async def test_daemons_that_share_the_work(shop: Shop, monkeypatch: pytest.Monke
     assert first_finds.await_count > 1
     assert first_purges.await_count == 1
     assert second_finds.await_count == second_purges.await_count == 0
+
+
+@pytest.mark.baseline(
+    "DaemonTests.late_event_recovery_and_archived_streams.an_archived_stream_inside_an_open_skip_is_still_recorded_as_late"
+)
+@pytest.mark.parametrize("partitioned", [False, True])
+async def test_late_events_of_an_archived_stream(
+    marten_databases: MartenDatabases, options: StoreOptions, *, partitioned: bool
+) -> None:
+    options = replace(options, partition_archived_streams=partitioned)
+    shop = Shop(marten_databases.new(options), options)
+    async with shop.store:
+        stream = shop.new_id()
+        await shop.append(stream, 1, 2, 3)
+        shop.rows(
+            "insert into mt_high_water_skips (ending_sequence, starting_sequence, reason, gaps, timestamp)"
+            " values (10, 0, 'LiveTransaction', array[1, 3]::bigint[], now())"
+        )
+        async with shop.store.lightweight_session(tenant=shop.tenant) as session:
+            session.events.archive_stream(stream)
+            await session.save_changes()
+        async with shop.store.projection_daemon(QUICK):
+            await until(lambda: len(shop.rows("select seq_id from mt_high_water_late_events")) == 3)
+
+
+@pytest.mark.baseline(f"{SKIPS}.open_skips_are_found_through_a_partial_index")
+async def test_open_skips_have_an_index(shop: Shop) -> None:
+    await shop.store.storage.apply_all_configured_changes_to_database()
+    found = shop.rows("select indexdef from pg_indexes where tablename = 'mt_high_water_skips'")
+    assert [row for row in found if "WHERE (closed_at IS NULL)" in row["indexdef"]]
+    await shop.store.storage.assert_database_matches_configuration()

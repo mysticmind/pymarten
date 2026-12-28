@@ -14,9 +14,9 @@ Counted without the tests that only concern .NET. Those are in `tests/parity/pla
 
 | Tests | Covered | Of | Open |
 |---|---|---|---|
-| Daemon | 245 | 410 | 165 |
-| Event sourcing | 1515 | 1645 | 130 |
-| Events partitioned by tenant | 189 | 285 | 96 |
+| Daemon | 265 | 390 | 125 |
+| Event sourcing | 1562 | 1645 | 83 |
+| Events partitioned by tenant | 194 | 285 | 91 |
 | LINQ | 1002 | 1074 | 72 |
 | Documents | 1052 | 1121 | 69 |
 | Core | 383 | 446 | 63 |
@@ -26,14 +26,14 @@ Counted without the tests that only concern .NET. Those are in `tests/parity/pla
 | Patching | 102 | 109 | 7 |
 | Several hosts | 0 | 4 | 4 |
 
-That is 679 open. Some of them only concern .NET, but are not recorded as such yet.
+That is 587 open. Some of them only concern .NET, but are not recorded as such yet.
 
 ## The last batch
 
-- Projections can bring their own tables, functions and sequences, with `schema_objects`.
-- An aggregate without an `id` can be announced with `live_stream_aggregation`.
-- A version that only the index on the events finds taken is a `StreamVersionError`, not an error of PostgreSQL.
-- Parked documents show their natural key.
+- Async projections can be rewound like subscriptions, and `projections parked --wait` waits for another process.
+- `fetch_for_writing` answers at the version of what it has read, also if an event arrives between its reads.
+- Tests of the event store, the daemon and events partitioned by tenant. A marker is only given if the test shows the
+  same as that of .NET; `audit.py` prints the .NET code behind each marker of a file, to check that.
 
 ## Where to go on
 
@@ -50,3 +50,9 @@ Open on purpose, because Python behaves differently:
 - A tag that is given with an event replaces the one of a `tag_with` rule. .NET adds it if the event was built first.
 - Stores with different `event_metadata` on one schema replace each other's append function.
 - Patches of dictionary keys that contain a dot are refused.
+- A natural key needs a registered projection. .NET registers one when the key is first used.
+- Registering a tag type twice is refused. .NET keeps the first registration.
+- Streams can be ordered by the type of their aggregate, which .NET refuses.
+- `fetch_for_writing` with a cached aggregate reads only the version of the stream. If an event arrives just after
+  that, the save reports a conflict, while .NET already answers with that event.
+- Marking events of a tenant as skipped is refused in a store without tenants. .NET ignores the tenant.

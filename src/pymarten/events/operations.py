@@ -1018,8 +1018,10 @@ class EventStore(QueryEventStore):
             version = row["version"] if row else 0
             if expected_version is not None and expected_version != version:
                 raise StreamVersionError(plain(reference), expected_version, version)
-            if version in (before, reached):
+            is_cached = aggregate_type in self._context.registry.cached_for_writing
+            if version == before or (version == reached and not is_cached):
                 break
+            # To remember an aggregate, it is read together with its version.
             aggregate, reached = await self._load_for_writing(aggregate_type, stream_id, row)
         if self._context.options.telemetry.fetch_for_writing_metrics:
             plan = self._source(aggregate_type).lifecycle.name.capitalize()
@@ -1061,10 +1063,8 @@ class EventStore(QueryEventStore):
         aggregate = await self._continue(source, stream_id, cached, version) if cached is not None else None
         if source.lifecycle is ProjectionLifecycle.LIVE:
             if aggregate is None:
-                aggregate = await source.aggregator.fold(
-                    self._session, await self.fetch_stream(stream_id, version=version)
-                )
-            is_current = aggregate is not None
+                aggregate, reached = await self._read_current(aggregate_type, stream_id, version)
+            is_current = aggregate is not None and reached == version
         else:
             if aggregate is None:
                 aggregate, reached = await self._read_current(aggregate_type, stream_id, version)
