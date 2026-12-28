@@ -256,7 +256,8 @@ gives the script to undo a migration. The rules are those of Weasel 10.5, Marten
 - A new copy of a duplicated field is filled from the JSON.
 - `AutoCreate.NONE` counts as `CREATE_OR_UPDATE` when changes are asked for explicitly.
 
-A migration is one transaction per call, under the advisory lock of .NET (4004). It refuses to touch what .NET made for
+A migration is one transaction per call, under the advisory lock of .NET (4004). `add_tenants` first takes the one
+under which .NET 10.7 adds tenants, 4596 with a hash of the schema. It refuses to touch what .NET made for
 features that PyMarten does not have, such as other parameters of the append function. Nor does it remove partitions
 when the store has no `partition_by`: a store that lacks the setting would undo the work of another. `AutoCreate.ALL` never replaces the tables of the event store.
 

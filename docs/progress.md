@@ -40,6 +40,7 @@ That is 118 open. Many of them are the differences listed below.
 - Changes of the schema are logged by `pymarten.schema`, with their SQL on the level DEBUG.
 - With several databases, a daemon in mode `HOT_COLD` takes one lock for each of them, as .NET does. Before, it took one
   for each projection, so daemons of .NET and Python did not notice each other there.
+- `add_tenants` takes the lock under which .NET 10.7 makes partitions for tenants, so both can add the same one at once.
 - `StoreOptions.read_from` is tested with a primary server and a standby that lags behind it.
 
 ## Where to go on

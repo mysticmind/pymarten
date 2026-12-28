@@ -34,6 +34,8 @@ logger = logging.getLogger("pymarten.schema")
 
 _APPLY_CHANGES_LOCK = 4004
 """The advisory lock .NET Marten takes while it changes a schema."""
+_ADD_TENANTS_LOCK = 4596
+"""The first half of the one it takes while it makes partitions for tenants. The other half depends on the schema."""
 
 _BEFORE = "mt_before_rebuild"
 """The name of a table while its rows move to a new one."""
@@ -450,6 +452,22 @@ async def bring_up_to_date(
 async def lock_schema(connection: AsyncConnection[Any]) -> None:
     """Keep other processes, also .NET ones, from changing the schema until the transaction ends."""
     await connection.execute("select pg_advisory_xact_lock(%s)", (_APPLY_CHANGES_LOCK,))
+
+
+async def lock_tenants(connection: AsyncConnection[Any], schema: str) -> None:
+    """Keep other processes, also .NET ones, from adding tenants until the transaction ends.
+
+    Take this before `lock_schema`, so that no two processes wait for each other.
+    """
+    await connection.execute("select pg_advisory_xact_lock(%s, %s)", (_ADD_TENANTS_LOCK, tenants_key(schema)))
+
+
+def tenants_key(schema: str) -> int:
+    """The FNV-1a hash of a schema's name, as the signed number that .NET makes of it."""
+    key = 2166136261
+    for byte in schema.lower().encode():
+        key = (key ^ byte) * 16777619 % 2**32
+    return key - 2**32 if key >= 2**31 else key
 
 
 async def _execute(connection: AsyncConnection[Any], statements: Sequence[str]) -> None:

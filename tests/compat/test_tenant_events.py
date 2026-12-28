@@ -1,5 +1,6 @@
 """Both sides split the event store by tenant in the same way, and go on with each other's sequences and progress."""
 
+import asyncio
 from collections.abc import Callable
 from datetime import timedelta
 from typing import Annotated, Any
@@ -24,6 +25,7 @@ from pymarten import (
     applies,
     natural_key_source,
 )
+from pymarten.schema.migration import lock_tenants
 from tests.compat.bridge import DotnetError
 from tests.compat.test_migrations import Schemas, schemas
 
@@ -286,3 +288,22 @@ async def test_both_sides_remove_the_same_from_a_tenant(share: Callable[[str], S
     for found in (ours, theirs):
         found["partitions"] = [(name, key) for name, key, _ in found["partitions"]]
     assert ours == theirs
+
+
+async def test_only_one_side_adds_tenants_at_a_time(share: Callable[[str], Shared]) -> None:
+    shared = share("documents")
+    schema = shared.schemas.ours
+    async with (
+        shared.store() as store,
+        await psycopg.AsyncConnection.connect(shared.schemas.conninfo) as holder,
+    ):
+        await store.storage.apply_all_configured_changes_to_database()
+        await lock_tenants(holder, schema)
+        theirs = asyncio.create_task(asyncio.to_thread(shared.dotnet, "add", taken="acme=acme"))
+        ours = asyncio.create_task(store.storage.add_tenants(["acme"]))
+        done, _ = await asyncio.wait({theirs, ours}, timeout=3)
+        assert done == set()
+        await holder.rollback()
+        await asyncio.wait_for(asyncio.gather(theirs, ours), timeout=30)
+        await shared.append(store, "acme", shared.new_id(), 1)
+        shared.dotnet("append", tenant="acme", stream=str(shared.new_id()), number=10)

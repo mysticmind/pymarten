@@ -26,7 +26,7 @@ from pymarten.partitioning import ManagedTenantPartitions, RollingPartitions, Te
 from pymarten.schema.concurrent import build
 from pymarten.schema.creation import document_functions, event_store
 from pymarten.schema.flat_tables import flat_table, tenant_table
-from pymarten.schema.migration import Migration, SchemaPart, apply, bring_up_to_date, lock_schema, plan
+from pymarten.schema.migration import Migration, SchemaPart, apply, bring_up_to_date, lock_schema, lock_tenants, plan
 from pymarten.schema.natural_keys import key_table
 from pymarten.schema.partitions import EVENT_TABLES, tenant_sequence
 from pymarten.schema.slice_index import slice_index_table
@@ -240,6 +240,7 @@ class MartenStorage:
             tables += [(self._options.schema_of_events, name) for name in names]
         check_suffixes(wanted.values(), [name for _, name in tables], any_character=any_character)
         async with self._connect() as connection:
+            await lock_tenants(connection, self._options.schema)
             await lock_schema(connection)
             await open_registry(connection, self._options, AutoCreate.CREATE_OR_UPDATE)
             if by_events:
