@@ -251,6 +251,10 @@ PREDICATES: list[tuple[Predicate, set[int]]] = [
     (lambda: t.day <= date(2027, 1, 1), {1}),
     (lambda: t.at < time(10), {1}),
     (lambda: t.span > timedelta(hours=25), {1}),
+    (lambda: t.moment + timedelta(hours=1) > NOON + timedelta(days=1), {2}),
+    (lambda: t.moment - timedelta(days=1) == NOON, {2}),
+    (lambda: t.moment - NOON < timedelta(hours=1), {1}),
+    (lambda: t.moment + t.span > NOON + timedelta(hours=25), {1}),
     (lambda: t.color == Color.DARK_BLUE, {1}),
     (lambda: t.color.in_([Color.RED, Color.DARK_BLUE]), {1, 2}),
     (lambda: t.address == None, {3}),  # noqa: E711
@@ -377,6 +381,8 @@ async def test_mistakes_are_explained(documents: DocumentStore) -> None:
             session.query(Widget).include_deleted()
         with pytest.raises(TypeError, match="only be compared to None"):
             _ = w == 5
+        with pytest.raises(TypeError, match=r"use join\(\)"):
+            w.name.in_(session.query(Gadget))
 
 
 async def test_conditions_can_use_indexes(documents: DocumentStore, marten_databases: MartenDatabases) -> None:

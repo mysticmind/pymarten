@@ -23,6 +23,7 @@ from sqlalchemy.dialects.postgresql.psycopg import PGDialect_psycopg
 from sqlalchemy.engine.interfaces import Dialect
 from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.sql.compiler import SQLCompiler
+from sqlalchemy.sql.operators import OperatorType
 
 from pymarten.documents.cases import cases_of, is_case
 from pymarten.documents.mapping import DocumentMapping, field_type, plain, unwrap, value_type_of
@@ -103,6 +104,10 @@ class Instant(sa.TypeDecorator[datetime]):
         if value is not None and value.tzinfo is None:
             raise SerializationError(f"{value!r} has no time zone")
         return value
+
+    @override
+    def coerce_compared_value(self, op: OperatorType | None, value: object) -> sa.types.TypeEngine[Any]:
+        return sa.Interval() if isinstance(value, timedelta) else self
 
 
 @dataclass(frozen=True, slots=True)
@@ -519,6 +524,8 @@ class Field(Expression):
     @override
     def in_(self, other: Any) -> Any:
         """Whether the value is one of those given, which can include `None`."""
+        if not isinstance(other, Iterable):
+            raise TypeError("in_() needs a list of values; use join() to compare with other documents")
         options = list(other)
         given = [self._same_type(value) for value in options if value is not None]
         found = Condition("({} = ANY ({}))", self, sa.bindparam(None, given, ARRAY(self.type), unique=True))

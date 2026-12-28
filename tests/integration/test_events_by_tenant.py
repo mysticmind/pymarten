@@ -4,12 +4,14 @@ import asyncio
 from collections.abc import AsyncIterator
 from dataclasses import replace
 from datetime import timedelta
+from functools import partial
 from typing import Annotated, Any
 from uuid import UUID, uuid4
 
 import psycopg
 import pytest
 from psycopg import sql
+from psycopg_pool import AsyncConnectionPool
 from pydantic import BaseModel, RootModel
 
 from pymarten import (
@@ -933,3 +935,51 @@ async def test_deleting_all_events_starts_every_tenant_anew(store: DocumentStore
     assert database.events() == [("acme", 1)]
     await store.projection_daemon().catch_up()
     assert database.progress()["Counter:All:acme"] == 1
+
+
+class Slow(EventProjection):
+    def __init__(self) -> None:
+        super().__init__()
+        self.gate, self.is_full = asyncio.Event(), asyncio.Event()
+        self.at_work = 0
+        self.most_at_work = 0
+        self.done = 0
+
+    @projects
+    async def wait(self, event: Raised) -> None:
+        assert event.by == 1
+        self.at_work += 1
+        if self.at_work == 4:
+            self.is_full.set()
+        self.most_at_work = max(self.most_at_work, self.at_work)
+        await self.gate.wait()
+        self.at_work -= 1
+        self.done += 1
+
+
+async def test_many_tenants_take_turns(database: Database, monkeypatch: pytest.MonkeyPatch) -> None:
+    # Those that wait for a turn have not failed, however long it takes.
+    monkeypatch.setattr("pymarten.events.daemon.AsyncConnectionPool", partial(AsyncConnectionPool, timeout=0.5))
+    store, slow = database.store(), Slow()
+    store.projections.add(slow, ProjectionLifecycle.ASYNC)
+    tenants = [f"tenant{number}" for number in range(12)]
+    async with store:
+        await store.storage.add_tenants(tenants)
+        for tenant in tenants:
+            await append(store, tenant, 1)
+        daemon = store.projection_daemon(QUICK)
+        await daemon.start()
+        async with asyncio.timeout(SOON.total_seconds()):
+            await slow.is_full.wait()
+        await asyncio.sleep(1)
+        assert not daemon.failures
+        # Those that have not begun when the daemon stops leave their events for later.
+        stopping = asyncio.create_task(daemon.stop())
+        await asyncio.sleep(0.1)
+        slow.gate.set()
+        await stopping
+        assert (slow.done, slow.most_at_work) == (4, 4)
+        async with store.projection_daemon(QUICK) as daemon:
+            await store.wait_for_non_stale_projection_data(SOON)
+            assert not daemon.failures
+        assert (slow.done, slow.most_at_work) == (12, 4)

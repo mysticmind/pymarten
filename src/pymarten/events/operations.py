@@ -484,9 +484,11 @@ class EventStream[T: BaseModel]:
         aggregate: T | None,
         starting_version: int,
         complete: Callable[[BaseModel | NewEvent[Any]], NewEvent[Any]],
+        reopen: Callable[[StreamId], PendingStream] = PendingStream,
     ) -> None:
         self._pending = pending
         self._complete = complete
+        self._reopen = reopen
         self.aggregate = aggregate
         """The aggregate as it was when fetched, or `None` if it does not exist."""
         self.starting_version = starting_version
@@ -518,8 +520,29 @@ class EventStream[T: BaseModel]:
     def append(self, *events: BaseModel | NewEvent[Any]) -> None:
         """Append events. Saving them fails with `ConcurrencyError` if the stream has changed since it was fetched."""
         if not self._pending.is_open:
-            raise ConfigurationError(f"stream {str(self.id)!r} was already saved or ejected; fetch it again")
+            raise ConfigurationError(
+                f"stream {str(self.id)!r} was already saved or ejected; fetch it again, or use fast_forward()"
+            )
         self._pending.events.extend([self._complete(event) for event in events])
+
+    def fast_forward(self) -> None:
+        """Go on with this stream after the session was saved, without fetching it again.
+
+        More events can be appended then. Saving them fails with `ConcurrencyError` if anyone else has changed the
+        stream since the last save. The aggregate stays as it was. Before the session is saved, this does nothing.
+        """
+        if self._pending.is_open:
+            return
+        if not self._pending.is_saved:
+            raise ConfigurationError(
+                f"stream {str(self.id)!r} was ejected, so its events were not saved; fetch it again"
+            )
+        version, checks = self.current_version, self.always_enforce_consistency
+        self._pending = self._reopen(self.id)
+        if self._pending.expected_version is None:
+            self._pending.expected_version = version
+        self._pending.always_enforce_consistency |= checks
+        self.starting_version = version
 
 
 class EventStore(QueryEventStore):
@@ -791,7 +814,7 @@ class EventStore(QueryEventStore):
             pending.expected_version = version
         if pending.aggregate_type is None and version == 0:
             pending.aggregate_type = type_alias(aggregate_type.__name__)
-        return EventStream(pending, aggregate, version, self._new_event)
+        return EventStream(pending, aggregate, version, self._new_event, self._pending_stream)
 
     async def _load_for_writing[T: BaseModel](
         self, aggregate_type: type[T], stream_id: StreamId, row: DictRow | None
@@ -1085,7 +1108,7 @@ class EventStore(QueryEventStore):
             await self._write_tags(cursor, appended)
         await self.finish(connection)
         appended = self._with_origins(appended)
-        self.clear()
+        self.clear(saved=False)
         return appended
 
     async def _write_archiving(self, cursor: AsyncCursor[Any]) -> None:
@@ -1150,9 +1173,9 @@ class EventStore(QueryEventStore):
     def has_appends(self) -> bool:
         return any(stream.events for stream in self._pending)
 
-    def clear(self) -> None:
+    def clear(self, *, saved: bool) -> None:
         for stream in self._pending:
-            stream.is_open = False
+            stream.is_open, stream.is_saved = False, saved
         self._pending.clear()
         self._archiving.clear()
         self._doomed.clear()

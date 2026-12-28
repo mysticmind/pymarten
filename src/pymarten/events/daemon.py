@@ -3,8 +3,9 @@
 import asyncio
 import logging
 import random
+from collections import defaultdict
 from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
-from contextlib import asynccontextmanager, suppress
+from contextlib import AbstractAsyncContextManager, asynccontextmanager, suppress
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from enum import Enum, auto
@@ -91,6 +92,8 @@ from pymarten.telemetry import SessionSpan, ShardTelemetry
 logger = logging.getLogger(__name__)
 
 _LONGEST_RETRY = 60.0
+_AT_ONCE = 4
+"""How many transactions a daemon has at the same time."""
 _PURGE_INTERVAL = 3600.0
 _GATHERING = 0.01
 """How long to wait for more after a notification, in seconds, so that many appends do not lead to as many looks."""
@@ -505,6 +508,8 @@ class ProjectionDaemon:
         if not self._context.options.partition_events_by_tenant:
             raise ConfigurationError("to rebuild one tenant, the store needs partition_events_by_tenant=True")
         for member in members_of(projection):
+            if isinstance(member, AggregateSource) and member.grouping and member.grouping.rolls_up_tenants:
+                continue
             if isinstance(member, TableProjection) or any(
                 not self._storage.registry.mapping_for(model).conjoined for model in member.teardown_documents()
             ):
@@ -601,6 +606,8 @@ class ProjectionDaemon:
         if isinstance(projection, TableProjection):
             names.append(projection.location(self._context.options.schema))
         own = sql.SQL("" if tenant is None else " where tenant_id = %(tenant)s")
+        if tenant is not None and isinstance(projection, AggregateSource) and projection.grouping is not None:
+            own = sql.SQL(" where id = %(tenant)s") if projection.grouping.rolls_up_tenants else own
         settings = self._storage.registry.tenant_settings
         if tenant is not None:
             await apply_access(connection, access_of(settings, (tenant,)))
@@ -687,6 +694,8 @@ class ProjectionDaemon:
         source = self._context.projections.find(projection)
         if not isinstance(source, AggregateSource) or source.grouping is None:
             raise ConfigurationError(f"{source.name} does not build documents from many streams")
+        if source.grouping.spans_tenants:
+            raise ConfigurationError(f"a document of {source.name} has events of all tenants, so use rebuild()")
         document_id = self._plain_id(source, identity)
         await self._prepare(source)
         await self._rebuild_group(source, source.grouping, document_id, tenant, None, _Scan(report))
@@ -1184,7 +1193,7 @@ class ProjectionDaemon:
                         await self._note(connect, shard, ShardState.RUNNING)
                         break
                     shard.rewound = False
-                    shard.position = await self._advance(connect, shard, shard.mark)
+                    shard.position = await self._advance(connect, shard, shard.mark, in_background=True)
                 except Exception as error:
                     if shard.tenant is not None and isinstance(error, UnknownTenantError):
                         logger.info("%s ends, because the tenant was removed", shard.name)
@@ -1225,7 +1234,7 @@ class ProjectionDaemon:
 
     # Applying events
 
-    async def _advance(self, connect: _Connect, shard: _Shard, up_to: int) -> int:
+    async def _advance(self, connect: _Connect, shard: _Shard, up_to: int, *, in_background: bool = False) -> int:
         """Apply the next events, and return how far the projection is now."""
         projection, tenant = shard.projection, shard.tenant or DEFAULT_TENANT
         await self._prepare(projection)
@@ -1241,7 +1250,7 @@ class ProjectionDaemon:
         )
         async with self._transaction(connect, effects, log, tenant) as (held, connection):
             position = await self._claim(connection, shard.projection, shard.tenant)
-            if position >= up_to:
+            if position >= up_to or (in_background and self._stopping.is_set()):
                 return position
             gated = position < shard.gate
             silent = gated or not self._options.side_effects
@@ -1540,15 +1549,26 @@ class ProjectionDaemon:
             elif not parked or _document(event) not in parked:
                 tenants.setdefault(event.tenant_id, []).append(event)
                 documents.add(_document(event))
-        for tenant_id, group in tenants.items():
-            session = self._session(held, tenant_id, effects, log)
-            told: list[Event[Any]] = []
-            for stage in projection.stages if isinstance(projection, CompositeProjection) else [[projection]]:
-                results = [
-                    await session.project(connection, member, [*told, *group], inline=False, isolation=isolation)
-                    for member in stage
-                ]
-                told += chain.from_iterable(results)
+        sessions = {tenant_id: self._session(held, tenant_id, effects, log) for tenant_id in tenants}
+        told = defaultdict[str, list[Event[Any]]](list)
+        for stage in projection.stages if isinstance(projection, CompositeProjection) else [[projection]]:
+            results = defaultdict[str, list[Event[Any]]](list)
+            for member in stage:
+                if isinstance(member, AggregateSource) and member.grouping and member.grouping.spans_tenants:
+                    sessions.setdefault(DEFAULT_TENANT, self._session(held, DEFAULT_TENANT, effects, log))
+                    synthetic = [*chain.from_iterable(told.values())]
+                    given = {DEFAULT_TENANT: [*synthetic, *chain.from_iterable(tenants.values())]}
+                    given[DEFAULT_TENANT].sort(key=lambda event: event.sequence)
+                else:
+                    given = {tenant_id: [*told[tenant_id], *tenants.get(tenant_id, ())] for tenant_id in sessions}
+                for tenant_id, group in given.items():
+                    if group:
+                        results[tenant_id] += await sessions[tenant_id].project(
+                            connection, member, group, inline=False, isolation=isolation
+                        )
+            for tenant_id, changes in results.items():
+                told[tenant_id] += changes
+        for session in sessions.values():
             await session.finish(connection)
         if failures:
             await self._park(connection, projection, page, failures, len(documents), tenant)
@@ -1625,9 +1645,21 @@ class ProjectionDaemon:
 
     @asynccontextmanager
     async def _connections(self) -> AsyncGenerator[_Connect]:
-        async with AsyncConnectionPool(self._conninfo, min_size=0, max_size=4, open=False) as pool:
+        """A few connections, for which everything takes turns.
+
+        That also limits how many events are in memory at once, because they are only loaded with a connection. Waiting
+        for a turn can take long if there are many tenants, which the pool would see as a failure.
+        """
+        turns = asyncio.Semaphore(_AT_ONCE)
+
+        @asynccontextmanager
+        async def take_turn() -> AsyncGenerator[AsyncConnection[Any]]:
+            async with turns, pool.connection() as connection:
+                yield connection
+
+        async with AsyncConnectionPool(self._conninfo, min_size=0, max_size=_AT_ONCE, open=False) as pool:
             level = self._context.options.telemetry.track_connections
-            yield lambda: _enter_transaction(pool, SessionSpan(level, DEFAULT_TENANT))
+            yield lambda: _enter_transaction(take_turn, SessionSpan(level, DEFAULT_TENANT))
 
     @asynccontextmanager
     async def _transaction(
@@ -1721,7 +1753,9 @@ def _document(event: Event[Any]) -> tuple[str, str]:
 type _Connect = Callable[[], Awaitable[SessionConnection]]
 
 
-async def _enter_transaction(pool: AsyncConnectionPool, span: SessionSpan) -> SessionConnection:
-    held = SessionConnection(pool.connection, span)
+async def _enter_transaction(
+    connect: Callable[[], AbstractAsyncContextManager[AsyncConnection[Any]]], span: SessionSpan
+) -> SessionConnection:
+    held = SessionConnection(connect, span)
     await held.begin()
     return held

@@ -284,6 +284,10 @@ class MultiStreamProjection[T: BaseModel](_AggregateProjection[T]):
         self._groupers: list[Grouper] = []
         self._tag_types: list[type[RootModel[Any]]] = []
         self._fan_outs: dict[bool, list[_Rule]] = {True: [], False: []}
+        self.spans_tenants = False
+        """See `across_tenants`."""
+        self.rolls_up_tenants = False
+        """See `roll_up_by_tenant`."""
         self.slice_index: SliceIndexOptions | None = None
         """See `use_slice_index`."""
 
@@ -309,6 +313,34 @@ class MultiStreamProjection[T: BaseModel](_AggregateProjection[T]):
         This rule can be followed backwards; see `IdentityAccess`.
         """
         self._tag_types.append(tag_type)
+
+    def across_tenants(self) -> None:
+        """Let events of all tenants build the same documents, instead of others for each tenant.
+
+        The documents then belong to no tenant, so sessions of all tenants see them.
+        """
+        self.spans_tenants = True
+
+    def roll_up_by_tenant(self) -> None:
+        """Build one document for each tenant from all of its events. Its id is that of the tenant.
+
+        This needs no other rules. The documents themselves belong to no tenant, so sessions of all tenants see them.
+        """
+        self.rolls_up_tenants = True
+
+    @property
+    def shares_documents(self) -> bool:
+        """Whether the documents belong to no tenant."""
+        return self.spans_tenants or self.rolls_up_tenants
+
+    def check_rules(self, name: str) -> None:
+        """Refuse what cannot work together."""
+        if self.rolls_up_tenants and (
+            self.spans_tenants or self._identities or self._groupers or self._tag_types or self._fan_outs[True]
+        ):
+            raise ConfigurationError(f"{name} rolls up by tenant, so it cannot have other rules")
+        if self.shares_documents and self.slice_index is not None:
+            raise ConfigurationError(f"{name} cannot have a slice index, because tenants share its documents")
 
     @property
     def tag_types(self) -> tuple[type[RootModel[Any]], ...]:
@@ -344,7 +376,7 @@ class MultiStreamProjection[T: BaseModel](_AggregateProjection[T]):
     @property
     def can_be_reversed(self) -> bool:
         """Whether the rules alone tell which events a document has."""
-        if self._groupers or self._fan_outs[True] or not (self._identities or self._tag_types):
+        if self.shares_documents or self._groupers or self._fan_outs[True] or not (self._identities or self._tag_types):
             return False
         return all(rule.by_stream for rule in self._identities)
 
@@ -386,6 +418,8 @@ class MultiStreamProjection[T: BaseModel](_AggregateProjection[T]):
         events = self._expand(events, before_grouping=True)
         grouping = EventGrouping()
         for event in events:
+            if self.rolls_up_tenants:
+                grouping.add_event(event.tenant_id, event)
             for rule in self._identities:
                 if rule.matches(event):
                     for document_id in rule(event):
@@ -834,9 +868,13 @@ class ProjectionRegistry:
         source = replace(source, natural_keys=keys)
         self._claim(source.name)
         if source.lifecycle is not ProjectionLifecycle.LIVE:
-            self._documents.project(model, source.version, is_global=source.is_global)
+            shared = source.is_global or (source.grouping is not None and source.grouping.shares_documents)
+            self._documents.project(model, source.version, is_shared=shared)
         if source.grouping is not None:
+            source.grouping.check_rules(source.name)
             id_field = self._documents.id_field_of(model)
+            if source.grouping.rolls_up_tenants and field_type(model, id_field)[0] is not str:
+                raise ConfigurationError(f"{model.__name__}.{id_field} must be a str, as the ids of tenants are")
             for tag_type in source.grouping.tag_types:
                 if field_type(tag_type, "root")[0] is not field_type(model, id_field)[0]:
                     raise ConfigurationError(

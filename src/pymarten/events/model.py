@@ -162,6 +162,7 @@ class PendingStream:
     """Check the version even if there are no events to append."""
     is_open: bool = True
     """False once the session no longer holds this."""
+    is_saved: bool = False
 
 
 def without_stream(data: BaseModel, tenant_id: str = "") -> Event[Any]:

@@ -15,7 +15,7 @@ from pymarten.events.expressions import RECORDS
 from pymarten.events.model import Event, StreamState
 from pymarten.events.tag_storage import TagStore
 from pymarten.events.tags import NamedTag, Tag, text_of
-from pymarten.options import TagStorage
+from pymarten.options import DEFAULT_TENANT, TagStorage
 from pymarten.schema.validation import METADATA
 
 if TYPE_CHECKING:
@@ -130,7 +130,8 @@ class EventQuery[T](_RecordQuery[T]):
         source = self._context.projections.registered_source_of(aggregate_type)
         tenants: dict[str, list[Event[Any]]] = {}
         for event in cast("list[Event[Any]]", await self.to_list()):
-            tenants.setdefault(event.tenant_id, []).append(event)
+            owner = DEFAULT_TENANT if source.grouping is not None and source.grouping.spans_tenants else event.tenant_id
+            tenants.setdefault(owner, []).append(event)
         result: list[A] = []
         for events in tenants.values():
             if source.grouping is not None:

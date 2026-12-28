@@ -283,9 +283,10 @@ class ProjectionRunner:
 
     async def lock_documents(self, source: AggregateSource[Any], ids: Iterable[DocumentId]) -> None:
         """Wait for other saves that change these documents, and hold up later ones."""
-        table = self._reader.storage.registry.mapping_for(source.aggregate_type).table
+        mapping = self._reader.storage.registry.mapping_for(source.aggregate_type)
+        owner = self._session.tenant_id if mapping.conjoined else DEFAULT_TENANT
         # Sorted, so that saves which share several documents do not deadlock.
-        names = sorted(f"{table}/{self._session.tenant_id}/{document_id}" for document_id in ids)
+        names = sorted(f"{mapping.table}/{owner}/{document_id}" for document_id in ids)
         await self._connection.execute(_LOCK, (names,))
 
     async def rebuild_group[T: BaseModel](
@@ -325,8 +326,8 @@ class ProjectionRunner:
         held = [document_id for document_id in groups if (tenant, str(document_id)) in isolation.parked]
         isolation.held_events += sum(len(groups.pop(document_id)) for document_id in held)
         # Saves to other streams can change the same documents, which may not exist yet. In .NET, these can overwrite
-        # each other.
-        if self._inline:
+        # each other. The daemon can apply the events of several tenants at once, if each has a sequence of its own.
+        if self._inline or grouping.spans_tenants:
             await self.lock_documents(source, groups)
         stored = await self._stored(source.aggregate_type, list(groups))
         deleted = await find_deleted(self._reader, source, list(stored))

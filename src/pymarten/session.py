@@ -678,7 +678,7 @@ class DocumentSession(QuerySession):
                 self._tombstones.enqueue(sequences, tenant)
             raise
         self._changes.saved()
-        self._clear()
+        self._clear(saved=True)
         if drawn := {tenant: max(sequences) for tenant, sequences in effects.drawn.items() if sequences}:
             # With partitions, the numbers of different tenants cannot be compared.
             is_partitioned = self._context.options.partition_events_by_tenant
@@ -717,7 +717,7 @@ class DocumentSession(QuerySession):
         self._changes.clear()
         for session in self._all:
             session._tracker.ignore_changes()
-        self._clear()
+        self._clear(saved=False)
 
     def eject(self, document: BaseModel) -> None:
         """Forget a document, and do not save it."""
@@ -733,9 +733,9 @@ class DocumentSession(QuerySession):
         """Return the same object whenever this session loads the same document of this type, as `identity_session`."""
         self._tracker.include(model)
 
-    def _clear(self) -> None:
+    def _clear(self, *, saved: bool) -> None:
         for session in self._all:
-            session._events.clear()
+            session._events.clear(saved=saved)
         self._messages.clear()
         self._participants.clear()
 

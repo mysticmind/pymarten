@@ -93,6 +93,7 @@ public static class Bridge
             else if (request.Command == "vector-projection") Vectors.ConfigureProjection(opts, request);
             else if (request.Command == "fleets") Fleets.Configure(opts, request);
             else if (request.Command == "telemetry") Telemetry.Configure(opts, request);
+            else if (request.Command == "across_tenants") AcrossTenants.Configure(opts, request);
             else if (request.Command == "databases") Databases.Configure(opts, request);
             else if (request.Command == "shards") Shards.Configure(opts, request);
             else if (request.Setup is not null) Migrations.Configure(opts, request);
@@ -257,6 +258,9 @@ public static class Bridge
 
             case "routes":
                 return await RoutesAsync(store, request);
+
+            case "across_tenants":
+                return await AcrossTenants.HandleAsync(store, session, request);
 
             case "telemetry":
                 return await Telemetry.HandleAsync(store, request);

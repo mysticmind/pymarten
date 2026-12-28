@@ -398,6 +398,8 @@ Marten's names are kept, in Python form, so its documentation still helps PyMart
 | `session.Events.StartStream<Order>(id, e)` | `session.events.start_stream(id, e, aggregate=Order)` |
 | `session.CreateBatchQuery()`, then `batch.Load<Order>(id)`, then `batch.Execute()` | `await session.batch(session.load(Order, id), ...)` |
 | `session.Events.FetchForWriting<Order>(id)` | `await session.events.fetch_for_writing(Order, id)` |
+| `RollUpByTenant()`, `TenancyGrouping = TenancyGrouping.AcrossTenants` | `self.roll_up_by_tenant()`, `self.across_tenants()`. The documents then belong to no tenant without saying so |
+| `stream.TryFastForwardVersion()` | `stream.fast_forward()` |
 | `session.Events.FetchForExclusiveWriting<Order>(id)` | `await session.events.fetch_for_exclusive_writing(Order, id)` |
 | `session.Events.FetchLatest<Order>(id)` | `await session.events.fetch_latest(Order, id)` |
 | `session.ForTenant("acme")` | `session.for_tenant("acme")` |
@@ -739,6 +741,8 @@ row has not changed, and both use the same advisory locks to divide the work. Th
   all tenants, and new tenants are found while the daemon runs. A batch locks the row of its tenant, so removing one waits
   for that batch, and nothing is written for it afterwards. .NET 10.7 leaves the sequences of removed tenants behind, and
   reports them as missing when it checks a schema, even its own.
+- A daemon has four transactions at a time for each database, and projections take turns for them. Events are only loaded
+  within one, so there is no need for .NET's `TenantLoadBudget`, which limits the memory that many tenants take.
 - What was missing when the mark went on is noted as in .NET. With `late_events`, the daemon with the first shard looks for
   events that turn up there, and each daemon repairs its own projections of single streams. The other side can do either.
 - A projection that fails parks the document, with the rows and rules of .NET. What is parked is read from

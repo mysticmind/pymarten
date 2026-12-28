@@ -22,6 +22,7 @@ from pymarten import (
     ProjectionLifecycle,
     StoreOptions,
     StreamIdentity,
+    TenancyStyle,
     Updated,
     applies,
 )
@@ -143,6 +144,97 @@ async def test_a_flat_table(
                 with psycopg.connect(conninfo) as connection:
                     found = connection.execute(f"select {COLUMNS} from shipments".encode()).fetchall()  # noqa: S608
                 assert found == ([expected] if expected else []), (turns, number)
+
+
+class TenantLoad(BaseModel):
+    id: str
+    carriers: list[str] = []
+
+
+class TenantLoadProjection(MultiStreamProjection[TenantLoad]):
+    def __init__(self) -> None:
+        super().__init__()
+        self.roll_up_by_tenant()
+
+    @applies
+    def on_shipped(self, event: OrderShipped, load: TenantLoad) -> None:
+        load.carriers.append(event.carrier)
+
+
+class CarrierLoad(BaseModel):
+    id: str
+    shipments: list[str] = []
+
+
+class CarrierLoadProjection(MultiStreamProjection[CarrierLoad]):
+    def __init__(self) -> None:
+        super().__init__()
+        self.across_tenants()
+        self.identity(OrderShipped, lambda event: event.carrier)
+
+    @applies
+    def on_shipped(self, event: Event[OrderShipped], load: CarrierLoad) -> None:
+        load.shipments.append(f"{event.tenant_id} {event.sequence}")
+
+
+@pytest.mark.parametrize("lifecycle", [ProjectionLifecycle.INLINE, ProjectionLifecycle.ASYNC])
+async def test_documents_over_all_tenants(
+    dotnet_marten: DotnetMarten,
+    marten_databases: MartenDatabases,
+    options: StoreOptions,
+    lifecycle: ProjectionLifecycle,
+) -> None:
+    if options.tenancy is not TenancyStyle.CONJOINED:
+        pytest.skip("this is about tenants")
+    options = replace(options, auto_create=AutoCreate.CREATE_ONLY)
+    inline = lifecycle is ProjectionLifecycle.INLINE
+    steps = [("acme", ["x", "y"]), ("beta", ["x"]), ("acme", ["x"]), ("beta", ["y", "z", "x"])]
+
+    async def run(turns: str) -> list[object]:
+        conninfo, stream = marten_databases.new(options), uuid4()
+        results: list[object] = []
+        async with DocumentStore(conninfo, options) as store:
+            store.projections.add(TenantLoadProjection(), lifecycle)
+            store.projections.add(CarrierLoadProjection(), lifecycle)
+            for (tenant, carriers), side in zip(steps, cycle(turns), strict=False):
+                stream_id = stream if options.stream_identity is StreamIdentity.GUID else str(stream)
+                events = [shipped(carrier) for carrier in carriers]
+                if side == "n":
+                    sent = [("order_shipped", _json(store, event)) for event in events]
+                    dotnet_marten(
+                        "across_tenants",
+                        conninfo,
+                        options,
+                        tenant=tenant,
+                        stream=stream_id,
+                        events=sent,
+                        number=int(inline),
+                    )
+                else:
+                    async with store.lightweight_session(tenant=tenant) as session:
+                        session.events.append(stream_id, *events)
+                        await session.save_changes()
+                    if not inline:
+                        await store.projection_daemon().catch_up()
+                with psycopg.connect(conninfo) as connection:
+                    results += [
+                        connection.execute(query).fetchall()
+                        for query in (
+                            "select id, data, mt_version from mt_doc_tenantload order by id",
+                            # .NET does not know the sequence of an event yet while it is saved.
+                            "select id, regexp_replace(data::text, ' [0-9]+\"', '\"', 'g'), mt_version"
+                            " from mt_doc_carrierload order by id"
+                            if inline
+                            else "select id, data::text, mt_version from mt_doc_carrierload order by id",
+                            "select name, last_seq_id from mt_event_progression where name like '%:All' order by name",
+                        )
+                    ]
+        return results
+
+    dotnet, *others = [await run(turns) for turns in ("n", "p", "np", "pn")]
+    assert [row[0] for row in dotnet[-3]] == ["acme", "beta"]  # type: ignore[attr-defined]
+    for results in others:
+        assert results == dotnet
 
 
 def _json(store: DocumentStore, event: BaseModel) -> dict[str, Any]:
