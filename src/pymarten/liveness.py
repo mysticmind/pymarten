@@ -12,7 +12,7 @@ from contextlib import suppress
 from datetime import timedelta
 from math import ceil
 from types import TracebackType
-from typing import Any, override
+from typing import Any, Self, override
 from weakref import WeakSet
 
 import psycopg
@@ -37,8 +37,25 @@ _IS_WORKING = f"select coalesce(state, '') not like 'idle%%' from pg_stat_activi
 _END = f"select pg_terminate_backend(pid) from pg_stat_activity where {_KEY} = any(%s)"  # noqa: S608
 
 
+_STYLES = {"DateStyle": "ISO", "IntervalStyle": "postgres"}
+"""How the server must write times to be understood. A database or role can have other settings."""
+
+
 class OwnConnection(AsyncConnection[Any]):
     """Is always closed at the end of `async with`, also if the task is cancelled while this commits."""
+
+    @override
+    @classmethod
+    async def connect(cls, conninfo: str = "", **settings: Any) -> Self:
+        connection = await super().connect(conninfo, **settings)
+        # The server has said how it writes them, so this usually takes no question.
+        given = {name: connection.info.parameter_status(name) or style for name, style in _STYLES.items()}
+        if wrong := [name for name, style in _STYLES.items() if not given[name].startswith(style)]:
+            for name in wrong:
+                await connection.execute("select set_config(%s, %s, false)", (name, _STYLES[name]))
+            if not connection.autocommit:
+                await connection.commit()
+        return connection
 
     @override
     async def __aexit__(

@@ -182,7 +182,10 @@ async def test_a_stream_id_must_have_the_right_type(marten_databases: MartenData
     [
         (StoreOptions(stream_identity=StreamIdentity.STRING), "stream ids are GUID, not STRING"),
         (CONJOINED, "event tenancy is SINGLE, not CONJOINED"),
-        (StoreOptions(event_metadata=True), "does not record event metadata"),
+        (
+            StoreOptions(event_metadata=True),
+            "does not record the causation_id, correlation_id, headers, user_name of events",
+        ),
     ],
 )
 async def test_opening_a_store_checks_the_schema(

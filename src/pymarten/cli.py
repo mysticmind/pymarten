@@ -255,7 +255,8 @@ async def _list_databases(store: Store, _: Namespace) -> bool:
 
 async def _describe(store: Store, _: Namespace) -> bool:
     options, serializer = store.options, JsonSerializer(store.options.json)
-    print(f"Schema {options.schema}, {options.stream_identity.name} streams, tenancy {options.tenancy.name}\n")
+    own = f" with events in {options.event_schema}" if options.event_schema else ""
+    print(f"Schema {options.schema}{own}, {options.stream_identity.name} streams, tenancy {options.tenancy.name}\n")
     mappings = [
         store.documents.mapping_for(model) for model in sorted(store.documents.models, key=lambda model: model.__name__)
     ]
@@ -264,7 +265,7 @@ async def _describe(store: Store, _: Namespace) -> bool:
         [
             [
                 mapping.model.__name__,
-                mapping.table,
+                mapping.table if mapping.schema == options.schema else ".".join(mapping.location),
                 mapping.id_type,
                 "CONJOINED" if mapping.conjoined else "SINGLE",
                 mapping.concurrency.name,

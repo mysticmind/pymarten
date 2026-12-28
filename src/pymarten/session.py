@@ -252,8 +252,9 @@ class QuerySession:
             )
 
         ``{Order}`` stands for the table of a document type, and ``{Order:o}`` for a document from it, where the query
-        calls the table ``o``. Other models and lists are read from a column with JSON. Other values in braces are sent
-        as parameters. With a single type instead of a tuple, the result has its values themselves.
+        calls the table ``o``. The tables of events are ``{Event}`` and ``{StreamState}``. Other models and lists are
+        read from a column with JSON. Other values in braces are sent as parameters. With a single type instead of a
+        tuple, the result has its values themselves.
 
         The query gets no conditions of its own, so it has to leave out other tenants and deleted documents itself.
         """

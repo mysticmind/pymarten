@@ -12,7 +12,7 @@ from pymarten.schema.migration import SchemaPart, bring_up_to_date
 from pymarten.schema.snapshot import TEMPORARY
 
 
-def slice_index_table(name: str, id_type: str) -> SchemaPart:
+def slice_index_table(name: str, id_type: str, options: StoreOptions) -> SchemaPart:
     """The table and its index, equivalent to those of .NET Marten."""
     columns = [
         "tenant_id varchar not null",
@@ -25,18 +25,25 @@ def slice_index_table(name: str, id_type: str) -> SchemaPart:
             f'create table {TEMPORARY}."{name}" ({", ".join(columns)})',
             f'create index "{shorten(f"idx_{name}_seq_id")}" on {TEMPORARY}."{name}" (seq_id)',
         ),
+        schema=options.schema_of_events,
         table=name,
     )
 
 
 async def open_slice_index(connection: AsyncConnection[Any], name: str, id_type: str, options: StoreOptions) -> None:
     """Find the table, or create or update it if the options allow."""
-    if options.auto_create is not AutoCreate.CREATE_ONLY or not await table_exists(connection, options.schema, name):
+    if options.auto_create is not AutoCreate.CREATE_ONLY or not await table_exists(
+        connection, options.schema_of_events, name
+    ):
         await bring_up_to_date(
-            connection, options.schema, [slice_index_table(name, id_type)], options.auto_create, options.schema_role
+            connection,
+            options.schema,
+            [slice_index_table(name, id_type, options)],
+            options.auto_create,
+            options.schema_role,
         )
-    if not await table_exists(connection, options.schema, name):
+    if not await table_exists(connection, options.schema_of_events, name):
         raise SchemaMismatchError(
-            f"schema {options.schema!r} has no table {name}; create it, or let PyMarten do so with"
+            f"schema {options.schema_of_events!r} has no table {name}; create it, or let PyMarten do so with"
             " StoreOptions(auto_create=AutoCreate.CREATE_OR_UPDATE)"
         )

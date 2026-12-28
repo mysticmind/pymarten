@@ -245,6 +245,10 @@ def bangs(events: list[Event[Any]]) -> list[int]:
     return [event.data.text.count("!") for event in events]
 
 
+@pytest.mark.baseline(
+    "EventSourcingTests.rewriting_stored_events.a_transform_corrects_the_stored_events",
+    "EventSourcingTests.rewriting_stored_events.other_event_types_are_left_alone",
+)
 @rewriting(
     "every_selected_event_goes_through_the_transform_exactly_once",
     "each_page_is_reported_with_the_cursor_stored_with_it",
@@ -267,6 +271,10 @@ async def test_rewriting(store: DocumentStore) -> None:
     assert [page.cursor.sequence for page in pages] == [events[i].sequence for i in (1, 3, 4)]
 
 
+@pytest.mark.baseline(
+    "EventSourcingTests.rewriting_stored_events.it_runs_in_pages_and_resumes_from_a_reported_cursor",
+    "EventSourcingTests.choosing_what_a_rewrite_touches.cancelling_stops_between_pages_and_the_last_reported_cursor_resumes",
+)
 @rewriting(
     "a_stopped_rewrite_resumes_after_its_cursor_without_rewriting_an_event_twice",
     "a_completed_rewrite_does_nothing_when_run_again",
@@ -288,6 +296,10 @@ async def test_resuming(store: DocumentStore) -> None:
     assert (again.visited, again.rewritten, again.completed) == (0, 0, True)
 
 
+@pytest.mark.baseline(
+    "EventSourcingTests.rewriting_stored_events.a_dry_run_reports_what_would_change_and_writes_nothing",
+    "EventSourcingTests.rewriting_through_the_event_store_seam.the_stop_after_option_leaves_later_events_alone",
+)
 @rewriting("events_appended_after_the_ceiling_are_left_alone", "a_dry_run_counts_but_writes_nothing")
 async def test_limits(store: DocumentStore) -> None:
     before = await append(store, *notes(3))
@@ -301,6 +313,9 @@ async def test_limits(store: DocumentStore) -> None:
     assert bangs(await fetch(store, after)) == [0, 0, 0]
 
 
+@pytest.mark.baseline(
+    "EventSourcingTests.choosing_what_a_rewrite_touches.one_tenant_of_a_conjoined_store_is_rewritten_alone",
+)
 @rewriting("tenants_are_rewritten_one_after_another_each_with_its_own_cursor")
 async def test_tenants(marten_databases: MartenDatabases) -> None:
     options = StoreOptions(tenancy=TenancyStyle.CONJOINED, auto_create=AutoCreate.CREATE_ONLY)
@@ -324,6 +339,11 @@ async def test_tenants(marten_databases: MartenDatabases) -> None:
         assert (await fetch(store, streams["a"], "a"))[0].data.text == "note-0!!"
 
 
+@pytest.mark.baseline(
+    "EventSourcingTests.rewriting_stored_events.once_rewritten_the_upcaster_can_be_retired",
+    "EventSourcingTests.rewriting_stored_events.events_already_stored_in_their_current_form_are_not_written",
+    "EventSourcingTests.choosing_what_a_rewrite_touches.events_of_a_type_the_application_no_longer_knows_are_left_alone",
+)
 async def test_an_upcast_becomes_permanent(marten_databases: MartenDatabases) -> None:
     options = StoreOptions(auto_create=AutoCreate.CREATE_ONLY)
     conninfo = marten_databases.new(options)
@@ -341,6 +361,31 @@ async def test_an_upcast_becomes_permanent(marten_databases: MartenDatabases) ->
         assert (event.type_name, event.data) == ("remarked", Remarked(text="OLD"))
 
 
+@pytest.mark.baseline(
+    "EventSourcingTests.rewriting_through_the_event_store_seam.a_page_that_fails_leaves_its_events_and_its_cursor_as_they_were"
+)
+async def test_a_page_that_fails(store: DocumentStore) -> None:
+    stream_id = await append(store, *notes(4))
+    pages: list[RewriteProgress] = []
+
+    async def report(progress: RewriteProgress) -> None:
+        pages.append(progress)
+
+    def fail(event: Noted) -> Noted:
+        if event.text == "note-3":
+            raise ArithmeticError
+        return bang(event)
+
+    with pytest.raises(ArithmeticError):
+        await store.rewrite_stored_events(transforms={Noted: fail}, batch_size=2, on_progress=report)
+    assert bangs(await fetch(store, stream_id)) == [1, 1, 0, 0]
+    await store.rewrite_stored_events(transforms={Noted: bang}, resume_from=pages[-1].cursor)
+    assert bangs(await fetch(store, stream_id)) == [1, 1, 1, 1]
+
+
+@pytest.mark.baseline(
+    "EventSourcingTests.rewriting_stored_events.an_event_changed_between_the_read_and_the_write_is_skipped_not_overwritten",
+)
 async def test_an_event_that_changes_at_the_same_time(store: DocumentStore) -> None:
     stream_id = await append(store, *notes(2))
     with psycopg.connect(store._conninfo, autocommit=True) as connection:
@@ -357,6 +402,10 @@ async def test_an_event_that_changes_at_the_same_time(store: DocumentStore) -> N
     assert [event.data.text for event in await fetch(store, stream_id)] == ["theirs", "note-1!"]
 
 
+@pytest.mark.baseline(
+    "EventSourcingTests.rewriting_stored_events.it_refuses_to_run_without_naming_the_events",
+    "EventSourcingTests.choosing_what_a_rewrite_touches.a_transform_that_returns_null_is_refused",
+)
 async def test_mistakes(store: DocumentStore) -> None:
     await append(store, *notes(1))
     with pytest.raises(ConfigurationError, match="name the types"):

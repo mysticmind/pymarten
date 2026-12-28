@@ -104,6 +104,9 @@ async def exists(store: DocumentStore, tag: RootModel[Any]) -> bool:
         return await session.events.events_exist(TagQuery(tag))
 
 
+@pytest.mark.baseline(
+    "EventSourcingTests.explicit_tag_type_registration.an_empty_table_suffix_is_refused_on_the_inferring_overload_too",
+)
 @pytest.mark.parametrize(
     ("register", "message"),
     [

@@ -15,7 +15,18 @@ public static class Migrations
         opts.DatabaseSchemaName = request.Schema!;
         opts.Events.StreamIdentity = Has("string_streams") ? StreamIdentity.AsString : StreamIdentity.AsGuid;
         opts.Events.TenancyStyle = Has("tenants") ? TenancyStyle.Conjoined : TenancyStyle.Single;
+        if (Has("apart"))
+        {
+            opts.Events.DatabaseSchemaName = $"{request.Schema}_events";
+            opts.Schema.For<Crate>().DatabaseSchemaName($"{request.Schema}_crates");
+        }
+
         if (Has("event_metadata")) opts.Events.MetadataConfig.EnableAll();
+        if (Has("event_ids"))
+        {
+            opts.Events.MetadataConfig.CorrelationIdEnabled = true;
+            opts.Events.MetadataConfig.CausationIdEnabled = true;
+        }
         if (Has("only_events")) return;
 
         if (Has("tenants")) opts.Policies.AllDocumentsAreMultiTenanted();

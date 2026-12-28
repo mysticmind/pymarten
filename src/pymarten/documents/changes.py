@@ -476,7 +476,7 @@ class DocumentChanges:
         target = table_clause(mapping, table.schema)
         revisions = mapping.concurrency is Concurrency.REVISIONS
         values = {
-            "data": change.patch.expression(table.schema),
+            "data": change.patch.expression(mapping.functions_schema),
             "mt_last_modified": sa.func.transaction_timestamp(),
             "mt_version": target.c.mt_version + sa.literal_column("1") if revisions else sa.literal(uuid7()),
             "correlation_id": sa.literal(metadata.correlation_id, sa.String()),

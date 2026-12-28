@@ -10,6 +10,7 @@ from psycopg.rows import tuple_row
 
 from pymarten.errors import SchemaMismatchError
 from pymarten.events.tags import TagTypes
+from pymarten.metadata import EVENT_METADATA
 from pymarten.options import StoreOptions, StreamIdentity, TagStorage, TenancyStyle
 from pymarten.schema.partitions import BY_ARCHIVED, BY_TENANT
 from pymarten.schema.tags import HSTORE_PARAMETER
@@ -17,8 +18,7 @@ from pymarten.schema.tags import HSTORE_PARAMETER
 APPEND_FUNCTION = "mt_quick_append_events"
 
 _REQUIRED = {"stream", "stream_type", "tenantid", "event_ids", "event_types", "dotnet_types", "bodies", "bdatas"}
-METADATA = {"causation_ids", "correlation_ids", "headers", "user_names"}
-_SUPPORTED = _REQUIRED | METADATA | {"timestamps", "expected_version"}
+_SUPPORTED = _REQUIRED | {parameter for parameter, _ in EVENT_METADATA.values()} | {"timestamps", "expected_version"}
 _TAGS = re.compile(r"tag_(\w+)_values|tag_hstores")
 
 
@@ -56,7 +56,7 @@ async def check_can_update(connection: AsyncConnection[Any], options: StoreOptio
         select p.proargnames, format_type(p.proargtypes[0], null) from pg_proc p
         join pg_namespace n on n.oid = p.pronamespace where n.nspname = %s and p.proname = %s
     """
-    functions = await (await connection.execute(query, (options.schema, APPEND_FUNCTION))).fetchall()
+    functions = await (await connection.execute(query, (options.schema_of_events, APPEND_FUNCTION))).fetchall()
     problems = []
     parameters = {name for names, _ in functions for name in names} - _SUPPORTED
     if problem := unknown_tags(filter(_TAGS.fullmatch, parameters), tags, options):
@@ -66,7 +66,7 @@ async def check_can_update(connection: AsyncConnection[Any], options: StoreOptio
     if functions and options.stream_identity.value not in (types := {kind for _, kind in functions}):
         problems.append(f"stream ids are {StreamIdentity(types.pop()).name}, not {options.stream_identity.name}")
     if problems:
-        raise SchemaMismatchError(f"schema {options.schema!r} cannot be updated: {'; '.join(problems)}")
+        raise SchemaMismatchError(f"schema {options.schema_of_events!r} cannot be updated: {'; '.join(problems)}")
 
 
 async def inspect_schema(connection: AsyncConnection[Any], options: StoreOptions) -> EventSchema | None:
@@ -78,7 +78,7 @@ async def inspect_schema(connection: AsyncConnection[Any], options: StoreOptions
             from pg_proc p join pg_namespace n on n.oid = p.pronamespace
             where n.nspname = %s and p.proname = %s
             """,
-            (options.schema, APPEND_FUNCTION),
+            (options.schema_of_events, APPEND_FUNCTION),
         )
         functions = await cursor.fetchall()
 
@@ -91,7 +91,7 @@ async def inspect_schema(connection: AsyncConnection[Any], options: StoreOptions
             from pg_class c join pg_namespace n on n.oid = c.relnamespace
             where n.nspname = %s and c.relname in ('mt_streams', 'mt_events') and c.relkind in ('r', 'p')
             """,
-            (options.schema,),
+            (options.schema_of_events,),
         )
         tables = {name: (partition_key, set(key)) for name, partition_key, key in await cursor.fetchall()}
 
@@ -100,9 +100,13 @@ async def inspect_schema(connection: AsyncConnection[Any], options: StoreOptions
     missing = [name for name in ("mt_streams", "mt_events") if name not in tables]
     if missing or not functions:
         names = ", ".join([*missing, *([] if functions else [APPEND_FUNCTION])])
-        raise SchemaMismatchError(f"schema {options.schema!r} has no complete Marten 10 event store: missing {names}")
+        raise SchemaMismatchError(
+            f"schema {options.schema_of_events!r} has no complete Marten 10 event store: missing {names}"
+        )
     if len(functions) > 1:
-        raise SchemaMismatchError(f"schema {options.schema!r} has {len(functions)} versions of {APPEND_FUNCTION}")
+        raise SchemaMismatchError(
+            f"schema {options.schema_of_events!r} has {len(functions)} versions of {APPEND_FUNCTION}"
+        )
 
     [(names, stream_type)] = functions
     parameters = frozenset(names)
@@ -125,9 +129,12 @@ async def inspect_schema(connection: AsyncConnection[Any], options: StoreOptions
         problems.append(f"{APPEND_FUNCTION} has no parameter {', '.join(sorted(absent))}")
     if extra := {name for name in parameters - _SUPPORTED if not _TAGS.fullmatch(name)}:
         problems.append(f"{APPEND_FUNCTION} needs unsupported features: {', '.join(sorted(extra))}")
-    if options.event_metadata and not parameters >= METADATA:
-        problems.append("it does not record event metadata")
+    wanted = [EVENT_METADATA[kind] for kind in options.recorded_event_metadata]
+    if unrecorded := sorted(column for parameter, column in wanted if parameter not in parameters):
+        problems.append(f"it does not record the {', '.join(unrecorded)} of events")
     if problems:
-        raise SchemaMismatchError(f"schema {options.schema!r} does not fit the store options: {'; '.join(problems)}")
+        raise SchemaMismatchError(
+            f"schema {options.schema_of_events!r} does not fit the store options: {'; '.join(problems)}"
+        )
 
     return EventSchema(append_parameters=parameters, partitioned=partition_keys == {BY_ARCHIVED})

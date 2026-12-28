@@ -6,7 +6,7 @@ Ports ``SingleTagProjectionCompliance``, ``DcbIdentityFromTagCompliance``, ``Tag
 
 import asyncio
 from collections.abc import AsyncIterator, Callable
-from datetime import date
+from datetime import date, timedelta
 from typing import Annotated, Any
 from uuid import UUID, uuid4
 
@@ -124,6 +124,11 @@ async def catch_up(store: DocumentStore) -> None:
 # One document for each tag
 
 
+@pytest.mark.baseline(
+    "EventSourcingTests.single_tag_projections.an_inline_projection_subclass_folds_events_from_many_streams_by_tag",
+    "EventSourcingTests.single_tag_projections.a_struct_tag_can_be_the_documents_identity",
+    "EventSourcingTests.single_tag_projections.an_aggregate_by_tag_document_registers_with_snapshot",
+)
 @ports(
     SINGLE,
     "events_from_many_streams_fold_into_the_document_their_tag_names",
@@ -170,6 +175,10 @@ async def test_an_event_with_two_tags_belongs_to_two_documents(tag_stores: TagSt
         assert await load(store, CabinTally, 102) == CabinTally(id=102, nights=2, cleanings=2)
 
 
+@pytest.mark.baseline(
+    "EventSourcingTests.single_tag_projections.rebuilding_one_tag_value_of_an_inline_projection",
+    "EventSourcingTests.single_tag_projections.rebuilding_an_async_projection_with_no_daemon_folds_up_to_the_committed_position",
+)
 @ports(
     SINGLE,
     "the_store_says_whether_it_rebuilds_one_tag_value",
@@ -255,6 +264,9 @@ async def test_a_rebuild_can_delete_the_document(cabins: DocumentStore) -> None:
         assert await load(cabins, CabinTally, number) is None
 
 
+@pytest.mark.baseline(
+    "EventSourcingTests.single_tag_projections.rebuilding_refuses_a_document_no_single_tag_projection_produces",
+)
 @ports(
     SINGLE,
     "a_document_no_single_tag_projection_produces_is_refused",
@@ -270,6 +282,9 @@ async def test_refuses_to_rebuild_what_is_no_such_document(cabins: DocumentStore
         await daemon.rebuild_identity(CabinTally, LedgerTag(uuid4()))
 
 
+@pytest.mark.baseline(
+    "EventSourcingTests.single_tag_projections.an_aggregate_by_tag_document_in_a_composite",
+)
 async def test_can_be_a_part_of_a_composite_projection(tag_stores: TagStores) -> None:
     def register(store: DocumentStore) -> None:
         store.events.register_tag(CabinNumber, "cabin")
@@ -279,6 +294,58 @@ async def test_can_be_a_part_of_a_composite_projection(tag_stores: TagStores) ->
         await seed(store)
         await catch_up(store)
         assert await load(store, CabinTally, 101) == CabinTally(id=101, nights=3, cleanings=1)
+
+
+class CabinStay(BaseModel):
+    id: int
+    nights: int = 0
+
+
+class CabinStays(MultiStreamProjection[CabinStay]):
+    def __init__(self) -> None:
+        super().__init__()
+        self.identity_from_tag(CabinNumber)
+
+    @applies
+    def on_booked(self, event: CabinBooked, stay: CabinStay) -> None:
+        stay.nights += event.nights
+
+
+@pytest.mark.baseline(
+    "EventSourcingTests.single_tag_projections.a_single_tag_projection_and_an_aggregate_by_tag_document_in_one_composite"
+)
+async def test_two_parts_of_a_composite_projection(tag_stores: TagStores) -> None:
+    def register(store: DocumentStore) -> None:
+        store.events.register_tag(CabinNumber, "cabin")
+        cabins = store.projections.composite("cabins")
+        cabins.snapshot(CabinTally, by_tag=CabinNumber)
+        cabins.add(CabinStays())
+
+    async with tag_stores.open(register) as store:
+        await seed(store)
+        if tag_stores.tag_storage is not TagStorage.HSTORE:
+            await append(store, CabinCleaned(), CabinNumber(101), CabinNumber(102))
+        await catch_up(store)
+        cleanings = 1 if tag_stores.tag_storage is TagStorage.HSTORE else 2
+        for number, nights in ((101, 3), (102, 2)):
+            assert await load(store, CabinTally, number) == CabinTally(id=number, nights=nights, cleanings=cleanings)
+            assert await load(store, CabinStay, number) == CabinStay(id=number, nights=nights)
+
+
+@pytest.mark.baseline(
+    "EventSourcingTests.single_tag_projections.rebuilding_an_async_projection_goes_through_the_running_daemon"
+)
+async def test_a_running_daemon_rebuilds(tag_stores: TagStores) -> None:
+    async with tag_stores.open(register_cabins(ASYNC)) as store:
+        await seed(store)
+        async with store.projection_daemon() as daemon:
+            await store.wait_for_non_stale_projection_data(timedelta(seconds=30))
+            await corrupt(store, CabinTally(id=101, nights=99))
+            await daemon.rebuild_identity(CabinTally, CabinNumber(101))
+            assert await load(store, CabinTally, 101) == CabinTally(id=101, nights=3, cleanings=1)
+            await append(store, CabinBooked(nights=4), CabinNumber(101))
+            await store.wait_for_non_stale_projection_data(timedelta(seconds=30))
+            assert await load(store, CabinTally, 101) == CabinTally(id=101, nights=7, cleanings=1)
 
 
 async def test_the_id_must_fit_the_tag(tag_stores: TagStores) -> None:

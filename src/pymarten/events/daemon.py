@@ -331,7 +331,7 @@ class ProjectionDaemon:
         """Held while the daemon starts or stops."""
 
     def _shard(self, projection: Runnable | Subscription, tenant: str | None = None) -> _Shard:
-        schema, base = self._context.options.schema, self._options.lock_id
+        schema, base = self._context.options.schema_of_events, self._options.lock_id
         return _Shard(
             projection,
             shard_name(projection, tenant),
@@ -1552,6 +1552,8 @@ class ProjectionDaemon:
             up_to = await self._execute_within_limits(cursor, query, values, shard_name(projection, tenant))
             rows = await cursor.fetchall()
             events = await self._read(rows, failures)
+            if subscription and self._context.registry.has_shared_names:
+                events = [event for event in events if isinstance(event.data, types)]
             if _groups_by_tags(projection):
                 events = await TagStore(self._context, DEFAULT_TENANT).read_tags(cursor, events)
         return EventRange(after, rows[-1]["seq_id"] if len(rows) == limit else up_to, events)

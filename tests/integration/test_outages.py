@@ -199,11 +199,12 @@ async def test_what_a_lost_session_has_locked_is_free_again(world: World, proxy:
             await asyncio.sleep(0.05)
         await world.store.wait_for_non_stale_projection_data(timedelta(seconds=20))
         assert daemon.failures == {}
-    with psycopg.connect(world.conninfo) as connection:
-        left = connection.execute(
-            "select count(*) from pg_stat_activity where datname = current_database() and state like 'idle in%'"
-        )
-        assert left.fetchone() == (0,)
+    left = "select count(*) from pg_stat_activity where datname = current_database() and state like 'idle in%'"
+    with psycopg.connect(world.conninfo, autocommit=True) as connection:
+        # The server may need a moment to notice that the last connections are closed.
+        async with asyncio.timeout(10):
+            while connection.execute(left).fetchone() != (0,):  # noqa: ASYNC110
+                await asyncio.sleep(0.1)
 
 
 @pytest.mark.parametrize("world", [0.2], indirect=True)
@@ -265,7 +266,8 @@ async def test_a_pooler_hides_whose_session_it_is(marten_databases: MartenDataba
     class Pooled(CheckedConnection):
         @property
         def info(self) -> ConnectionInfo:
-            return cast("ConnectionInfo", SimpleNamespace(backend_pid=1))
+            status = super().info.parameter_status
+            return cast("ConnectionInfo", SimpleNamespace(backend_pid=1, parameter_status=status))
 
     connection = await Pooled.connect(marten_databases.empty())
     async with connection:

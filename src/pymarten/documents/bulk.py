@@ -47,7 +47,7 @@ class BulkInsert:
         count = 0
         # Those that others refer to come first.
         writes = [change for change in self._changes.in_order() if isinstance(change, WriteDocument)]
-        for _, group in groupby(writes, key=lambda change: self._changes.mapping_for(type(change.document)).table):
+        for _, group in groupby(writes, key=lambda change: self._changes.mapping_for(type(change.document)).location):
             changes = list(group)
             table = await self._changes.table_for(type(changes[0].document))
             count += await self._store(table, changes)

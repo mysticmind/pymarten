@@ -64,12 +64,12 @@ def document_parts(
 
     `tenants` are those with partitions of their own.
     """
-    tables = {mapping.table: mapping}
+    tables = {mapping.location: mapping}
     waiting = [mapping]
     while waiting:
         for found in registry.referenced_by(waiting.pop()):
-            if found.table not in tables:
-                tables[found.table] = found
+            if found.location not in tables:
+                tables[found.location] = found
                 waiting.append(found)
     numbered = any(found.id_type in ("integer", "bigint") or found.identity_key for found in tables.values())
     return [
@@ -86,6 +86,7 @@ def _reference(
     if isinstance(key.references, str):
         moving = None
         *target, linked = key.references.split(".")
+        target = target if len(target) > 1 else [mapping.functions_schema, *target]
         columns, links = [column], [linked]
     else:
         other = registry.table_of(key.references)
@@ -96,7 +97,7 @@ def _reference(
         if other.conjoined and not mapping.conjoined:
             raise ConfigurationError(f"{both}, which is multi-tenant, so its ids are not unique")
         tenant = ["tenant_id"] if other.conjoined else []
-        target, columns, links = [other.table], [*tenant, column], [*tenant, "id"]
+        target, columns, links = list(other.location), [*tenant, column], [*tenant, "id"]
         moving = other.moving_column
         if (
             moving
@@ -181,6 +182,7 @@ def document_table(
         raise ConfigurationError("TimescaleDB cannot build the indexes of a hypertable concurrently")
     return SchemaPart(
         (*create, *index_statements(mapping, serializer)),
+        schema=mapping.schema,
         table=mapping.table,
         partition_owner=partitions.owner if partitions else PartitionOwner.STORE,
         refills={
@@ -226,7 +228,7 @@ async def open_table[T: Any](
 ) -> DocumentTable[T]:
     """Find the table, create or update it if the options allow, and check that it fits the mapping."""
     if options.auto_create is not AutoCreate.CREATE_ONLY or not await table_exists(
-        connection, options.schema, mapping.table
+        connection, mapping.schema, mapping.table
     ):
         tenants = await open_registry(connection, options, options.auto_create)
         parts = document_parts(registry, mapping, options, serializer, tenants)
@@ -239,12 +241,12 @@ async def open_table[T: Any](
         join pg_class c on c.oid = attrelid join pg_namespace n on n.oid = c.relnamespace
         where n.nspname = %s and c.relname = %s and c.relkind in ('r', 'p') and attnum > 0 and not attisdropped
     """
-    cursor = await connection.execute(query, (options.schema, mapping.table))
+    cursor = await connection.execute(query, mapping.location)
     rows = await cursor.fetchall()
     columns = {name: column_type for name, column_type, *_ in rows}
     if not columns:
         raise SchemaMismatchError(
-            f"schema {options.schema!r} has no table {mapping.table}; create it, or let PyMarten do so with"
+            f"schema {mapping.schema!r} has no table {mapping.table}; create it, or let PyMarten do so with"
             " StoreOptions(auto_create=AutoCreate.CREATE_OR_UPDATE)"
         )
     problems = list(_problems(mapping, columns))
@@ -254,13 +256,13 @@ async def open_table[T: Any](
             problems.append(f"{mapping.moving_column} is not in its primary key; see `Hypertable`")
         if problems:
             raise SchemaMismatchError(f"{mapping.table} does not fit {mapping.model.__name__}: {'; '.join(problems)}")
-        return DocumentTable(mapping, options.schema, columns)
+        return DocumentTable(mapping, columns)
     split = re.sub(r'^\w+ \(|\)$|"', "", rows[0][2] or "")
     if (split if split not in ("id", "tenant_id") else "") != (mapping.moving_column or ""):
         problems.append(f"it has {f'partitions by {split}' if split else 'no partitions'}; see `partition_by`")
     if problems:
         raise SchemaMismatchError(f"{mapping.table} does not fit {mapping.model.__name__}: {'; '.join(problems)}")
-    return DocumentTable(mapping, options.schema, columns)
+    return DocumentTable(mapping, columns)
 
 
 def _problems(mapping: DocumentMapping[Any], columns: dict[str, str]) -> list[str]:
@@ -299,9 +301,12 @@ class DocumentTable[T: Any]:
     """A table that exists, with the SQL to write to it. The SQL takes named parameters."""
 
     mapping: DocumentMapping[T]
-    schema: str
     columns: Mapping[str, str]
     """Those that the table has, with their types."""
+
+    @property
+    def schema(self) -> str:
+        return self.mapping.schema
 
     @property
     def name(self) -> str:
@@ -534,7 +539,7 @@ class DocumentTable[T: Any]:
     def refresh(self, serializer: JsonSerializer) -> sql.SQL:
         """Copies fields of some documents to their duplicated columns again."""
         changes = ", ".join(
-            f"{column} = {copy_sql(self.mapping, path, serializer, self.schema)}"
+            f"{column} = {copy_sql(self.mapping, path, serializer, self.mapping.functions_schema)}"
             for column, path in self.mapping.duplicated_columns.items()
         ).replace("%", "%%")
         tenant = "tenant_id = %(tenant)s and " if self.mapping.conjoined else ""

@@ -19,6 +19,7 @@ from pymarten import (
     StoreOptions,
     StreamAlreadyExistsError,
     StreamIdentity,
+    TenancyStyle,
     applies,
     fields,
 )
@@ -211,6 +212,47 @@ async def test_archived_events_are_masked(make_store: MakeStore, *, partitions: 
         assert await notes(live) == "***"
         [event] = await session.events.query_all_raw_events().only_archived().where(e.version == 1).to_list()
         assert (event.is_archived, event.headers) == (True, {"by": "me"})
+
+
+@baseline(
+    "masking_archived_events",
+    """
+    include_stream_by_key_reaches_an_archived_stream include_stream_by_key_with_a_filter_reaches_an_archived_stream
+    include_events_can_name_one_subjects_archived_events only_the_named_tenants_archived_stream_is_masked
+    a_skipped_event_on_a_stream_is_masked naming_a_stream_with_the_wrong_identity_type_is_still_refused
+    """,
+)
+@pytest.mark.parametrize("skipped", [False, True])
+async def test_masking_streams_of_tenants(make_store: MakeStore, *, skipped: bool) -> None:
+    e = fields(Event)
+    store = make_store(stream_identity=StreamIdentity.STRING, tenancy=TenancyStyle.CONJOINED)
+    store.events.add_masking_rule(Bumped, lambda _: Bumped(note="***"))
+    async with store:
+        for tenant in ("red", "blue"):
+            async with store.lightweight_session(tenant=tenant) as session:
+                for stream_id in ("a", "b"):
+                    session.events.start_stream(stream_id, Bumped(note="secret"), Bumped(note="secret"))
+                await session.save_changes()
+                if skipped:
+                    events = await session.events.query_all_raw_events().to_list()
+                    await store.mark_events_as_skipped([event.sequence for event in events], tenant=tenant)
+                else:
+                    session.events.archive_stream("a")
+                    session.events.archive_stream("b")
+                    await session.save_changes()
+
+        async def notes(tenant: str, stream_id: str) -> list[str]:
+            async with store.query_session(tenant=tenant) as session:
+                query = session.events.query_all_raw_events().include_archived().where(e.stream_id == stream_id)
+                return [event.data.note for event in await query.to_list() if isinstance(event.data, Bumped)]
+
+        assert await store.apply_event_data_masking(e.stream_id == "a", e.version == 1, tenant="red") == 1
+        assert await notes("red", "a") == ["***", "secret"]
+        assert await store.apply_event_data_masking(e.stream_id == "a", tenant="red") == 2
+        assert await notes("red", "a") == ["***", "***"]
+        assert [await notes("red", "b"), await notes("blue", "a")] == [["secret"] * 2] * 2
+        with pytest.raises((ConfigurationError, TypeError)):
+            await store.apply_event_data_masking(e.stream_id == uuid4(), tenant="red")
 
 
 @baseline(

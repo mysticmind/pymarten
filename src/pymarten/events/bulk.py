@@ -26,17 +26,10 @@ from pymarten.events.model import Event, NewEvent, StreamState
 from pymarten.events.notifications import notify_appended
 from pymarten.events.tag_storage import TagStore, hstore_text
 from pymarten.events.tags import text_of
+from pymarten.metadata import EVENT_METADATA
 from pymarten.naming import type_alias
 from pymarten.options import DEFAULT_TENANT, StreamIdentity, TagStorage
 from pymarten.schema.tenants import hold_tenant
-
-_METADATA = {
-    "causation_ids": "causation_id",
-    "correlation_ids": "correlation_id",
-    "headers": "headers",
-    "user_names": "user_name",
-}
-"""The optional columns, by the parameters of the append function that are for them."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -248,12 +241,13 @@ class BulkEvents:
         return self.connection.cursor().copy(query)
 
     async def _write_events(self, events: Sequence[Event[Any]]) -> None:
-        optional = [name for name in _METADATA if name in self.context.schema.append_parameters]
+        recorded = self.context.schema.append_parameters
+        optional = [column for parameter, column in EVENT_METADATA.values() if parameter in recorded]
         hstore = self.context.options.tag_storage is TagStorage.HSTORE and bool(self.context.tag_types)
         columns = [
             *("seq_id", "id", "stream_id", "version", "data", "bdata", "type", "timestamp", "tenant_id"),
-            *("is_archived", "is_skipped"),
-            *(_METADATA[name] for name in optional),
+            *("is_archived", "is_skipped", "mt_dotnet_type"),
+            *optional,
             *(["tags"] if hstore else []),
         ]
         dumps = self.context.serializer.dumps
@@ -261,13 +255,15 @@ class BulkEvents:
             for event in events:
                 place = (event.sequence, event.id, event.stream_id, event.version)
                 about = (event.type_name, event.timestamp, self.tenant, event.is_archived, event.is_skipped)
+                dotnet_type = self.context.registry.dotnet_type_of(type(event.data))
                 metadata = {
-                    "causation_ids": event.causation_id,
-                    "correlation_ids": event.correlation_id,
+                    "causation_id": event.causation_id,
+                    "correlation_id": event.correlation_id,
                     "headers": dumps(event.headers) if event.headers is not None else None,
-                    "user_names": event.user_name,
+                    "user_name": event.user_name,
                 }
-                row = [*place, *self.context.write_data(event.data), *about, *(metadata[name] for name in optional)]
+                row = [*place, *self.context.write_data(event.data), *about, dotnet_type]
+                row += [metadata[name] for name in optional]
                 if hstore:
                     types = self.context.tag_types
                     row.append(hstore_text({types.of(tag).suffix: text_of(tag) for tag in event.tags or ()}) or None)

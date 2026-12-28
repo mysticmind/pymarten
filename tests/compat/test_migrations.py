@@ -18,6 +18,7 @@ from pymarten import (
     DocumentSession,
     DocumentStore,
     Index,
+    Metadata,
     SchemaMismatchError,
     StoreOptions,
     StreamIdentity,
@@ -76,9 +77,12 @@ class OrderShipped(BaseModel):
 def new_store(conninfo: str, schema: str, setup: set[str]) -> DocumentStore:
     options = StoreOptions(
         schema=schema,
+        event_schema=f"{schema}_events" if "apart" in setup else None,
         stream_identity=StreamIdentity.STRING if "string_streams" in setup else StreamIdentity.GUID,
         tenancy=TenancyStyle.CONJOINED if "tenants" in setup else TenancyStyle.SINGLE,
-        event_metadata="event_metadata" in setup,
+        event_metadata=frozenset({Metadata.CORRELATION_ID, Metadata.CAUSATION_ID})
+        if "event_ids" in setup
+        else "event_metadata" in setup,
         row_level_security="secured" in setup,
     )
     store = DocumentStore(conninfo, options)
@@ -95,6 +99,7 @@ def new_store(conninfo: str, schema: str, setup: set[str]) -> DocumentStore:
     subclasses: dict[type[Crate], str | None] = {HeavyCrate: None, Special.GlassCrateV2x: None, SteelCrate: "steel"}
     store.documents.register(
         Crate,
+        schema=f"{schema}_crates" if "apart" in setup else None,
         soft_deleted="soft_deleted" in setup,
         concurrency=Concurrency.OPTIMISTIC
         if "optimistic" in setup
@@ -118,7 +123,9 @@ def new_store(conninfo: str, schema: str, setup: set[str]) -> DocumentStore:
 
 def neutral(value: object, schema: str) -> str:
     # .NET quotes "now()" in the default of one column, which makes it the time when the table was created.
-    return re.sub(r"^'\d{4}-.*'::", "'now'::", str(value).replace(schema, "schema"))
+    # Some schemas belong to a store whose schema has the start of their names.
+    start = re.sub("_(events|crates)$", "", schema)
+    return re.sub(r"^'\d{4}-.*'::", "'now'::", str(value).replace(start, "schema"))
 
 
 class Schemas:
@@ -213,6 +220,9 @@ CHANGES = [
     ("tenants other_setting", "tenants secured"),
     ("", "event_metadata"),
     ("event_metadata", ""),
+    ("", "event_ids"),
+    ("event_metadata", "event_ids tenants"),
+    ("only_events string_streams event_ids", "only_events string_streams event_metadata"),
     ("only_events string_streams", "string_streams event_metadata duplicated"),
 ]
 
@@ -250,6 +260,42 @@ async def test_neither_side_changes_the_type_of_stream_ids(schemas: Schemas, bef
             AutoCreate.ALL
         )
     assert (schemas.describe(schemas.ours), schemas.rows(schemas.ours)) == (description, rows)
+
+
+@pytest.mark.parametrize(
+    "settings",
+    [
+        "duplicated indexes numbered",
+        "tenants gin renamed_index event_metadata",
+        "string_streams soft_deleted metadata secured tenants",
+    ],
+)
+async def test_schemas_of_their_own(schemas: Schemas, settings: str) -> None:
+    """Events and documents of one type are apart from the rest."""
+    setup = {"apart", *settings.split()}
+    stores = {schema: new_store(schemas.conninfo, schema, setup) for schema in (schemas.theirs, schemas.ours)}
+    schemas.dotnet("migrate", schemas.theirs, setup)
+    await stores[schemas.ours].storage.apply_all_configured_changes_to_database()
+    for suffix in ("", "_events", "_crates"):
+        assert schemas.describe(schemas.ours + suffix) == schemas.describe(schemas.theirs + suffix), suffix
+    schemas.dotnet("assert_schema", schemas.ours, setup)
+    await stores[schemas.theirs].storage.assert_database_matches_configuration()
+
+    for schema, store in stores.items():
+        schemas.dotnet("fill", schema, setup)
+        tenant = "acme" if "tenants" in setup else None
+        async with store, store.lightweight_session(tenant=tenant) as session:
+            assert {crate.name for crate in await session.query(Crate).to_list()} == {"it's 100%", "empty"}
+            [stream] = await session.events.query_stream_states().to_list()
+            session.events.append(stream.id, OrderShipped(carrier="India Post"))
+            session.patch_where(Crate, fields(Crate).name == "empty").set(fields(Crate).name, "full")
+            await session.save_changes()
+            events = await session.events.fetch_stream(stream.id)
+            assert [event.version for event in events] == [1, 2, 3]
+    for suffix, tables in (("_events", 2), ("_crates", 1)):
+        rows = schemas.rows(schemas.ours + suffix)
+        assert rows == schemas.rows(schemas.theirs + suffix)
+        assert len(rows) == tables
 
 
 async def test_revisions_can_be_given_up(schemas: Schemas) -> None:

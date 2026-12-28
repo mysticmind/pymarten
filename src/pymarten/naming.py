@@ -13,6 +13,9 @@ from pymarten.options import Casing
 
 MAX_IDENTIFIER = 63
 
+type Location = tuple[str, str]
+"""The schema and the name of a table."""
+
 
 def _starts_word(previous: str, current: str, following: str) -> bool:
     # Marten treats digits and underscores like capitals: Order2Placed -> order_2_placed, but OrderV2 -> order_v2.

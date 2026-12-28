@@ -13,7 +13,7 @@ from psycopg import AsyncCursor, sql
 from pydantic import BaseModel
 
 from pymarten.documents.mapping import plain
-from pymarten.errors import StreamId
+from pymarten.errors import ConfigurationError, StreamId
 from pymarten.events.context import EventStoreContext
 from pymarten.events.model import Event
 from pymarten.events.tags import Tag, TagCondition, TagQuery, TagType, text_of
@@ -82,7 +82,8 @@ class TagStore:
         self._tenant = tenant_id
         self._hstore = context.options.tag_storage is TagStorage.HSTORE
         self._versions = context.table("mt_dcb_tag_version")
-        self._next = sql.SQL("nextval({})").format(sql.Literal(f"{context.options.schema}.mt_dcb_tag_version_sequence"))
+        sequence = f"{context.options.schema_of_events}.mt_dcb_tag_version_sequence"
+        self._next = sql.SQL("nextval({})").format(sql.Literal(sequence))
 
     def _own(self, alias: str) -> sql.Composable:
         return sql.SQL(f" and {alias}.tenant_id = %(tenant)s" if self._context.conjoined else "")
@@ -95,6 +96,10 @@ class TagStore:
         if condition.event_type is None:
             return []
         registry = self._context.registry
+        if issubclass(condition.event_type, BaseModel) and registry.sharing(condition.event_type):
+            raise ConfigurationError(
+                f"tags cannot be combined with {condition.event_type.__name__}, because other events have the same name"
+            )
         return registry.aliases_of((condition.event_type,)) or [registry.alias_for(condition.event_type)]
 
     # Reading

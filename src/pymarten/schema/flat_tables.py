@@ -50,7 +50,7 @@ def tenant_table(found: TenantTable, tenants: Mapping[str, str]) -> SchemaPart:
 
 
 def flat_table(table: sa.Table, hypertable: Hypertable | None = None) -> SchemaPart:
-    table = table.to_metadata(sa.MetaData(), schema=TEMPORARY)
+    schema, table = table.schema, table.to_metadata(sa.MetaData(), schema=TEMPORARY)
     if table.primary_key.name is None:
         # The name that .NET would give it, and uses.
         table.primary_key.name = f"pkey_{table.name}_{'_'.join(column.name for column in table.primary_key)}"
@@ -60,6 +60,7 @@ def flat_table(table: sa.Table, hypertable: Hypertable | None = None) -> SchemaP
     statements: list[sa.DDLElement] = [CreateTable(table), *map(CreateIndex, indexes)]
     return SchemaPart(
         tuple(str(statement.compile(dialect=dialect)) for statement in statements),
+        schema=schema,
         table=table.name,
         hypertable=(hypertable.field, hypertable) if hypertable else None,
         extensions=frozenset({"vector"} if any(isinstance(column.type, Vector) for column in table.columns) else ()),
@@ -73,7 +74,7 @@ async def open_flat_table(
     schema = table.schema or options.schema
     if options.auto_create is not AutoCreate.CREATE_ONLY or not await table_exists(connection, schema, table.name):
         await bring_up_to_date(
-            connection, schema, [flat_table(table, hypertable)], options.auto_create, options.schema_role
+            connection, options.schema, [flat_table(table, hypertable)], options.auto_create, options.schema_role
         )
     found = dict(await (await connection.execute(sql.SQL(_COLUMNS), (schema, table.name))).fetchall())
     if not found:

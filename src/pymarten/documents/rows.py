@@ -11,18 +11,25 @@ from pydantic import BaseModel, RootModel, TypeAdapter
 
 from pymarten.documents.query import Reader
 from pymarten.errors import ConfigurationError
+from pymarten.events.model import Event, StreamState
 
 type _Read = Callable[[tuple[Any, ...]], Any]
 
 
+_EVENT_TABLES: dict[type, str] = {Event: "mt_events", StreamState: "mt_streams"}
+
+
 async def with_tables(reader: Reader, query: Template) -> Template:
-    """Replace the document types in SQL of the user by their tables."""
+    """Replace the document types in SQL of the user by their tables, and `Event` and `StreamState` as well."""
     parts: list[str | Interpolation[Any]] = []
     for part in query:
         if isinstance(part, str):
             parts.append(part)
         elif isinstance(part.value, Template):
             parts.append(Interpolation(await with_tables(reader, part.value), part.expression, None, part.format_spec))
+        elif isinstance(part.value, type) and part.value in _EVENT_TABLES and not part.format_spec:
+            table_name = sql.Identifier(reader.storage.options.schema_of_events, _EVENT_TABLES[part.value])
+            parts.append(Interpolation(table_name, part.expression, None, "i"))
         elif is_model(part.value) and not part.format_spec:
             table = await reader.table(part.value)
             parts.append(Interpolation(sql.Identifier(table.schema, table.mapping.table), part.expression, None, "i"))

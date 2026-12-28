@@ -174,6 +174,10 @@ async def fetch(store: DocumentStore, stream_id: StreamId, tenant: str | None = 
         return await session.events.fetch_stream(stream_id)
 
 
+@pytest.mark.baseline(
+    "EventSourcingTests.stream_compacting.end_to_end_guid_identification_at_latest",
+    "EventSourcingTests.stream_compacting.end_to_end_string_identification_at_latest",
+)
 @pytest.mark.parametrize("identity", StreamIdentity)
 @ports(
     "compacting_at_the_latest_leaves_a_single_compacted_event",
@@ -216,6 +220,9 @@ async def test_compacting_a_whole_stream(stores: Stores, identity: StreamIdentit
         assert (event.version, event.data.snapshot.total) == (10, 300)
 
 
+@pytest.mark.baseline(
+    "EventSourcingTests.stream_compacting.end_to_end_guid_identification_at_specified_version",
+)
 @ports(
     "compacting_at_a_version_keeps_the_events_after_it",
     "compacting_at_a_version_still_aggregates_to_the_whole_stream",
@@ -370,6 +377,11 @@ async def test_an_async_snapshot(stores: Stores) -> None:
         await check()
 
 
+@pytest.mark.baseline(
+    "EventSourcingTests.stream_compacting_and_async_shards.another_aggregates_async_projection_of_the_stream_still_blocks_compaction",
+    "EventSourcingTests.stream_compacting_and_async_shards.the_compacted_aggregates_own_async_projection_being_behind_does_not_block_compaction",
+    "EventSourcingTests.stream_compacting_and_async_shards.compaction_proceeds_once_every_shard_has_processed_the_events",
+)
 async def test_projections_that_have_not_seen_the_events(stores: Stores) -> None:
     async with stores() as store:
         store.projections.snapshot(Meter, ASYNC)

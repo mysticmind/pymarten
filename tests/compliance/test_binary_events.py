@@ -151,6 +151,25 @@ async def test_events_that_become_binary_later(conninfo: str, store: DocumentSto
         await fetch(store, stream_id)
 
 
+@pytest.mark.baseline(
+    "EventSourcingTests.choosing_what_a_rewrite_touches."
+    "only_events_still_stored_as_json_are_read_when_the_serializer_never_writes_the_same_bytes_twice"
+)
+async def test_only_events_that_are_still_json(conninfo: str, store: DocumentStore) -> None:
+    class Salted(Gzip):
+        def serialize(self, data: BaseModel) -> bytes:
+            return super().serialize(data) + gzip.compress(b" " * self.written)
+
+    stream_id = await append(store, BURST, BURST)
+    async with DocumentStore(conninfo, StoreOptions()) as later:
+        later.events.use_binary_serializer(TelemetryBurst, Salted())
+        for expected in 2, 0:
+            result = await later.rewrite_stored_events(TelemetryBurst, only_json=True)
+            assert (result.visited, result.rewritten) == (expected, expected)
+        assert (await later.rewrite_stored_events(TelemetryBurst)).rewritten == 2
+        assert [event.data for event in await fetch(later, stream_id)] == [BURST, BURST]
+
+
 async def test_upcasting_binary_events(conninfo: str, store: DocumentStore) -> None:
     store.events.use_binary_serializer(TelemetryBurst, Gzip())
     stream_id = await append(store, BURST)

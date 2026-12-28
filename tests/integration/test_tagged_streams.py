@@ -227,6 +227,7 @@ async def test_removed_events_take_their_tags_along(ledgers: Ledgers, how: str) 
     f"{TOMBSTONES}.a_boundary_over_another_tag_value_is_not_disturbed",
     f"{TOMBSTONES}.under_conjoined_tenancy_only_the_tombstoned_tenant_moves",
     f"{TOMBSTONES}.tombstoning_an_untagged_stream_still_works",
+    "EventSourcingTests.dcb_boundary_regressions.deleting_a_stream_in_one_tenant_leaves_the_other_tenant_alone",
 )
 @pytest.mark.parametrize("read", ["ledger", "auditor", "another", "another tenant"])
 async def test_a_tombstone_conflicts_with_what_was_read(ledgers: Ledgers, read: str) -> None:

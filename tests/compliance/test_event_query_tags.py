@@ -77,6 +77,15 @@ async def port(marten_databases: MartenDatabases, request: pytest.FixtureRequest
         yield Port(store)
 
 
+@pytest.mark.baseline(
+    "EventSourcingTests.event_query_tag_values_tests.tag_values_filter_in_both_storage_modes",
+    "EventSourcingTests.event_query_tag_values_tests.tag_values_match_a_value_regardless_of_casing",
+    "EventSourcingTests.event_query_tag_values_tests.query_by_tags_accepts_either_spelling_of_the_name",
+    "EventSourcingTests.event_query_tag_values_tests.query_by_tags_matches_a_value_regardless_of_casing",
+    "EventSourcingTests.event_query_tag_conditions_hstore_tests.tag_conditions_filter_by_hstore_containment",
+    "EventSourcingTests.event_query_tag_conditions_hstore_tests.a_condition_scoped_to_an_event_type_narrows_the_unscoped_match",
+    "EventSourcingTests.event_query_tag_conditions_hstore_tests.tag_conditions_and_compose_with_the_other_filters",
+)
 @ports(
     SUITE,
     "filters_by_tag_conditions",
@@ -120,6 +129,9 @@ async def test_one_tag(port: Port) -> None:
         assert await port.find(nothing) == []
 
 
+@pytest.mark.baseline(
+    "EventSourcingTests.event_query_tag_values_tests.multiple_tag_values_and_together",
+)
 @ports(SUITE, "overlapping_tag_conditions_do_not_duplicate_events", "multiple_tag_entries_are_combined_with_and")
 async def test_several_tags(port: Port) -> None:
     manifest, shipper = ManifestId(uuid4()), ShipperCode("acme")
@@ -146,6 +158,9 @@ async def test_pages(port: Port) -> None:
     assert [event.sequence for page in pages for event in page.items] == expected
 
 
+@pytest.mark.baseline(
+    "EventSourcingTests.event_query_tag_values_tests.query_by_tags_refuses_an_unregistered_name",
+)
 @ports(SUITE, "an_unregistered_tag_name_is_refused")
 async def test_mistakes(port: Port) -> None:
     with pytest.raises(ConfigurationError, match=r"'no_such_tag' is not a registered tag.*ManifestId, ShipperCode"):

@@ -81,7 +81,7 @@ if TYPE_CHECKING:
     from pymarten.session import DocumentSession, QuerySession
 
 type StreamReference = StreamId | int | RootModel[Any]
-"""The id of a stream, or a natural key of the aggregate."""
+"""The id of a stream, maybe as the type that ids of the aggregate have, or a natural key of the aggregate."""
 
 _LOCK_TIMEOUT = "30s"
 _EMPTY = UUID(int=0)
@@ -228,27 +228,52 @@ class QueryEventStore:
     async def aggregate_stream[T: BaseModel](
         self,
         aggregate_type: type[T],
-        stream_id: StreamId,
+        stream_id: StreamReference,
+        *,
+        version: int | None = None,
+        timestamp: datetime | None = None,
+        state: T | None = None,
+        from_version: int | None = None,
+    ) -> T | None:
+        """Build an aggregate from the stream's events, optionally as it was at a version or time.
+
+        The result is `None` if the stream has not reached that version. To go on from an earlier `state`, give the
+        first version that is not part of it as `from_version`. That state may be changed. If there are no such events,
+        it is the result.
+        """
+        if (home := self._home_of(aggregate_type)) is not self:
+            return await home.aggregate_stream(
+                aggregate_type, stream_id, version=version, timestamp=timestamp, state=state, from_version=from_version
+            )
+        aggregator = self._aggregator(aggregate_type)  # This also makes its events known.
+        own_id = self._check_identity(self._own_id(aggregate_type, stream_id))
+        events = await self.fetch_stream(own_id, version=version, timestamp=timestamp, from_version=from_version)
+        if events and version is not None and version > events[-1].version:
+            return None
+        return await aggregator.fold(self._session, events, state)
+
+    async def aggregate_stream_to_last_known[T: BaseModel](
+        self,
+        aggregate_type: type[T],
+        stream_id: StreamReference,
         *,
         version: int | None = None,
         timestamp: datetime | None = None,
     ) -> T | None:
-        """Build an aggregate from the stream's events, optionally as it was at a version or time."""
-        if (home := self._home_of(aggregate_type)) is not self:
-            return await home.aggregate_stream(aggregate_type, stream_id, version=version, timestamp=timestamp)
-        aggregator = self._aggregator(aggregate_type)
-        return await aggregator.fold(
-            self._session, await self.fetch_stream(stream_id, version=version, timestamp=timestamp)
-        )
+        """Build an aggregate as it was before its events deleted it, optionally up to a version or time.
 
-    async def aggregate_stream_to_last_known[T: BaseModel](
-        self, aggregate_type: type[T], stream_id: StreamId
-    ) -> T | None:
-        """Build an aggregate as it was before its events deleted it."""
+        Like `aggregate_stream`, this is `None` if the stream has not reached that version.
+        """
         if (home := self._home_of(aggregate_type)) is not self:
-            return await home.aggregate_stream_to_last_known(aggregate_type, stream_id)
-        aggregator = self._aggregator(aggregate_type)
-        return await aggregator.fold_to_last_known(self._session, await self.fetch_stream(stream_id))
+            return await home.aggregate_stream_to_last_known(
+                aggregate_type, stream_id, version=version, timestamp=timestamp
+            )
+        aggregator = self._aggregator(aggregate_type)  # This also makes its events known.
+        own_id = self._check_identity(self._own_id(aggregate_type, stream_id))
+        events = await self.fetch_stream(own_id, version=version, timestamp=timestamp)
+        if events and version is not None and version > events[-1].version:
+            return None
+        return await aggregator.fold_to_last_known(self._session, events)
 
     async def fetch_document_events(
         self,
@@ -402,11 +427,19 @@ class QueryEventStore:
         # First, because this checks the type.
         key = self._source(aggregate_type).natural_keys.lookups.get(type(reference))
         if key is None:
-            return FoundStream(self._check_identity(reference), None)
+            return FoundStream(self._check_identity(self._own_id(aggregate_type, reference)), None)
         await self._context.prepare()
         await open_lookups(self._context, self._reader.storage)
         async with self._connection() as connection:
             return await KeyLookup(self._context, key).find(connection, self._tenant_id, plain(reference))
+
+    def _own_id(self, aggregate_type: type[BaseModel], reference: StreamReference) -> StreamReference:
+        """The id of a stream, also if it is given as the type that ids of the aggregate have."""
+        if isinstance(reference, RootModel):
+            source = self._source(aggregate_type)
+            if type(reference) is self._context.projections.typed_id_of(source):
+                return plain(reference)  # type: ignore[no-any-return]
+        return reference
 
     async def _still_has_key(
         self, aggregate_type: type[BaseModel], reference: StreamReference, found: FoundStream, reached: int | None
@@ -729,7 +762,7 @@ class EventStore(QueryEventStore):
     async def compact_stream[T: BaseModel](
         self,
         aggregate_type: type[T],
-        stream_id: StreamId,
+        stream_id: StreamReference,
         *,
         version: int | None = None,
         timestamp: datetime | None = None,
@@ -749,7 +782,7 @@ class EventStore(QueryEventStore):
         events. Those that only a .NET application knows are not checked. To read the stream, such an application needs
         ``opts.Events.AddEventType<Compacted<Order>>()``.
         """
-        self._check_writable(stream_id)
+        stream_id = self._check_writable(self._own_id(aggregate_type, stream_id))
         if self._is_global(aggregate_type):
             return await self._home.compact_stream(
                 aggregate_type, stream_id, version=version, timestamp=timestamp, archive=archive
@@ -836,12 +869,19 @@ class EventStore(QueryEventStore):
         home._pending[before:] = sorted(home._pending[before:], key=lambda stream: places[stream.id])
         return streams
 
-    async def project_latest[T: BaseModel](self, aggregate_type: type[T], stream_id: StreamId) -> T | None:
-        """The aggregate as it will be once this session is saved."""
-        self._check_identity(stream_id)
+    async def project_latest[T: BaseModel](self, aggregate_type: type[T], stream_id: StreamReference) -> T | None:
+        """The aggregate as it will be once this session is saved. A `NaturalKey` finds a stream that has it already.
+
+        If it takes metadata from its events, and that has to match as well, use `project_latest_for_commit`.
+        """
         if self._is_global(aggregate_type):
-            self._share(stream_id)
-            return await self._home.project_latest(aggregate_type, stream_id)
+            if (shared := await self._home._find_stream(aggregate_type, stream_id)) is None:
+                return None
+            self._share(shared.id)
+            return await self._home.project_latest(aggregate_type, shared.id)
+        if (found := await self._find_stream(aggregate_type, stream_id)) is None:
+            return None
+        stream_id = found.id
         pending = [event for stream in self._pending if stream.id == stream_id for event in stream.events]
         if not pending:
             return await self.fetch_latest(aggregate_type, stream_id)
@@ -853,6 +893,56 @@ class EventStore(QueryEventStore):
             for i, event in enumerate(pending, 1)
         ]
         return await self._aggregator(aggregate_type).fold(self._session, self._with_origins(events), current)
+
+    async def project_latest_for_commit[T: BaseModel](
+        self, aggregate_type: type[T], stream_id: StreamReference
+    ) -> T | None:
+        """The aggregate exactly as the save will leave it, for a response or a document that has to match it::
+
+            stream = await session.events.fetch_for_writing(Order, order_id)
+            stream.append(OrderShipped())
+            order = await session.events.project_latest_for_commit(Order, order_id)
+            session.store(Receipt(id=order_id, order_version=order.version))
+            await session.save_changes()
+
+        The pending events keep the user name, correlation id, causation id and headers that the session has now. What
+        it does not have yet can still be added until it is saved. Events that are appended later are not part of the
+        result.
+
+        The version must be known, so fetch the stream for writing, or start it. If another save changes it first, that
+        of this session fails with `ConcurrencyError`, and so does this, if it is already the case.
+        """
+        stream_id = self._check_identity(self._own_id(aggregate_type, stream_id))
+        if self._is_global(aggregate_type):
+            self._share(stream_id)
+            return await self._home.project_latest_for_commit(aggregate_type, stream_id)
+        streams = [stream for stream in self._pending if stream.id == stream_id and stream.events]
+        if any(stream.expected_version is None and not stream.is_new for stream in streams):
+            raise ConfigurationError(
+                f"it is not known which version stream {str(stream_id)!r} will have when this is saved; append to it"
+                " with fetch_for_writing(), or start it with start_stream()"
+            )
+        if streams:
+            row = await self._fetch_stream_row(stream_id)
+            version = row["version"] if row else 0
+            for stream in streams:
+                if stream.is_new and row is not None:
+                    raise StreamAlreadyExistsError(stream_id)
+                if stream.expected_version not in (None, version):
+                    raise StreamVersionError(stream_id, stream.expected_version, version)
+        for stream in streams:
+            stream.events[:] = [self._with_metadata(event) for event in stream.events]
+        return await self.project_latest(aggregate_type, stream_id)
+
+    def _with_metadata(self, event: NewEvent[Any]) -> NewEvent[Any]:
+        metadata = self._metadata
+        return replace(
+            event,
+            correlation_id=event.correlation_id or metadata.correlation_id,
+            causation_id=event.causation_id or metadata.causation_id,
+            user_name=event.user_name or metadata.last_modified_by,
+            headers={**metadata.headers, **event.headers},
+        )
 
     async def fetch_for_exclusive_writing[T: BaseModel](
         self, aggregate_type: type[T], stream_id: StreamReference
@@ -1263,7 +1353,8 @@ class EventStore(QueryEventStore):
             await cursor.execute(query, {"id": stream_id, "tenant": self._tenant_id})
 
     def _as_event(self, stream_id: StreamId, event: NewEvent[Any], version: int, sequence: int) -> Event[Any]:
-        metadata = self._metadata
+        # Only what is recorded, or an inline projection would know more than it does when it is rebuilt.
+        event, recorded = self._with_metadata(event), self._context.schema.append_parameters
         return Event(
             id=event.id,
             sequence=sequence,
@@ -1273,10 +1364,10 @@ class EventStore(QueryEventStore):
             data=event.data,
             timestamp=event.timestamp or self._context.options.clock(),
             tenant_id=self._tenant_id,
-            correlation_id=event.correlation_id or metadata.correlation_id,
-            causation_id=event.causation_id or metadata.causation_id,
-            user_name=event.user_name or metadata.last_modified_by,
-            headers={**metadata.headers, **event.headers} or None,
+            correlation_id=event.correlation_id if "correlation_ids" in recorded else None,
+            causation_id=event.causation_id if "causation_ids" in recorded else None,
+            user_name=event.user_name if "user_names" in recorded else None,
+            headers=(event.headers or None) if "headers" in recorded else None,
             tags=tuple(event.tags),
         )
 
@@ -1347,7 +1438,6 @@ class EventStore(QueryEventStore):
         if reuses_ids and (appended := await self._append_beside_archived(cursor, stream)):
             return appended[-1].version, [event.sequence for event in appended]
         events, metadata = stream.events, self._metadata
-        empty = [None] * len(events)
         contents = [self._context.write_data(event.data) for event in events]
         arguments: dict[str, tuple[str, object]] = {
             "stream": (self._context.options.stream_identity.value, stream.id),
@@ -1355,8 +1445,11 @@ class EventStore(QueryEventStore):
             "tenantid": ("varchar", self._tenant_id),
             "event_ids": ("uuid[]", [event.id for event in events]),
             "event_types": ("varchar[]", [self._context.registry.alias_for(type(event.data)) for event in events]),
-            # .NET falls back to this only for event types it has not registered.
-            "dotnet_types": ("varchar[]", empty),
+            # .NET only looks at this for events that it has not registered, or whose name is that of others too.
+            "dotnet_types": (
+                "varchar[]",
+                [self._context.registry.dotnet_type_of(type(event.data)) for event in events],
+            ),
             "bodies": ("jsonb[]", [text for text, _ in contents]),
             "bdatas": ("bytea[]", [binary for _, binary in contents]),
             "causation_ids": ("varchar[]", [event.causation_id or metadata.causation_id for event in events]),

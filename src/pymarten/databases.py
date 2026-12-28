@@ -162,7 +162,7 @@ class MultiDatabaseStore:
         if (found := await pool.locate(tenant)) is not None:
             async with await OwnConnection.connect(found.conninfo) as connection:
                 await lock_schema(connection)
-                await delete_tenant(connection, self.options, tenant)
+                await delete_tenant(connection, self.options, self.documents.schemas, tenant)
             self._provided.discard((found.identifier, tenant))
         await pool.forget(tenant)
 

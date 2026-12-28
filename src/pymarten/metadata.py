@@ -54,3 +54,11 @@ OPTIONAL_METADATA = frozenset(
     }
 )
 """What is recorded only for the types that ask for it."""
+
+EVENT_METADATA = {
+    Metadata.CAUSATION_ID: ("causation_ids", "causation_id"),
+    Metadata.CORRELATION_ID: ("correlation_ids", "correlation_id"),
+    Metadata.HEADERS: ("headers", "headers"),
+    Metadata.LAST_MODIFIED_BY: ("user_names", "user_name"),
+}
+"""What can be recorded about events, with the parameter of the append function and the column, in their order."""

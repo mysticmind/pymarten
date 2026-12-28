@@ -4,6 +4,7 @@ import re
 import unicodedata
 from collections import defaultdict
 from collections.abc import Collection, Iterable, Mapping, Sequence
+from dataclasses import replace
 from typing import Any
 from uuid import UUID
 
@@ -11,7 +12,7 @@ from psycopg import AsyncConnection, sql
 
 from pymarten.errors import NO_PARTITION, ConfigurationError, SchemaMismatchError, UnknownTenantError
 from pymarten.events.base import parse_shard_name
-from pymarten.naming import MAX_IDENTIFIER
+from pymarten.naming import MAX_IDENTIFIER, Location
 from pymarten.options import DEFAULT_TENANT, AutoCreate, StoreOptions
 from pymarten.partitioning import ManagedTenantPartitions, TenantTable
 from pymarten.row_security import access_of, apply_access, settings_in_use
@@ -32,10 +33,18 @@ _TABLE = SchemaPart(
 )
 
 _PARTITIONS = """
-select p.relname, c.relname, pg_get_expr(c.relpartbound, c.oid) from pg_inherits
-join pg_class c on c.oid = inhrelid join pg_class p on p.oid = inhparent
-where p.relnamespace = (select oid from pg_namespace where nspname = %s) and p.relname = any(%s)
+select n.nspname, p.relname, c.relname, pg_get_expr(c.relpartbound, c.oid) from pg_inherits
+join pg_class c on c.oid = inhrelid join pg_class p on p.oid = inhparent join pg_namespace n on n.oid = p.relnamespace
+where (n.nspname, p.relname) in (select * from unnest(%s::text[], %s::text[]))
 """
+
+
+async def _partitions(
+    connection: AsyncConnection[Any], tables: Collection[Location]
+) -> list[tuple[str, str, str, str]]:
+    """Those of some tables: the schema, the name of the table, that of the partition, and what belongs there."""
+    schemas, names = [schema for schema, _ in tables], [name for _, name in tables]
+    return await (await connection.execute(_PARTITIONS, (schemas, names))).fetchall()
 
 
 def partition_name(suffix: str) -> str:
@@ -88,7 +97,9 @@ async def open_registry(
 ) -> dict[str, str]:
     """Create the table if that is allowed, and read it."""
     for schema, part in tenant_registry(options).items():
-        await bring_up_to_date(connection, schema, [part], auto_create, options.schema_role)
+        await bring_up_to_date(
+            connection, options.schema, [replace(part, schema=schema)], auto_create, options.schema_role
+        )
     return await registered_tenants(connection, options)
 
 
@@ -150,22 +161,23 @@ async def check_can_partition(connection: AsyncConnection[Any], options: StoreOp
     """
     if not options.partition_events_by_tenant:
         return
-    rows = await (await connection.execute(query, (options.schema, list(EVENT_TABLES), BY_TENANT))).fetchall()
+    rows = await (await connection.execute(query, (options.schema_of_events, list(EVENT_TABLES), BY_TENANT))).fetchall()
     if rows:
         raise SchemaMismatchError(
-            f"{' and '.join(name for (name,) in rows)} in schema {options.schema!r} cannot be split by tenant, because"
-            " each tenant has its own sequence then; copy the events into a new event store"
+            f"{' and '.join(name for (name,) in rows)} in schema {options.schema_of_events!r} cannot be split by"
+            " tenant, because each tenant has its own sequence then; copy the events into a new event store"
         )
 
 
 async def register_tenants(
-    connection: AsyncConnection[Any], options: StoreOptions, tenants: Mapping[str, str], tables: Sequence[str]
+    connection: AsyncConnection[Any], options: StoreOptions, tenants: Mapping[str, str], tables: Sequence[Location]
 ) -> None:
     """Note new tenants. Those that are there stay where they are."""
     # The partition of a tenant that was removed may still be meant for it, if others share it.
-    rows = await (await connection.execute(_PARTITIONS, (options.schema, list(tables)))).fetchall()
     present = {
-        value: partition.removeprefix(f"{table}_") for table, partition, bound in rows for value in listed_values(bound)
+        value: partition.removeprefix(f"{table}_")
+        for _, table, partition, bound in await _partitions(connection, tables)
+        for value in listed_values(bound)
     }
     for schema in tenant_registry(options):
         query = sql.SQL("insert into {} (partition_value, partition_suffix) values (%s, %s) on conflict do nothing")
@@ -177,7 +189,7 @@ async def register_tenants(
 
 
 async def drop_partitions(
-    connection: AsyncConnection[Any], options: StoreOptions, suffixes: Collection[str], tables: Sequence[str]
+    connection: AsyncConnection[Any], options: StoreOptions, suffixes: Collection[str], tables: Sequence[Location]
 ) -> None:
     """Remove partitions with all that is in them, and their tenants. Tables that refer to others come first."""
     names = set(map(partition_name, suffixes))
@@ -187,15 +199,15 @@ async def drop_partitions(
     if options.partition_events_by_tenant:
         # What belongs to events has no partitions, but can refer to them.
         for table in tables:
-            if table not in EVENT_TABLES and not table.startswith("mt_doc_"):
-                await _delete_rows(connection, options, table, gone)
-    found: dict[str, list[str]] = defaultdict(list)
-    for table, partition, _ in await (await connection.execute(_PARTITIONS, (options.schema, list(tables)))).fetchall():
-        if partition.removeprefix(f"{table}_") in names:
-            found[table].append(partition)
+            if table[1] not in EVENT_TABLES and not table[1].startswith("mt_doc_"):
+                await _delete_rows(connection, table, gone)
+    found: dict[Location, list[str]] = defaultdict(list)
+    for schema, name, partition, _ in await _partitions(connection, tables):
+        if partition.removeprefix(f"{name}_") in names:
+            found[schema, name].append(partition)
     for table in tables:
         for partition in found[table]:
-            own, parent = (sql.Identifier(options.schema, name) for name in (partition, table))
+            own, parent = sql.Identifier(table[0], partition), sql.Identifier(*table)
             # A table can refer to itself. PostgreSQL would not let go of the partition then.
             await connection.execute(sql.SQL("delete from {}").format(own))
             await connection.execute(sql.SQL("alter table {} detach partition {}").format(parent, own))
@@ -208,20 +220,18 @@ async def drop_partitions(
     if options.partition_events_by_tenant:
         await _forget_progress(connection, options, gone)
         for suffix in {registered[tenant] for tenant in gone}:
-            sequence = sql.Identifier(options.schema, tenant_sequence(suffix))
+            sequence = sql.Identifier(options.schema_of_events, tenant_sequence(suffix))
             await connection.execute(sql.SQL("drop sequence if exists {}").format(sequence))
 
 
-async def _delete_rows(
-    connection: AsyncConnection[Any], options: StoreOptions, table: str, tenants: Collection[str]
-) -> None:
-    query = sql.SQL("delete from {} where tenant_id = any(%s)").format(sql.Identifier(options.schema, table))
+async def _delete_rows(connection: AsyncConnection[Any], table: Location, tenants: Collection[str]) -> None:
+    query = sql.SQL("delete from {} where tenant_id = any(%s)").format(sql.Identifier(*table))
     await connection.execute(query, (list(tenants),))
 
 
 async def _forget_progress(connection: AsyncConnection[Any], options: StoreOptions, tenants: Collection[str]) -> None:
     """Delete how far projections have come for tenants, whose events would start from 1 again."""
-    table = sql.Identifier(options.schema, "mt_event_progression")
+    table = sql.Identifier(options.schema_of_events, "mt_event_progression")
     found = await connection.execute("select to_regclass(%s) is null", (table.as_string(connection),))
     if await found.fetchone() == (True,):
         return
@@ -231,25 +241,29 @@ async def _forget_progress(connection: AsyncConnection[Any], options: StoreOptio
 
 
 _TENANT_TABLES = r"""
-select c.oid::bigint, c.relname, array(
+select c.oid::bigint, c.relnamespace::regnamespace::name::text, c.relname, array(
     select confrelid::bigint from pg_constraint where conrelid = c.oid and contype = 'f' and confrelid <> c.oid
 )
 from pg_class c join pg_attribute a on a.attrelid = c.oid
-where c.relnamespace = (select oid from pg_namespace where nspname = %s) and c.relkind in ('r', 'p')
+where c.relnamespace in (select oid from pg_namespace where nspname = any(%s)) and c.relkind in ('r', 'p')
 and not c.relispartition and c.relname like 'mt\_%%' and a.attname = 'tenant_id' and not a.attisdropped
 order by 1
 """
 _NOT_OF_TENANTS = {"mt_tenant_databases"}
 
 
-async def tables_of_tenants(connection: AsyncConnection[Any], options: StoreOptions) -> list[str]:
+async def tables_of_tenants(
+    connection: AsyncConnection[Any], options: StoreOptions, schemas: Collection[str]
+) -> list[Location]:
     """The tables with rows of tenants. Those that refer to others come first."""
-    rows = await (await connection.execute(_TENANT_TABLES, (options.schema,))).fetchall()
-    waiting = {oid: (name, set(targets)) for oid, name, targets in rows if name not in _NOT_OF_TENANTS}
+    rows = await (await connection.execute(_TENANT_TABLES, (list(schemas),))).fetchall()
+    waiting = {
+        oid: ((schema, name), set(targets)) for oid, schema, name, targets in rows if name not in _NOT_OF_TENANTS
+    }
     names = [found.table.name for found in options.schema_objects if isinstance(found, TenantTable)]
     query = "select tablename from pg_tables where schemaname = %s and tablename = any(%s) order by 1"
     own = await (await connection.execute(query, (options.schema, names))).fetchall()
-    ordered = [name for (name,) in own]
+    ordered = [(options.schema, name) for (name,) in own]
     while waiting:
         needed = set().union(*(targets for _, targets in waiting.values()))
         # If all are needed, some refer to each other. No order is right for these.
@@ -258,20 +272,22 @@ async def tables_of_tenants(connection: AsyncConnection[Any], options: StoreOpti
     return ordered
 
 
-async def delete_tenant(connection: AsyncConnection[Any], options: StoreOptions, tenant: str) -> list[str]:
+async def delete_tenant(
+    connection: AsyncConnection[Any], options: StoreOptions, schemas: Collection[str], tenant: str
+) -> list[Location]:
     """Delete all that a tenant has, and its partition if no other tenant shares that. Returns the tables."""
-    tables = await tables_of_tenants(connection, options)
+    tables = await tables_of_tenants(connection, options, schemas)
     tenants = await registered_tenants(connection, options)
     if (suffix := tenants.pop(tenant, None)) is not None:
         await _take_tenants(connection, options, [tenant])
         if partition_name(suffix) not in set(map(partition_name, tenants.values())):
             await drop_partitions(connection, options, [suffix], tables)
         for schema in tenant_registry(options):
-            table = sql.Identifier(schema, TENANTS_TABLE)
-            await connection.execute(sql.SQL("delete from {} where partition_value = %s").format(table), (tenant,))
-    await apply_access(connection, access_of(await settings_in_use(connection, options.schema), (tenant,)))
-    for name in tables:
-        await _delete_rows(connection, options, name, [tenant])
+            query = sql.SQL("delete from {} where partition_value = %s").format(sql.Identifier(schema, TENANTS_TABLE))
+            await connection.execute(query, (tenant,))
+    await apply_access(connection, access_of(await settings_in_use(connection, schemas), (tenant,)))
+    for table in tables:
+        await _delete_rows(connection, table, [tenant])
     if options.partition_events_by_tenant and tables:
         await _forget_progress(connection, options, [tenant])
     return tables

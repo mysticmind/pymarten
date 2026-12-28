@@ -57,15 +57,15 @@ from collections.abc import Awaitable, Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass, replace
 from functools import cache, partial
 from types import NoneType
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, get_origin
 
 from pydantic import BaseModel, ValidationError
 
 from pymarten.documents.mapping import as_declared, plain
 from pymarten.errors import ConfigurationError
-from pymarten.events.explicit import ExplicitCode, Outcome, code_of_model
+from pymarten.events.explicit import Annotate, ExplicitCode, Outcome, code_of_model
 from pymarten.events.model import Compacted, Event, References, blame, label
-from pymarten.events.signatures import Signature, signature_of
+from pymarten.events.signatures import Signature, members_of_union, signature_of
 
 if TYPE_CHECKING:
     from pymarten.session import QuerySession
@@ -97,6 +97,29 @@ class _Handler:
 
 
 type _Handlers = dict[type, _Handler]
+
+
+def _can_be(annotation: Any, aggregate_type: type[BaseModel]) -> bool:  # noqa: ANN401
+    """Whether an annotation can stand for the aggregate, perhaps as a base class or a type variable."""
+    kind = get_origin(annotation) or annotation
+    return not isinstance(kind, type) or issubclass(kind, aggregate_type) or issubclass(aggregate_type, kind)
+
+
+def _check(signature: Signature, aggregate_type: type[BaseModel], *, decides: bool = False) -> Signature:
+    """Refuse a method that cannot do what it is for. Those that decide about deletion return a `bool`."""
+    where, name = signature.where, aggregate_type.__name__
+    if signature.is_async:
+        raise ConfigurationError(f"{where} cannot be async: use evolve_async() or enrich_with() to look something up")
+    for annotation in signature.extra_types:
+        if not any(_can_be(option, aggregate_type) for option in members_of_union(annotation)):
+            raise ConfigurationError(
+                f"{where} receives the {name} after the event, not {inspect.formatannotation(annotation)}"
+            )
+    returned = [option for option in members_of_union(signature.returns) if option is not NoneType]
+    if not all(option in (bool, Any) if decides else _can_be(option, aggregate_type) for option in returned):
+        expected = "a bool" if decides else f"the {name} or nothing"
+        raise ConfigurationError(f"{where} must return {expected}, not {inspect.formatannotation(signature.returns)}")
+    return signature
 
 
 def _register(handlers: _Handlers, signature: Signature, call: Callable[..., Any], owner: type) -> None:
@@ -135,6 +158,7 @@ class Aggregator[T: BaseModel]:
         code: ExplicitCode | None = None,
         enrich: Enrichment | None = None,
         enriched_types: Sequence[type] = (),
+        annotate: Annotate | None = None,
     ) -> None:
         self._type = aggregate_type
         self.compacted: type[BaseModel] = Compacted[aggregate_type]  # type: ignore[valid-type]
@@ -145,6 +169,8 @@ class Aggregator[T: BaseModel]:
         self._enrich = enrich
         self._enriched_types = tuple(enriched_types)
         """The types of events that refer to other documents. They matter even if nothing else handles them."""
+        self._annotate = annotate
+        """Called after each event by the methods for single types. Explicit code has its own."""
         self._code = code_of_model(aggregate_type) if projection is None else code
         if projection is None:
             self._read_aggregate(aggregate_type)
@@ -164,11 +190,11 @@ class Aggregator[T: BaseModel]:
             member = inspect.getattr_static(owner, name)
             if name == "create" and isinstance(member, classmethod):
                 create = member.__func__
-                _register(self._create, signature_of(create, owner), partial(create, owner), owner)
+                _register(self._create, _check(signature_of(create, owner), owner), partial(create, owner), owner)
             elif name == "should_delete" and inspect.isfunction(member):
-                _register(self._delete, signature_of(member, owner), member, owner)
+                _register(self._delete, _check(signature_of(member, owner), owner, decides=True), member, owner)
             elif is_applier(member):
-                _register(self._apply, signature_of(member, owner), member, owner)
+                _register(self._apply, _check(signature_of(member, owner), owner), member, owner)
 
     def _read_projection(self, projection: object) -> None:
         """The same methods, but on a class of their own, so that they take the aggregate after the event."""
@@ -177,12 +203,13 @@ class Aggregator[T: BaseModel]:
         for name in dir(owner):
             member = inspect.getattr_static(owner, name)
             if name == "create" and inspect.isfunction(member):
-                _register(self._create, signature_of(member, owner), partial(member, projection), owner)
+                signature = _check(signature_of(member, owner), self._type)
+                _register(self._create, signature, partial(member, projection), owner)
             elif name == "should_delete" and inspect.isfunction(member):
-                signature = signature_of(member, owner, (0, 1), then)
+                signature = _check(signature_of(member, owner, (0, 1), then), self._type, decides=True)
                 _register(self._delete, signature, _swapped(member, projection, signature.extra), owner)
             elif is_applier(member):
-                signature = signature_of(member, owner, (1,), then)
+                signature = _check(signature_of(member, owner, (1,), then), self._type)
                 _register(self._apply, signature, _swapped(member, projection, 1), owner)
 
     @property
@@ -304,10 +331,14 @@ class Aggregator[T: BaseModel]:
 
     async def fold_to_last_known(self, session: QuerySession, events: Sequence[Event[Any]]) -> T | None:
         """Like `fold`, but ignoring a deletion at the end."""
-        for end in range(len(events), 0, -1):
-            if (aggregate := await self.fold(session, events[:end])) is not None:
-                return aggregate
-        return None
+        if (aggregate := await self.fold(session, events)) is not None:
+            return aggregate
+        # Once forward to find the last event that leaves an aggregate, and once more for that.
+        end = 0
+        for i, event in enumerate(events, 1):
+            aggregate = await self.fold(session, [event], aggregate)
+            end = end if aggregate is None else i
+        return await self.fold(session, events[:end])
 
     async def _evolve(
         self, code: ExplicitCode, aggregate: T | None, event: Event[Any], identity: object, session: QuerySession
@@ -331,7 +362,13 @@ class Aggregator[T: BaseModel]:
 
     def _step(self, aggregate: T | None, event: Event[Any], identity: object) -> T | None:
         try:
-            return self._take(aggregate, event, identity)
+            aggregate = self._take(aggregate, event, identity)
+            if aggregate is None or self._annotate is None or not self.handles(event):
+                return aggregate
+            if isinstance(event.data, (self.compacted, References)):
+                # The snapshot has been through this already, and a reference belongs to the event before it.
+                return aggregate
+            return self._stamp(self._annotate(aggregate, event), "id", identity)
         except Exception as error:
             self._blame(error, event, identity)
             raise
@@ -339,7 +376,8 @@ class Aggregator[T: BaseModel]:
     def _take(self, aggregate: T | None, event: Event[Any], identity: object) -> T | None:
         if isinstance(event.data, self.compacted):
             snapshot: T | None = event.data.snapshot  # type: ignore[attr-defined]
-            return self._stamp(snapshot, "id", identity) if snapshot is not None else None
+            # A copy, because the event may be applied again after later ones have changed the aggregate.
+            return self._stamp(snapshot.model_copy(deep=True), "id", identity) if snapshot is not None else None
         if aggregate is None:
             if creator := _find(self._create, event):
                 return self._stamp(creator.call(creator.argument(event)), "id", identity)
@@ -353,6 +391,8 @@ class Aggregator[T: BaseModel]:
             result = handler.call(aggregate, handler.argument(event))
             if handler.returns_aggregate:
                 return self._stamp(result, "id", identity) if result is not None else None
+            if result is not None and result is not aggregate:
+                raise ConfigurationError(f"what is returned for {label(event)} needs a return type to be used")
         return aggregate
 
     def _default(self, event: Event[Any], identity: object) -> T:

@@ -10,7 +10,7 @@ import sqlalchemy as sa
 
 from pymarten.errors import ConfigurationError
 from pymarten.events.write_cache import AggregateWriteCache, RecentlyUsedAggregates
-from pymarten.metadata import Metadata
+from pymarten.metadata import EVENT_METADATA, Metadata
 from pymarten.partitioning import HashPartitions, ListPartitions, ManagedTenantPartitions, RangePartitions, TenantTable
 from pymarten.row_security import tenant_setting
 from pymarten.schema.parameters import storage_parameters
@@ -200,6 +200,9 @@ class Hilo:
 @dataclass(frozen=True, slots=True, kw_only=True)
 class StoreOptions:
     schema: str = "public"
+    """Where the tables are. A document type can have another one; see `DocumentRegistry.register`."""
+    event_schema: str | None = None
+    """That of the events and all that belongs to them, if they are to be apart from the documents."""
     stream_identity: StreamIdentity = StreamIdentity.GUID
     tenancy: TenancyStyle = TenancyStyle.SINGLE
     """Of a `MultiDatabaseStore`, this tells whether tenants that share a database can use the same ids."""
@@ -211,10 +214,12 @@ class StoreOptions:
     """
     json: JsonOptions = field(default_factory=JsonOptions)
     auto_create: AutoCreate = AutoCreate.NONE
-    event_metadata: bool = False
-    """Record correlation ids, user names and headers of events.
+    event_metadata: bool | frozenset[Metadata] = False
+    """Record causation ids, correlation ids, headers and user names of events, or only some of these, as in
+    ``frozenset({Metadata.CORRELATION_ID, Metadata.CAUSATION_ID})``. The user name is `Metadata.LAST_MODIFIED_BY`.
 
-    An existing event store decides this for itself, unless `auto_create` allows changing it.
+    An existing event store decides this for itself, unless `auto_create` allows changing it. Then the append function
+    is replaced, so all stores that share the schema must record the same, including those of .NET.
     """
     message_outbox: MessageOutbox | None = None
     """Where the messages go that projections and sessions publish. Without one, they are discarded."""
@@ -256,7 +261,11 @@ class StoreOptions:
     """
 
     ignored_event_indexes: frozenset[str] = frozenset()
-    """Indexes that others have added to `mt_events` or `mt_streams`, and that must stay when the schema is updated."""
+    """Names of indexes on the event store's tables that are up to others, and are not created, changed or dropped.
+
+    These can be indexes of your own, but also one that the store would otherwise create, and that you want to build at
+    a quiet time.
+    """
 
     unique_event_ids: bool = False
     """Refuse events with an id that another one has. With partitions, this holds within each of them."""
@@ -380,8 +389,23 @@ class StoreOptions:
     def has_strict_stream_ids(self) -> bool:
         return self.partition_archived_streams if self.strict_stream_ids is None else self.strict_stream_ids
 
+    @property
+    def schema_of_events(self) -> str:
+        return self.event_schema or self.schema
+
+    @property
+    def recorded_event_metadata(self) -> frozenset[Metadata]:
+        """What `event_metadata` stands for."""
+        if isinstance(self.event_metadata, bool):
+            return frozenset(EVENT_METADATA if self.event_metadata else ())
+        return self.event_metadata
+
     def __post_init__(self) -> None:
         check_schema(self.schema)
+        check_schema(self.schema_of_events)
+        if others := self.recorded_event_metadata - EVENT_METADATA.keys():
+            names = ", ".join(sorted(other.name for other in others))
+            raise ConfigurationError(f"{names} cannot be chosen as event_metadata")
         if self.pool_size < 1:
             raise ConfigurationError("a store needs at least one connection")
         tenant_setting(self.row_level_security)

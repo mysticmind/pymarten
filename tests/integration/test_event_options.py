@@ -82,6 +82,46 @@ async def test_mandatory_stream_types(store: DocumentStore) -> None:
     await store.bulk_insert_streams([NewStream(events=[Rained(amount=1)], id="c", aggregate=Puddle)])
 
 
+@pytest.mark.baseline(
+    f"{TYPES}.reject_new_stream_if_stream_type_is_omitted_for_guid_identity",
+    f"{TYPES}.append_with_a_declared_aggregate_type_starts_the_stream",
+    f"{TYPES}.happy_path_append_event_after_the_stream_exists",
+    f"{TYPES}.happy_path_usage_with_guid",
+    f"{TYPES}.happy_path_usage_with_string",
+)
+@pytest.mark.parametrize("identity", StreamIdentity)
+async def test_streams_with_a_type(marten_databases: MartenDatabases, identity: StreamIdentity) -> None:
+    class Pool(BaseModel):
+        amount: int = 0
+
+        @applies
+        def fill(self, event: Rained) -> None:
+            self.amount += event.amount
+
+    options = StoreOptions(
+        schema=f"event_options_{uuid4().hex}",
+        auto_create=AutoCreate.CREATE_OR_UPDATE,
+        stream_identity=identity,
+        mandatory_stream_types=True,
+    )
+    async with DocumentStore(marten_databases.empty(), options) as store, store.lightweight_session() as session:
+        started, appended = (uuid4(), uuid4()) if identity is StreamIdentity.GUID else ("a", "b")
+        with pytest.raises(StreamTypeMissingError):
+            session.events.start_stream(started, Rained(amount=1))
+        session.events.start_stream(started, Rained(amount=1), aggregate=Pool)
+        # Fetching for writing tells the type too.
+        (await session.events.fetch_for_writing(Pool, appended)).append(Rained(amount=1))
+        await session.save_changes()
+        for stream in started, appended:
+            session.events.append(stream, Rained(amount=2))
+        await session.save_changes()
+        for stream in started, appended:
+            state = await session.events.fetch_stream_state(stream)
+            assert state is not None
+            assert (state.version, state.aggregate_type) == (2, "pool")
+            assert await session.events.aggregate_stream(Pool, stream) == Pool(amount=3)
+
+
 async def test_unique_event_ids(store: DocumentStore) -> None:
     event = NewEvent(Rained(amount=1))
     async with store.lightweight_session() as session:

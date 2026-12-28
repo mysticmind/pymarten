@@ -14,6 +14,7 @@ from pymarten.events.context import EventStoreContext
 from pymarten.events.progress import last_issued
 from pymarten.events.projections import AggregateSource, IdentityAccess, ProjectionLifecycle, Runnable, members_of
 from pymarten.events.subscriptions import Subscription
+from pymarten.metadata import EVENT_METADATA
 from pymarten.naming import type_alias
 
 
@@ -81,14 +82,6 @@ class EventStoreUsage:
     """The types whose streams all tenants share."""
 
 
-_METADATA = {
-    "correlation_ids": "correlation_id",
-    "causation_ids": "causation_id",
-    "user_names": "user_name",
-    "headers": "headers",
-}
-
-
 async def fetch_stream_stats(
     context: EventStoreContext, *, tenant: str | None, include_archived: bool, at_least: Collection[int], longest: int
 ) -> list[AggregateStreamStats]:
@@ -148,7 +141,7 @@ async def describe(context: EventStoreContext) -> EventStoreUsage:
         event_types={registry.alias_for(each): each for each in registry.types},
         projections=[_describe(lifecycle, each) for lifecycle, each in stored],
         metadata=frozenset(
-            name for parameter, name in _METADATA.items() if parameter in context.schema.append_parameters
+            name for parameter, name in EVENT_METADATA.values() if parameter in context.schema.append_parameters
         ),
         max_event_sequence=last,
     )

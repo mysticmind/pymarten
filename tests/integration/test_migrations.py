@@ -11,7 +11,7 @@ import psycopg
 import pytest
 import sqlalchemy as sa
 from psycopg import sql
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, RootModel
 
 from pymarten import (
     AutoCreate,
@@ -20,16 +20,23 @@ from pymarten import (
     FlatTableProjection,
     Index,
     Migration,
+    NewEvent,
     ProjectionLifecycle,
     SchemaMigrationError,
     SchemaMismatchError,
     SnapshotLifecycle,
     StoreOptions,
     StreamIdentity,
+    TagQuery,
+    TagStorage,
     TenancyStyle,
     fields,
 )
 from tests.database import MartenDatabases
+
+LATER = "EventSourcingTests.dcb_tag_storage_regressions"
+INDEXES = "EventSourcingTests.ignoring_indexes_on_event_store_tables"
+SCHEMA = "EventSourcingTests.event_schema_regressions"
 
 
 class Product(BaseModel):
@@ -41,6 +48,10 @@ class Product(BaseModel):
 
 class Numbered(BaseModel):
     id: int = 0
+
+
+class Customer(RootModel[UUID], frozen=True):
+    pass
 
 
 class Paid(BaseModel):
@@ -178,7 +189,7 @@ async def test_the_event_store_is_updated(database: Database) -> None:
         await session.save_changes()
 
     # Without permission to change it, the store does not even open.
-    with pytest.raises(SchemaMismatchError, match="it does not record event metadata"):
+    with pytest.raises(SchemaMismatchError, match="it does not record the causation_id, correlation_id"):
         async with database.store(AutoCreate.NONE, event_metadata=True):
             pass
     async with database.store(event_metadata=True) as store, store.lightweight_session() as session:
@@ -217,6 +228,12 @@ async def test_nothing_is_dropped_that_is_not_known(database: Database) -> None:
     assert database.columns("mine") == {"id": "integer"}
 
 
+@pytest.mark.baseline(
+    f"{INDEXES}.ignored_index_is_propagated_to_events_table",
+    f"{INDEXES}.ignored_index_is_propagated_to_streams_table",
+    f"{INDEXES}.ignored_index_is_propagated_to_event_progression_table",
+    f"{INDEXES}.ignore_index_through_configuration",
+)
 async def test_ignored_event_indexes_stay(database: Database) -> None:
     async def update(**options: Any) -> set[str]:  # noqa: ANN401
         store = database.store(**options)
@@ -225,9 +242,85 @@ async def test_ignored_event_indexes_stay(database: Database) -> None:
         return database.indexes()
 
     before = await update()
-    database.execute("create index by_type on mt_events (type)")
-    assert await update(ignored_event_indexes=frozenset({"by_type"})) == before | {"by_type"}
+    ours = {"by_type", "by_age", "by_progress"}
+    database.execute(
+        "create index by_type on mt_events (type); create index by_age on mt_streams (created);"
+        " create index by_progress on mt_event_progression (last_seq_id)"
+    )
+    assert await update(ignored_event_indexes=frozenset(ours)) == before | ours
     assert await update() == before
+
+
+@pytest.mark.baseline(
+    f"{LATER}.the_tag_index_can_be_left_to_the_operator",
+    f"{LATER}.an_operator_built_index_is_left_alone_by_a_later_migration",
+)
+@pytest.mark.parametrize("exists", [False, True])
+async def test_a_tag_index_can_be_built_later(database: Database, *, exists: bool) -> None:
+    index = "idx_mt_events_tags"
+
+    def store(**options: Any) -> DocumentStore:  # noqa: ANN401
+        store = database.store(**options)
+        store.events.register(Paid)
+        return store
+
+    if exists:
+        await store().storage.apply_all_configured_changes_to_database()
+    tagged = store(tag_storage=TagStorage.HSTORE, ignored_event_indexes=frozenset({index}))
+    tagged.events.register_tag(Customer, "customer")
+    await tagged.storage.apply_all_configured_changes_to_database()
+    assert "tags" in database.columns("mt_events")
+    assert index not in database.indexes()
+    database.execute(f"create index {index} on mt_events using gin (tags)")
+    assert not await tagged.storage.apply_all_configured_changes_to_database()
+    await tagged.storage.assert_database_matches_configuration()
+    assert index in database.indexes()
+
+
+@pytest.mark.baseline(
+    f"{LATER}.tag_tables_migrate_to_archived_partitioning_and_keep_their_events",
+    f"{SCHEMA}.can_create_schema_with_long_tag_type_name",
+    f"{SCHEMA}.can_create_schema_with_long_tag_type_name_without_archived_partitioning",
+)
+@pytest.mark.parametrize("tenant", [None, "acme"])
+@pytest.mark.parametrize("suffix", ["customer", "customer_with_a_name_that_leaves_little_room"])
+async def test_tag_tables_get_partitions(database: Database, tenant: str | None, suffix: str) -> None:
+    def store(*, partitioned: bool) -> DocumentStore:
+        tenancy = TenancyStyle.CONJOINED if tenant else TenancyStyle.SINGLE
+        store = database.store(tenancy=tenancy, partition_archived_streams=partitioned)
+        store.events.register(Paid)
+        store.events.register_tag(Customer, suffix)
+        return store
+
+    async def amounts(store: DocumentStore, customer: Customer) -> list[int]:
+        async with store.query_session(tenant=tenant) as session:
+            return [int(event.data.amount) for event in await session.events.query_by_tags(TagQuery(customer))]
+
+    def paid(amount: int, customer: Customer) -> NewEvent[Paid]:
+        return NewEvent(Paid(amount=Decimal(amount)), tags=[customer])
+
+    one, other = Customer(uuid4()), Customer(uuid4())
+    async with store(partitioned=False) as old, old.lightweight_session(tenant=tenant) as session:
+        streams = [session.events.start_stream(None, paid(n, other if n == 3 else one)) for n in range(1, 5)]
+        await session.save_changes()
+        session.events.archive_stream(streams[3])
+        await session.save_changes()
+    new = store(partitioned=True)
+    await new.storage.apply_all_configured_changes_to_database()
+    await new.storage.assert_database_matches_configuration()
+    count = (
+        f"select tableoid::regclass::text like '%archived', count(*) from mt_event_tag_{suffix} group by 1 order by 1"
+    )
+    if suffix == "customer":
+        assert database.execute(count) == [(False, 3), (True, 1)]
+    async with new:
+        assert (await amounts(new, one), await amounts(new, other)) == ([1, 2], [3])
+        async with new.lightweight_session(tenant=tenant) as session:
+            session.events.archive_stream(streams[1])
+            session.events.unarchive_stream(streams[3])
+            session.events.start_stream(None, paid(5, one))
+            await session.save_changes()
+        assert await amounts(new, one) == [1, 4, 5]
 
 
 async def test_a_broken_index_is_built_again(database: Database) -> None:

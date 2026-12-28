@@ -404,8 +404,8 @@ class ProjectionRunner:
             "select s.id from {streams} s join {documents} d on d.id = s.id"
             " where s.id = any(%(ids)s) and d.mt_last_modified < s.created{stream_tenant}{document_tenant}"
         ).format(
-            streams=sql.Identifier(options.schema, "mt_streams"),
-            documents=sql.Identifier(options.schema, table.mapping.table),
+            streams=self._context.table("mt_streams"),
+            documents=sql.Identifier(*table.mapping.location),
             stream_tenant=sql.SQL(" and s.tenant_id = %(tenant)s" if options.tenancy is TenancyStyle.CONJOINED else ""),
             document_tenant=sql.SQL(" and d.tenant_id = %(tenant)s" if table.mapping.conjoined else ""),
         )

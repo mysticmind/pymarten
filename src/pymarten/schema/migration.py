@@ -5,8 +5,9 @@ in the same way as what is there, and undone.
 """
 
 import logging
-from collections.abc import Collection, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
+from functools import partial
 from typing import Any
 
 import psycopg
@@ -62,6 +63,10 @@ class SchemaPart:
     """Objects that belong together, as statements that create them in the schema `pg_temp`."""
 
     statements: tuple[str, ...]
+    schema: str | None = None
+    """Where they belong, unless that is the schema of the store."""
+    is_shared: bool = False
+    """Whether these are the functions that tables in any schema can use."""
     table: str | None = None
     """The table, if that is what the statements create."""
     refills: Mapping[str, str] = field(default_factory=dict)
@@ -151,24 +156,88 @@ async def plan(
     *,
     from_nothing: bool = False,
 ) -> Migration:
-    """Compare a schema with what it should have.
+    """Compare the schema of a store, and any others that its parts are for, with what they should have.
 
     With `AutoCreate.CREATE_ONLY`, only what is missing counts. `from_nothing` compares with an empty database instead.
     """
+    groups: dict[str, list[SchemaPart]] = {schema: []}
+    for part in parts:
+        groups.setdefault(part.schema or schema, []).append(part)
+    # Tables in other schemas use the functions, so these come first.
+    plans = [
+        await _plan(connection, name, own, auto_create, schema, _shared(parts), from_nothing=from_nothing)
+        for name, own in groups.items()
+        if own
+    ]
+    return Migration(
+        updates=_in_order([found.updates for found in plans]),
+        rollbacks=_in_order([found.rollbacks for found in reversed(plans)]),
+        creates_only=all(found.creates_only for found in plans),
+        obstacles=tuple(obstacle for found in plans for obstacle in found.obstacles),
+        indexes=tuple(index for found in plans for index in found.indexes),
+    )
+
+
+def _shared(parts: Iterable[SchemaPart]) -> list[SchemaPart]:
+    return [part for part in parts if part.is_shared]
+
+
+@dataclass(frozen=True, slots=True)
+class _Steps:
+    """Statements for one schema. Foreign keys can lead to others, so they go before all else, and come after it."""
+
+    first: list[str]
+    main: list[str]
+    last: list[str]
+
+
+@dataclass(frozen=True, slots=True)
+class _Plan:
+    updates: _Steps
+    rollbacks: _Steps
+    creates_only: bool
+    obstacles: list[str]
+    indexes: list[ConcurrentIndex]
+
+
+def _in_order(steps: Sequence[_Steps]) -> tuple[str, ...]:
+    return tuple(
+        statement
+        for part in ([step.first for step in steps], [step.main for step in steps], [step.last for step in steps])
+        for statements in part
+        for statement in statements
+    )
+
+
+async def _plan(
+    connection: AsyncConnection[Any],
+    schema: str,
+    parts: Sequence[SchemaPart],
+    auto_create: AutoCreate,
+    store_schema: str,
+    shared: Sequence[SchemaPart],
+    *,
+    from_nothing: bool,
+) -> _Plan:
+    own_functions = schema == store_schema
     try:
         async with connection.transaction(force_rollback=True):
+            if not own_functions:
+                shared, _ = await _with_extensions(connection, shared, from_nothing=from_nothing)
+                await _execute(connection, [statement for part in shared for statement in part.statements])
             parts, extensions = await _with_extensions(connection, parts, from_nothing=from_nothing)
             await _execute(connection, [statement for part in parts for statement in part.statements])
             await connection.execute("set local search_path to pg_catalog")
             await _check_kinds(connection)
-            [[quoted, oid, temporary]] = await (
+            [[quoted, quoted_store, oid, temporary]] = await (
                 await connection.execute(
-                    "select quote_ident(%(name)s), (select oid from pg_namespace where nspname = %(name)s),"
-                    " pg_my_temp_schema()",
-                    {"name": schema},
+                    "select quote_ident(%(name)s), quote_ident(%(store)s),"
+                    " (select oid from pg_namespace where nspname = %(name)s), pg_my_temp_schema()",
+                    {"name": schema, "store": store_schema},
                 )
             ).fetchall()
-            wanted = await take_snapshot(connection, temporary, move_to=quoted)
+            functions = None if own_functions else quoted_store
+            wanted = await take_snapshot(connection, temporary, move_to=quoted, functions_in=functions)
             references = await _describe_references(connection, schema, parts)
             missing = from_nothing or oid is None
             actual = Snapshot() if missing else await take_snapshot(connection, oid, move_to=quoted, like=wanted)
@@ -182,7 +251,7 @@ async def plan(
 
     _check_supported(schema, wanted, actual)
     wanted = _tolerate(
-        _with_sources(wanted, parts, quoted, references),
+        _with_sources(wanted, parts, partial(rename_schema, schema=quoted, functions=functions), references),
         actual,
         parts,
         creates_only=auto_create is AutoCreate.CREATE_ONLY,
@@ -197,13 +266,13 @@ async def plan(
     may_replace = {name for name, table in wanted.tables.items() if table.source and auto_create is AutoCreate.ALL}
     replaced = obstacles.keys() & may_replace
     first, indexes = _set_apart(actual, wanted, parts, quoted, replaced)
-    updates = _Changes(quoted, actual, first, replaced).statements()
-    updates += [
+    updates = _Changes(quoted, actual, first, replaced).steps()
+    updates.last.extend(
         rename_schema(statement, quoted)
         for part in parts
         for name, statement in part.fills.items()
         if name not in actual.tables and name in wanted.tables
-    ]
+    )
     conversions, views = [], []
     for part in parts:
         if part.table is None or part.hypertable is None or timescale is None:
@@ -216,23 +285,25 @@ async def plan(
         conversions += [hypertables.create_view(part.table, column, view, timescale.functions) for view in added]
         views += [rename_schema(hypertables.drop_view(view), quoted) for view in added]
         converts = converts or (bool(conversions) and not is_new)
-    updates += [rename_schema(statement, quoted) for statement in conversions]
-    if missing and updates:
-        updates.insert(0, f"create schema if not exists {quoted}")
-    updates[:0] = extensions
-    return Migration(
-        updates=tuple(updates),
-        rollbacks=(*views, *_Changes(quoted, wanted, actual, replaced).statements()),
+    updates.last.extend(rename_schema(statement, quoted) for statement in conversions)
+    if missing and (updates.main or updates.last):
+        updates.main.insert(0, f"create schema if not exists {quoted}")
+    updates.first[:0] = extensions
+    rollbacks = _Changes(quoted, wanted, actual, replaced).steps()
+    rollbacks.first[:0] = views
+    return _Plan(
+        updates=updates,
+        rollbacks=rollbacks,
         creates_only=not converts
         and all(actual.tables[name] == wanted.tables[name] for name in actual.tables)
         and all(wanted.functions.get(signature) == function for signature, function in actual.functions.items()),
-        obstacles=tuple(
+        obstacles=[
             f"{schema}.{name}: {reason}"
             for name, reasons in obstacles.items()
             if name not in replaced
             for reason in reasons
-        ),
-        indexes=tuple(indexes),
+        ],
+        indexes=indexes,
     )
 
 
@@ -356,7 +427,9 @@ async def bring_up_to_date(
     auto_create: AutoCreate,
     role: str | None,
 ) -> None:
-    """Do what `auto_create` allows to give a schema all it needs, in the current transaction.
+    """Do what `auto_create` allows to give a store all it needs, in the current transaction.
+
+    `schema` is that of the store, for all parts that do not name another one.
 
     That leaves out indexes that have to be built outside of one.
     """
@@ -427,24 +500,27 @@ async def _describe_references(
 
 
 def _with_sources(
-    wanted: Snapshot, parts: Sequence[SchemaPart], schema: str, references: Mapping[str, Mapping[str, Constraint]]
+    wanted: Snapshot,
+    parts: Sequence[SchemaPart],
+    moved: Callable[[str], str],
+    references: Mapping[str, Mapping[str, Constraint]],
 ) -> Snapshot:
     """Add what PostgreSQL does not know about the tables."""
     tables = dict(wanted.tables)
     for part in parts:
         for name, expression in part.archived.items():
-            tables[name] = replace(tables[name], archived=rename_schema(expression, schema))
+            tables[name] = replace(tables[name], archived=moved(expression))
         for name in part.tenant_tables:
             tables[name] = replace(tables[name], partition_owner=PartitionOwner.TENANTS)
         if part.table is None:
             continue
         table = tables[part.table]
-        refills = {name: rename_schema(expression, schema) for name, expression in part.refills.items()}
+        refills = {name: moved(expression) for name, expression in part.refills.items()}
         tables[part.table] = replace(
             table,
             columns={name: replace(column, refill=refills.get(name)) for name, column in table.columns.items()},
             constraints={**table.constraints, **references.get(part.table, {})},
-            source=tuple(rename_schema(statement, schema) for statement in part.statements),
+            source=tuple(map(moved, part.statements)),
             references=frozenset(references.get(part.table, ())),
             partition_owner=part.partition_owner,
         )
@@ -455,7 +531,7 @@ def _tolerate(wanted: Snapshot, actual: Snapshot, parts: Sequence[SchemaPart], *
     """Accept the differences that do not matter, by wanting what is there."""
     ignored = frozenset[str]().union(*(part.ignored_indexes for part in parts))
     tables = {
-        name: table
+        name: replace(table, indexes=_without(table.indexes, ignored))
         if name not in actual.tables
         else actual.tables[name]
         if creates_only
@@ -506,8 +582,15 @@ def _tolerate_in(wanted: Table, actual: Table, ignored: frozenset[str]) -> Table
             **{name: constraint for name, constraint in actual.constraints.items() if constraint.kind in "cx"},
             **wanted.constraints,
         },
-        indexes={**wanted.indexes, **{name: index for name, index in actual.indexes.items() if name in ignored}},
+        indexes={
+            **_without(wanted.indexes, ignored),
+            **{name: index for name, index in actual.indexes.items() if name in ignored},
+        },
     )
+
+
+def _without[T](indexes: Mapping[str, T], ignored: frozenset[str]) -> dict[str, T]:
+    return {name: index for name, index in indexes.items() if name not in ignored}
 
 
 def _missing_tenants(wanted: Mapping[str, str], actual: Mapping[str, str]) -> Iterator[tuple[str, str]]:
@@ -581,7 +664,7 @@ class _Changes:
         old = self._old.tables[name].partitions
         return {part: bound for part, bound in self._new.tables[name].partitions.items() if old.get(part) != bound}
 
-    def statements(self) -> list[str]:
+    def steps(self) -> _Steps:
         same = {*self._altered, *self._rebuilt}
         gone = [name for name in self._old.tables if name not in same]
         made = [name for name in self._new.tables if name not in same]
@@ -589,9 +672,11 @@ class _Changes:
         moving = {*self._rebuilt, *(name for name, statements in altered.items() if statements)}
         """The tables whose rows may be read or written, which a policy would not allow."""
         # In an order that never leaves anything without what it depends on.
-        return [
+        first = [
             *(statement for name in same for statement in self._lift_policy(name, name in moving)),
             *self._drop_foreign_keys(),
+        ]
+        main = [
             *self._write_functions(late=False),
             *(
                 f"create sequence {self._schema}.{name}" + (f" start {start}" if start != 1 else "")
@@ -613,9 +698,12 @@ class _Changes:
                 for key, (name, _) in self._old.sequences.items()
                 if key not in self._new.sequences
             ),
+        ]
+        last = [
             *self._add_foreign_keys(made),
             *(statement for name in same for statement in self._restore_policy(name, name in moving)),
         ]
+        return _Steps(first, main, last)
 
     def _lift_policy(self, name: str, moving: bool) -> list[str]:
         """Let the owner of a table see all rows, and drop a policy that changes."""

@@ -142,7 +142,7 @@ class EventStoreContext:
         return tenant if self.options.partition_events_by_tenant else None
 
     def table(self, name: str) -> sql.Identifier:
-        return sql.Identifier(self.options.schema, name)
+        return sql.Identifier(self.options.schema_of_events, name)
 
     async def sequence_of(self, connection: AsyncConnection[Any], tenant: str) -> sql.Identifier:
         """The sequence that numbers the events of a tenant."""
@@ -156,7 +156,7 @@ class EventStoreContext:
     async def has_table(self, connection: AsyncConnection[Any], name: str) -> bool:
         """Whether the schema has a table that early versions of Marten 10 did not create."""
         if name not in self._tables:
-            if not await table_exists(connection, self.options.schema, name):
+            if not await table_exists(connection, self.options.schema_of_events, name):
                 return False
             self._tables.add(name)
         return True
@@ -221,7 +221,7 @@ class EventStoreContext:
     async def _read_data(self, row: DictRow) -> BaseModel:
         upcaster = self.registry.upcaster_for(row["type"])
         if upcaster is None:
-            return self._load(self.registry.type_for(row["type"]), row["json"], row["bdata"])
+            return self._load(self.registry.type_for(row["type"], row["mt_dotnet_type"]), row["json"], row["bdata"])
         old: Any
         if upcaster.source is not None:
             old = self._load(upcaster.source, row["json"], row["bdata"])

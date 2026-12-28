@@ -250,7 +250,7 @@ class HighWaterDetector:
         self._database = context.uri
         self._gap: _Gap | None = None
         self._readings: deque[tuple[datetime, int]] = deque(maxlen=128)
-        self._events = f"{context.options.schema}.mt_events"
+        self._events = f"{context.options.schema_of_events}.mt_events"
         self._values: dict[str, Any] = {
             "mark_name": HIGH_WATER_MARK if tenant is None else f"{HIGH_WATER_MARK}:{tenant}",
             "tenant": tenant or "",
@@ -454,7 +454,7 @@ class TenantMarks:
                 return []
         values = {
             "mark_name": HIGH_WATER_MARK,
-            "schema": self._context.options.schema,
+            "schema": self._context.options.schema_of_events,
             "tenants": None if tenants is None else list(tenants),
         }
         async with connection.cursor(row_factory=dict_row) as cursor:

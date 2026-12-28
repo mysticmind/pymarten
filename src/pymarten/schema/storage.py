@@ -2,6 +2,7 @@
 
 from collections.abc import AsyncGenerator, Awaitable, Callable, Iterable, Mapping
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 from uuid import UUID
@@ -23,7 +24,7 @@ from pymarten.liveness import OwnConnection
 from pymarten.options import AutoCreate, StoreOptions
 from pymarten.partitioning import ManagedTenantPartitions, RollingPartitions, TenantTable
 from pymarten.schema.concurrent import build
-from pymarten.schema.creation import event_store
+from pymarten.schema.creation import document_functions, event_store
 from pymarten.schema.flat_tables import flat_table, tenant_table
 from pymarten.schema.migration import Migration, SchemaPart, apply, bring_up_to_date, lock_schema, plan
 from pymarten.schema.natural_keys import key_table
@@ -78,6 +79,7 @@ def _event_parts(
 ) -> list[SchemaPart]:
     keys = list(natural_keys)
     return [
+        document_functions(options),
         event_store(options, tags, [key.table for key in keys], tenants),
         document_table(documents, documents.mapping_for(DeadLetterEvent), JsonSerializer(options.json), tenants),
         *(key_table(key.table, key.column_type, options) for key in keys),
@@ -167,11 +169,11 @@ class MartenStorage:
         async with self._connect() as connection:
             await lock_schema(connection)
             for mapping, partitions in self._rolling():
-                cursor = await connection.execute(_PARTITIONS, (self._options.schema, mapping.table))
+                cursor = await connection.execute(_PARTITIONS, mapping.location)
                 for (name,) in await cursor.fetchall():
                     start = partitions.period.start_in(name.removeprefix(f"{mapping.table}_"))
                     if start is not None and start < partitions.oldest:
-                        table = sql.Identifier(self._options.schema, name)
+                        table = sql.Identifier(mapping.schema, name)
                         await connection.execute(sql.SQL("drop table {}").format(table))
                         dropped.append(name)
         return dropped
@@ -196,7 +198,7 @@ class MartenStorage:
         self._managed()
         async with self._connect() as connection:
             if tenant in await registered_tenants(connection, self._options):
-                sequence = sql.Identifier(self._options.schema, tenant_sequence(tenant)).as_string(connection)
+                sequence = sql.Identifier(self._options.schema_of_events, tenant_sequence(tenant)).as_string(connection)
                 found = await connection.execute("select to_regclass(%s) is not null", (sequence,))
                 if not self._options.partition_events_by_tenant or await found.fetchone() == (True,):
                     return
@@ -207,10 +209,12 @@ class MartenStorage:
         if self._options.partition_events_by_tenant and self._projections.global_aggregates:
             wanted = with_default_tenant(wanted)
         managed = self._managed()
-        tables = [*(mapping.table for mapping in managed), *(found.table.name for found in self._tenant_tables)]
+        tables = [mapping.location for mapping in managed]
+        tables += [(self._options.schema, found.table.name) for found in self._tenant_tables]
         if by_events := self._options.partition_events_by_tenant:
-            tables += [*EVENT_TABLES, tenant_sequence("").removesuffix("_")]
-        check_suffixes(wanted.values(), tables, any_character=any_character)
+            names = (*EVENT_TABLES, tenant_sequence("").removesuffix("_"))
+            tables += [(self._options.schema_of_events, name) for name in names]
+        check_suffixes(wanted.values(), [name for _, name in tables], any_character=any_character)
         async with self._connect() as connection:
             await lock_schema(connection)
             await open_registry(connection, self._options, AutoCreate.CREATE_OR_UPDATE)
@@ -237,7 +241,7 @@ class MartenStorage:
         self._managed()
         async with self._connect() as connection:
             await lock_schema(connection)
-            tables = await tables_of_tenants(connection, self._options)
+            tables = await tables_of_tenants(connection, self._options, self._documents.schemas)
             await open_registry(connection, self._options, AutoCreate.NONE)
             await drop_partitions(connection, self._options, list(suffixes), tables)
 
@@ -308,9 +312,8 @@ class MartenStorage:
             await check_can_partition(connection, self._options)
         migration = Migration(role=self._options.schema_role)
         tenants = {} if from_nothing else await registered_tenants(connection, self._options)
-        for schema, parts in self._parts(tenants).items():
-            migration += await plan(connection, schema, parts, auto_create, from_nothing=from_nothing)
-        return migration
+        parts = self._parts(tenants)
+        return migration + await plan(connection, self._options.schema, parts, auto_create, from_nothing=from_nothing)
 
     @property
     def _tags(self) -> TagTypes:
@@ -322,15 +325,15 @@ class MartenStorage:
         used = bool(projections.inline or projections.asynchronous or self._tags)
         return used or self._events.has_own_types or self._options.partition_events_by_tenant
 
-    def _parts(self, tenants: Mapping[str, str]) -> dict[str, list[SchemaPart]]:
-        """What each schema should have."""
+    def _parts(self, tenants: Mapping[str, str]) -> list[SchemaPart]:
+        """All that the store needs."""
         options, serializer = self._options, JsonSerializer(self._options.json)
         keys = self._projections.natural_keys
         parts = _event_parts(options, self._documents, self._tags, keys, tenants) if self._has_events else []
         for source in (*self._projections.inline, *self._projections.asynchronous):
             if isinstance(source, AggregateSource) and source.grouping is not None and source.grouping.slice_index:
                 id_type = self._documents.mapping_for(source.aggregate_type).id_type
-                parts.append(slice_index_table(slice_index_name(source), id_type))
+                parts.append(slice_index_table(slice_index_name(source), id_type, options))
         for model in self._documents.models:
             # Its table is a part of the event store.
             if model is not DeadLetterEvent:
@@ -341,22 +344,18 @@ class MartenStorage:
                     for part in document_parts(self._documents, mapping, options, serializer, tenants)
                     if part not in parts
                 ]
-        schemas = {options.schema: parts}
-        for schema, part in tenant_registry(options).items():
-            schemas.setdefault(schema, []).append(part)
+        parts += [replace(part, schema=schema) for schema, part in tenant_registry(options).items()]
         for found in options.schema_objects:
             if isinstance(found, str):
                 parts.append(SchemaPart((found.replace("{schema}", TEMPORARY),)))
             elif isinstance(found, TenantTable):
                 parts.append(tenant_table(found, tenants))
             else:
-                schemas.setdefault(found.schema or options.schema, []).append(flat_table(found))
+                parts.append(flat_table(found))
         for runnable in (*self._projections.inline, *self._projections.asynchronous):
             if isinstance(runnable, Subscription):
                 continue
             for member in members_of(runnable):
                 if isinstance(member, TableProjection):
-                    schemas.setdefault(member.table.schema or options.schema, []).append(
-                        flat_table(member.table, member.hypertable)
-                    )
-        return schemas
+                    parts.append(flat_table(member.table, member.hypertable))
+        return parts

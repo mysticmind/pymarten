@@ -16,15 +16,15 @@ from pymarten.events.expressions import RECORDS
 from pymarten.events.model import Event, StreamState
 from pymarten.events.tag_storage import TagStore
 from pymarten.events.tags import NamedTag, Tag, text_of
+from pymarten.metadata import EVENT_METADATA
 from pymarten.options import DEFAULT_TENANT, TagStorage
-from pymarten.schema.validation import METADATA
 
 if TYPE_CHECKING:
     from pymarten.session import QuerySession
 
 _EVENT_COLUMNS = (
     *("id", "seq_id", "version", "stream_id", "type", "timestamp", "tenant_id", "correlation_id", "causation_id"),
-    *("user_name", "headers", "is_archived", "is_skipped", "bdata"),
+    *("user_name", "headers", "is_archived", "is_skipped", "bdata", "mt_dotnet_type"),
 )
 _STREAM_COLUMNS = ("id", "version", "type", "timestamp", "created", "is_archived", "tenant_id", "compacted_version")
 _HIDDEN = "archived events are left out; call include_archived() or only_archived()"
@@ -54,7 +54,9 @@ class _StoreQuery[T](RecordQuery[T]):
             raise ConfigurationError("the event store is not multi-tenant")
 
     def _table(self, name: str, columns: tuple[str, ...], alias: str) -> sa.FromClause:
-        table = sa.table(name, *(sa.column(column) for column in columns), schema=self._context.options.schema)
+        table = sa.table(
+            name, *(sa.column(column) for column in columns), schema=self._context.options.schema_of_events
+        )
         return table.alias(alias)
 
     def _describe(self, alias: str) -> tuple[sa.FromClause, RecordSource, list[Predicate]]:
@@ -186,13 +188,24 @@ class EventQuery[T](_StoreQuery[T]):
             # These only mark numbers that a failed save has used up.
             clauses.append(table.c.type != "tombstone")
         else:
-            names = [self._context.registry.alias_for(event_type) for event_type in self._types]
-            clauses.append(table.c.type == sa.any_(sa.literal(names, sa.ARRAY(sa.String()))))
+            clauses.append(self._has_type(table, self._types))
         if self._archived is not None:
             clauses.append(table.c.is_archived == sa.literal(self._archived, sa.Boolean()))
         binary = self._data is not None and self._context.registry.binary_serializer_for(self._data) is not None
         has_tag = partial(self._has_tag, alias)
         return table, RecordSource(self._model, Event, self._unavailable(), not binary, has_tag), clauses
+
+    def _has_type(self, table: sa.FromClause, types: Sequence[type[BaseModel]]) -> sa.ColumnElement[bool]:
+        registry = self._context.registry
+        shared = {event_type: found for event_type in types if (found := registry.sharing(event_type))}
+        names = [registry.alias_for(event_type) for event_type in types if event_type not in shared]
+        options = [table.c.type == sa.any_(sa.literal(names, sa.ARRAY(sa.String())))] if names or not shared else []
+        for event_type, (first, *_) in shared.items():
+            is_own = table.c.mt_dotnet_type == sa.literal(registry.dotnet_type_of(event_type), sa.String())
+            if event_type is first:
+                is_own = sa.or_(is_own, table.c.mt_dotnet_type.is_(None))
+            options.append(sa.and_(table.c.type == sa.literal(registry.alias_for(event_type), sa.String()), is_own))
+        return sa.or_(*options)
 
     def _has_tag(self, alias: str, tag: Tag | NamedTag) -> sa.ColumnElement[bool]:
         if isinstance(tag, NamedTag):
@@ -202,7 +215,9 @@ class EventQuery[T](_StoreQuery[T]):
             pair = sa.func.hstore(sa.literal(tag_type.suffix, sa.String()), sa.literal(text_of(tag), sa.String()))
             return sa.literal_column(f"{alias}.tags", sa.String()).op("@>", return_type=sa.Boolean())(pair)
         names = ("value", "seq_id", "tenant_id")
-        table = sa.table(tag_type.table, *map(sa.column, names), schema=self._context.options.schema).alias("tagged")
+        table = sa.table(tag_type.table, *map(sa.column, names), schema=self._context.options.schema_of_events).alias(
+            "tagged"
+        )
         value = sa.cast(sa.literal(text_of(tag), sa.String()), _TagColumn(tag_type.column_type))
         found = sa.select(table.c.seq_id).where(table.c.value == value)
         if self._context.conjoined:
@@ -211,9 +226,9 @@ class EventQuery[T](_StoreQuery[T]):
 
     def _unavailable(self) -> dict[str, str]:
         reasons = {} if self._archived is None else {"is_archived": _HIDDEN}
-        if not self._context.schema.append_parameters >= METADATA:
-            reasons |= dict.fromkeys(("correlation_id", "causation_id", "user_name"), _NOT_RECORDED)
-        return reasons
+        recorded = self._context.schema.append_parameters
+        absent = (column for parameter, column in EVENT_METADATA.values() if parameter not in recorded)
+        return reasons | dict.fromkeys(absent, _NOT_RECORDED)
 
     @override
     async def _read_all(self, source: Source, rows: Sequence[tuple[Any, ...]]) -> list[Any]:

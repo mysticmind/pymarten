@@ -103,6 +103,7 @@ class StoreModel:
             DeadLetterEvent,
             tenancy=TenancyStyle.SINGLE,
             dotnet_type="JasperFx.Events.Daemon.DeadLetterEvent",
+            schema=options.schema_of_events,
         )
         self.projections = ProjectionRegistry(options, self.documents, self.events)
 
@@ -485,6 +486,7 @@ class DocumentStore:
         batch_size: int = 500,
         pause: timedelta = timedelta(0),
         dry_run: bool = False,
+        only_json: bool = False,
         on_progress: Callable[[RewriteProgress], Awaitable[None]] | None = None,
     ) -> RewriteProgress:
         """Store old events in the way they would be stored today::
@@ -498,8 +500,9 @@ class DocumentStore:
 
         Every page is a transaction of its own, and only events that change are written. If this is interrupted, pass
         the last cursor that `on_progress` was given as `resume_from`, or start again if there are no transforms.
-        `stop_after` is the sequence number of the last event to change. With `StoreOptions.partition_events_by_tenant`,
-        it needs a `tenant`.
+        To turn events into binary ones, `only_json` leaves out those that are binary already, which some serializers
+        never write the same way twice. `stop_after` is the sequence number of the last event to change. With
+        `StoreOptions.partition_events_by_tenant`, it needs a `tenant`.
         """
         if stop_after is not None:
             self._check_names_tenant(tenant)
@@ -511,6 +514,7 @@ class DocumentStore:
             batch_size=batch_size,
             pause=pause,
             dry_run=dry_run,
+            only_json=only_json,
             on_progress=on_progress,
         )
         context, _, _ = self._require_open()
@@ -576,7 +580,7 @@ class DocumentStore:
     ) -> int:
         """Store streams and events that come from another store, in the order that they are given. Returns how many::
 
-            states = await old.events.query_stream_states().include_archived().to_list()
+            states = await old.events.query_stream_states().to_list()
             events = await old.events.query_all_raw_events().include_archived().include_tags().to_list()
             await store.import_events(states, events)
 
@@ -704,9 +708,9 @@ class DocumentStore:
     async def describe_index_usage(self, model: type[BaseModel]) -> DocumentIndexUsage:
         """How large the indexes of a document type are and how much they are used, as the server has counted it."""
         _, storage, _ = self._require_open()
-        table = storage.registry.mapping_for(model).table
+        schema, table = storage.registry.mapping_for(model).location
         async with self._pool.connection() as connection:
-            return await fetch_index_usage(connection, self.options.schema, table)
+            return await fetch_index_usage(connection, schema, table)
 
     async def preview_high_water_advance(self, *, tenant: str | None = None) -> HighWaterPreview:
         """What `advance_high_water_mark_to_latest` would do now, without doing it."""
@@ -915,8 +919,8 @@ class DocumentStore:
             if schema := await inspect_schema(connection, self.options):
                 return schema
         raise SchemaMismatchError(
-            f"schema {self.options.schema!r} has no Marten 10 event store; create it, or let PyMarten do so with"
-            " StoreOptions(auto_create=AutoCreate.CREATE_OR_UPDATE)"
+            f"schema {self.options.schema_of_events!r} has no Marten 10 event store; create it, or let PyMarten"
+            " do so with StoreOptions(auto_create=AutoCreate.CREATE_OR_UPDATE)"
         )
 
     async def _settle(self) -> None:

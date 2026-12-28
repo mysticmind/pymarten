@@ -14,6 +14,9 @@ TEMPORARY = "pg_temp"
 """The schema of a connection's temporary objects. In names that PostgreSQL returns, a number follows."""
 
 _TEMPORARY = re.compile(r"\bpg_temp(_\d+)?\.")
+SHARED_FUNCTION = r"mt_(?:immutable|grams|jsonb|safe_unaccent)"
+"""The start of the names of functions that all documents share. They are in the schema of the store."""
+_SHARED = re.compile(rf"{_TEMPORARY.pattern}(?={SHARED_FUNCTION})")
 _SERIAL = {"smallint": "smallserial", "integer": "serial", "bigint": "bigserial"}
 
 
@@ -122,8 +125,13 @@ def _squeeze(text: str) -> str:
     return "".join(text.split()).lower()
 
 
-def rename_schema(text: str, schema: str) -> str:
-    """Move SQL that was written for the temporary schema to another one, whose name is quoted if it needs to be."""
+def rename_schema(text: str, schema: str, functions: str | None = None) -> str:
+    """Move SQL that was written for the temporary schema to another one, whose name is quoted if it needs to be.
+
+    `functions` is the schema of the functions that all documents share, if that is another one.
+    """
+    if functions is not None:
+        text = _SHARED.sub(lambda _: f"{functions}.", text)
     plain = schema[1:-1].replace('""', '"') if schema.startswith('"') else schema
     literal = "'" + plain.replace("'", "''") + "'"
     return _TEMPORARY.sub(lambda _: f"{schema}.", text).replace(f"'{TEMPORARY}'", literal)
@@ -197,15 +205,21 @@ where c.relnamespace = %(schema)s and c.relkind = 'S'
 
 
 async def take_snapshot(
-    connection: AsyncConnection[Any], schema: int, *, move_to: str, like: Snapshot | None = None
+    connection: AsyncConnection[Any],
+    schema: int,
+    *,
+    move_to: str,
+    functions_in: str | None = None,
+    like: Snapshot | None = None,
 ) -> Snapshot:
     """Describe a schema, given by its oid, or only those of its objects that another snapshot names.
 
-    `search_path` must be empty, so that names include their schema. That of temporary objects becomes `move_to`.
+    `search_path` must be empty, so that names include their schema. That of temporary objects becomes `move_to`, except
+    that shared functions are left out if they are in another schema, `functions_in`.
     """
 
     def moved(text: str) -> str:
-        return rename_schema(text, move_to)
+        return rename_schema(text, move_to, functions_in)
 
     async with connection.cursor(row_factory=tuple_row) as cursor:
         values: dict[str, Any] = {
@@ -249,6 +263,7 @@ async def take_snapshot(
         functions = [
             Function(name, moved(signature), interface, moved(definition))
             async for name, signature, interface, definition in await cursor.execute(_FUNCTIONS, values)
+            if functions_in is None or not re.match(SHARED_FUNCTION, name)
         ]
         sequences = {name: (quoted, start) async for name, quoted, start in await cursor.execute(_SEQUENCES, values)}
     return Snapshot(

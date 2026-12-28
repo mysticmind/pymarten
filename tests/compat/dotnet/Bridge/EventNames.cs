@@ -27,6 +27,19 @@ public record Renamed<T>(T Name);
 
 public record UserRemoved(string Name);
 
+public class Versions
+{
+    public class V1
+    {
+        public record CustomerCreated(string Name);
+    }
+
+    public class V2
+    {
+        public record CustomerCreated(string Name, string Email);
+    }
+}
+
 public class Outer
 {
     public class Kept
@@ -84,6 +97,10 @@ public static class EventNames
     {
         opts.DatabaseSchemaName = request.Schema!;
         opts.Events.StreamIdentity = StreamIdentity.AsString;
+        // Not registered in "unknown", so that only the names of the classes are left to go by.
+        if (request.Start == "versions")
+            opts.Events.AddEventTypes([typeof(Versions.V1.CustomerCreated), typeof(Versions.V2.CustomerCreated)]);
+        if (request.Start is "versions" or "unknown") return;
         if (request.Start is not null) opts.Events.EventNamingStyle = EventNamingStyle.SmarterTypeName;
         opts.Events.AddEventTypes([
             typeof(GroupEvents.Created), typeof(GroupEvents.OfMembers.MemberAdded), typeof(UserRemoved),
@@ -100,6 +117,19 @@ public static class EventNames
 
     public static async Task<JsonNode> HandleAsync(IDocumentSession session, Request request)
     {
+        if (request.Start is "versions" or "unknown")
+        {
+            if (request.Start == "versions")
+            {
+                session.Events.Append("dotnet", new Versions.V1.CustomerCreated("Ann"),
+                    new Versions.V2.CustomerCreated("Bob", "bob@example.com"));
+                await session.SaveChangesAsync();
+            }
+
+            var found = await session.Events.FetchStreamAsync(request.Stream!);
+            return new JsonArray(found.Select(x => (JsonNode)$"{x.EventTypeName}: {x.Data}").ToArray());
+        }
+
         var id = Guid.Parse("11111111-2222-3333-4444-555555555555");
         var removed = new UserRemoved("d");
         session.Events.Append("dotnet", new GroupEvents.Created("a"), new GroupEvents.OfMembers.MemberAdded("b"), removed,

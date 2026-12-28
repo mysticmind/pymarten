@@ -42,6 +42,9 @@ class Outcome[T]:
     action: ActionType = ActionType.STORE
 
 
+type Annotate = Callable[[Any, Event[Any]], Any]
+
+
 @dataclass(frozen=True, slots=True)
 class ExplicitCode:
     """The one method that builds an aggregate."""
@@ -56,6 +59,8 @@ class ExplicitCode:
     """Whether it is a method of the aggregate itself."""
     from_nothing: bool = False
     """Whether it also makes the first state, from `None`."""
+    annotate: Annotate | None = None
+    """What to do with the aggregate after each event."""
 
     def handles(self, event: Event[Any]) -> bool:
         return isinstance(event.data, self.handled)
@@ -74,9 +79,14 @@ class ExplicitCode:
             aggregate, action = await self._run(aggregate, identity, session, own, own[-1])
             if action in (ActionType.DELETE, ActionType.HARD_DELETE):
                 aggregate = None
+            if aggregate is not None and self.annotate:
+                for event in own:
+                    aggregate = self.annotate(aggregate, event)
             return Outcome(aggregate, action)
         for event in own:
             aggregate = await self._run(aggregate, identity, session, event, event)
+            if aggregate is not None and self.annotate:
+                aggregate = self.annotate(aggregate, event)
         return Outcome(aggregate)
 
     async def _run(
@@ -100,7 +110,11 @@ def _hint(function: Callable[..., Any], count: int, position: int, where: str, u
 
 
 def _handled(annotation: Any, where: str) -> tuple[tuple[type, ...], bool]:  # noqa: ANN401
+    from pymarten.session import QuerySession
+
     options = event_options(annotation, where)
+    if any(issubclass(event_type, QuerySession) for event_type, _ in options):
+        raise ConfigurationError(f"{where} takes the session where the event should be, so swap them")
     if len(wants := {wants_metadata for _, wants_metadata in options}) > 1:
         raise ConfigurationError(f"{where} must take Event[...] for all types of events, or for none")
     return tuple(event_type for event_type, _ in options), wants.pop()
@@ -151,7 +165,7 @@ def _pure_code(owner: type[BaseModel], name: str, where: str) -> ExplicitCode:
     return ExplicitCode(where, call, handled, takes_all=False, of_model=True, from_nothing=True)
 
 
-def code_of_projection(projection: object, base: type) -> ExplicitCode | None:
+def code_of_projection(projection: object, base: type, annotate: Annotate | None = None) -> ExplicitCode | None:
     """The method of a projection that overrides one of those that do nothing."""
     owner = type(projection)
     names = ("evolve", "evolve_async", "determine_action", "determine_action_async")
@@ -175,4 +189,4 @@ def code_of_projection(projection: object, base: type) -> ExplicitCode | None:
             argument = [event.data for event in argument] if takes_all else argument.data
         return method(aggregate, identity, session, argument) if has_session else method(aggregate, identity, argument)
 
-    return ExplicitCode(where, call, handled, takes_all)
+    return ExplicitCode(where, call, handled, takes_all, annotate=annotate)

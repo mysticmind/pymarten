@@ -38,6 +38,8 @@ class EventRegistry:
         self._binary_serializers: dict[type[BaseModel], EventBinarySerializer] = {}
         self._by_alias: dict[str, type[BaseModel]] = {}
         self._by_type: dict[type[BaseModel], str] = {}
+        self._dotnet_types: dict[type[BaseModel], str] = {}
+        self._by_dotnet_type: dict[str, type[BaseModel]] = {}
         self.tags = TagRegistry()
         self.cached_for_writing: set[type[BaseModel]] = set()
         self.register_as(event_alias(Archived), Archived)
@@ -109,8 +111,15 @@ class EventRegistry:
                 raise ConfigurationError(f"{event_type!r} is not an event type, which is a Pydantic model")
             self.register_as(self._name_of(event_type), event_type)
 
-    def register_as(self, alias: str, event_type: type[BaseModel]) -> None:
-        """Register an event type under the name it has in a .NET store."""
+    def register_as(self, alias: str, event_type: type[BaseModel], *, dotnet_type: str | None = None) -> None:
+        """Register an event type under the name it has in a .NET store.
+
+        With the full name of the .NET class as `dotnet_type`, .NET can read these events even if it has not
+        registered them. It also tells classes apart that share a name, because they are in different namespaces::
+
+            store.events.register_as("order_placed", OrderPlaced, dotnet_type="Shop.V1.OrderPlaced, Shop")
+            store.events.register_as("order_placed", OrderPlacedV2, dotnet_type="Shop.V2.OrderPlaced, Shop")
+        """
         if issubclass(event_type, SyntheticEvent):
             raise ConfigurationError(f"{event_type.__name__} only exists within a composite projection")
         if alias in self._upcasters and self._upcasters[alias].source is not event_type:
@@ -118,11 +127,23 @@ class EventRegistry:
                 f"stored events of type {alias!r} are the old form of {self._upcasters[alias].target.__name__}, so"
                 f" {event_type.__name__} needs another name; register it with register_as()"
             )
-        if self._by_alias.get(alias, event_type) is not event_type:
-            raise ConfigurationError(f"event type {alias!r} is already registered as {self._by_alias[alias].__name__}")
         if self._by_type.get(event_type, alias) != alias:
             raise ConfigurationError(f"{event_type.__name__} is already registered as {self._by_type[event_type]!r}")
-        self._by_alias[alias] = event_type
+        first = self._by_alias.get(alias, event_type)
+        if first is not event_type and not (dotnet_type and first in self._dotnet_types):
+            raise ConfigurationError(
+                f"event type {alias!r} is already registered as {first.__name__}; both need a dotnet_type if they are"
+                " to share that name"
+            )
+        if dotnet_type:
+            owner = self._by_dotnet_type.get(dotnet_type, event_type)
+            if owner is not event_type or self._dotnet_types.get(event_type, dotnet_type) != dotnet_type:
+                raise ConfigurationError(
+                    f"the dotnet_type {dotnet_type!r} belongs to one event type, and only one to each"
+                )
+            self._dotnet_types[event_type] = dotnet_type
+            self._by_dotnet_type[dotnet_type] = event_type
+        self._by_alias.setdefault(alias, event_type)
         self._by_type[event_type] = alias
 
     @overload
@@ -233,11 +254,31 @@ class EventRegistry:
 
     def aliases_of(self, types: tuple[type, ...]) -> list[str]:
         """The stored names of all event types that are read as one that derives from any of these."""
-        known = self._by_alias | {alias: upcaster.target for alias, upcaster in self._upcasters.items()}
-        return [alias for alias, event_type in known.items() if issubclass(event_type, types)]
+        known = [(alias, event_type) for event_type, alias in self._by_type.items()]
+        known += [(alias, upcaster.target) for alias, upcaster in self._upcasters.items()]
+        return list(dict.fromkeys(alias for alias, event_type in known if issubclass(event_type, types)))
 
-    def type_for(self, alias: str) -> type[BaseModel]:
-        try:
-            return self._by_alias[alias]
-        except KeyError:
-            raise UnknownEventTypeError(alias) from None
+    def dotnet_type_of(self, event_type: type[BaseModel]) -> str | None:
+        """The full name of the .NET class, if that is known."""
+        return self._dotnet_types.get(event_type)
+
+    def sharing(self, event_type: type[BaseModel]) -> list[type[BaseModel]]:
+        """All types with the name of this one, if there are others. The first also gets events without a .NET type."""
+        alias = self.alias_for(event_type)
+        types = [each for each, name in self._by_type.items() if name == alias]
+        first = self._by_alias[alias]
+        return sorted(types, key=lambda each: each is not first) if len(types) > 1 else []
+
+    @property
+    def has_shared_names(self) -> bool:
+        """Whether a name alone does not always tell the type."""
+        return len(self._by_type) > len(self._by_alias)
+
+    def type_for(self, alias: str, dotnet_type: str | None = None) -> type[BaseModel]:
+        """The type of a stored event. As in .NET, its class decides if that is known, and otherwise its name."""
+        event_type = self._by_dotnet_type.get(dotnet_type or "") or self._by_alias.get(alias)
+        if event_type is None:
+            raise UnknownEventTypeError(alias)
+        if dotnet_type and dotnet_type not in self._by_dotnet_type and self.sharing(event_type):
+            raise UnknownEventTypeError(f"{alias} of {dotnet_type}")
+        return event_type

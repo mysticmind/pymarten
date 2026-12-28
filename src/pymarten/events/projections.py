@@ -21,7 +21,7 @@ from pymarten.documents.storage import DocumentId
 from pymarten.errors import ConfigurationError
 from pymarten.events.aggregation import Aggregator, aggregator_for
 from pymarten.events.base import Projection
-from pymarten.events.explicit import ActionType, ExplicitCode, code_of_projection
+from pymarten.events.explicit import ActionType, Annotate, ExplicitCode, code_of_projection
 from pymarten.events.flat_tables import TableProjection
 from pymarten.events.model import Archived, Event, References, SyntheticEvent, blame, label, without_stream
 from pymarten.events.natural_keys import LookupKey, NaturalKeys, read_natural_keys
@@ -241,9 +241,35 @@ class _AggregateProjection[T: BaseModel](Projection):
         this projection. They are not stored. To look up documents by their ids, `enrich_with` is easier.
         """
 
+    def apply_metadata(self, snapshot: T, event: Event[Any], /) -> T:
+        """Override this to note something about every event, in addition to what the methods for its type do::
+
+            def apply_metadata(self, trip: Trip, event: Event[Any]) -> Trip:
+                trip.changed_at, trip.changed_by = event.timestamp, event.user_name
+                return trip
+
+        It is called after each event that the projection handles, as long as there is a document. `determine_action`
+        takes several events at once, so then it is called for each of them at the end.
+        """
+        raise NotImplementedError
+
+    @property
+    def annotate(self) -> Annotate | None:
+        """`apply_metadata`, if it does anything."""
+        if type(self).apply_metadata is _AggregateProjection.apply_metadata:
+            return None
+
+        def annotate(snapshot: T, event: Event[Any]) -> T:
+            result: T | None = self.apply_metadata(snapshot, event)
+            if result is None:
+                raise ConfigurationError(f"{type(self).__name__}.apply_metadata must return the document")
+            return result
+
+        return annotate
+
     def explicit_code(self) -> ExplicitCode | None:
         """The method that builds the whole document, if there is one."""
-        return code_of_projection(self, _AggregateProjection)
+        return code_of_projection(self, _AggregateProjection, self.annotate)
 
     @property
     def enriches(self) -> bool:
@@ -316,17 +342,22 @@ class EventGrouping:
     """The events that belong to each document."""
 
     def __init__(self) -> None:
-        self._groups: dict[DocumentId, dict[UUID, Event[Any]]] = {}
+        self._groups: dict[DocumentId, dict[tuple[UUID, int], Event[Any]]] = {}
 
     def add_event(self, document_id: DocumentId, event: Event[Any] | BaseModel) -> None:
         """Give an event to a document.
 
         A model that is not a stored event is wrapped in one. It is applied before all stored events, wherever it was
-        added, because it has no place in the sequence.
+        added, because it has no place in the sequence. To put it right after a stored event, give that other data::
+
+            grouping.add_event("all", replace(event, data=Shipped()))
+
+        An event that is added to a document twice only counts once.
         """
         if not isinstance(event, Event):
             event = without_stream(event)
-        self._groups.setdefault(plain(document_id), {})[event.id] = event
+        # The data belongs to the key, because a copy with other data is another event.
+        self._groups.setdefault(plain(document_id), {})[event.id, id(event.data)] = event
 
     def add_events(self, document_id: DocumentId, events: Iterable[Event[Any]]) -> None:
         for event in events:
@@ -903,6 +934,7 @@ class ProjectionRegistry:
                 self._events.register_missing(
                     handler.rule.event_type for handler in handlers if _is_event(handler.rule.event_type)
                 )
+                self._documents.expect(projection.teardown_documents())
                 return projection
             case SingleStreamProjection() | MultiStreamProjection():
                 model: type[BaseModel] = projection.aggregate_type
@@ -918,6 +950,7 @@ class ProjectionRegistry:
                         code=projection.explicit_code(),
                         enrich=projection.enrich if projection.enriches else None,
                         enriched_types=projection.enriched_types,
+                        annotate=projection.annotate,
                     ),
                     lifecycle,
                     grouping,
@@ -1127,13 +1160,17 @@ class ProjectionRegistry:
         """The types that ids of aggregates have of their own, with the aggregate if such an id can name a stream."""
         found: list[tuple[type[RootModel[Any]], type[BaseModel] | None]] = []
         for aggregate, source in self._aggregates.items():
-            is_live = source.lifecycle is ProjectionLifecycle.LIVE  # and no document, which mapping_for would make it
-            name = "id" if is_live else self._documents.mapping_for(aggregate).id_field
-            field = aggregate.model_fields.get(name)
-            if field is not None and (value_type := value_type_of(field.annotation)):
+            if value_type := self.typed_id_of(source):
                 by_tag = source.grouping is not None and source.grouping.groups_only_by_tag
                 found.append((value_type, None if by_tag else aggregate))
         return found
+
+    def typed_id_of(self, source: AggregateSource[Any]) -> type[RootModel[Any]] | None:
+        """The type that ids of an aggregate have of their own, if they do."""
+        is_live = source.lifecycle is ProjectionLifecycle.LIVE  # and no document, which mapping_for would make it
+        name = "id" if is_live else self._documents.mapping_for(source.aggregate_type).id_field
+        field = source.aggregate_type.model_fields.get(name)
+        return value_type_of(field.annotation) if field is not None else None
 
     @property
     def grouping_tags(self) -> dict[type[RootModel[Any]], str]:

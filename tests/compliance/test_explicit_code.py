@@ -462,6 +462,11 @@ def soft_deleted(lifecycle: ProjectionLifecycle) -> Callable[[DocumentStore], ob
     return register
 
 
+@pytest.mark.baseline(
+    "EventSourcingTests.using_custom_aggregate_with_soft_deletes_and_update_only_events.update_only_when_aggregate_does_not_exist",
+    "EventSourcingTests.using_custom_aggregate_with_soft_deletes_and_update_only_events.start_and_increment",
+    "EventSourcingTests.using_custom_aggregate_with_soft_deletes_and_update_only_events.trigger_initial_delete",
+)
 @pytest.mark.parametrize("lifecycle", [ProjectionLifecycle.INLINE, ProjectionLifecycle.ASYNC], ids=["inline", "async"])
 async def test_documents_can_be_deleted_and_come_back(open_store: OpenStore, lifecycle: ProjectionLifecycle) -> None:
     store = await open_store(soft_deleted(lifecycle))

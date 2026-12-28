@@ -18,7 +18,7 @@ from pymarten.events.model import Event
 type Transform = Callable[[Any], BaseModel]
 
 # The name of the .NET class belongs to the type that the event had.
-_DOTNET_TYPE = "case when {table}type = {new} then {table}mt_dotnet_type end"
+_DOTNET_TYPE = "coalesce({own}, case when {table}type = {new} then {table}mt_dotnet_type end)"
 
 
 @dataclass(frozen=True, slots=True)
@@ -38,7 +38,7 @@ async def write_change(cursor: AsyncCursor[Any], context: EventStoreContext, ten
     if context.conjoined and change.tenant_id not in (None, tenant):
         raise EventNotFoundError(change.sequence)
     recorded = context.schema.append_parameters
-    changes = [f"mt_dotnet_type = {_DOTNET_TYPE.format(table='', new='%(type)s')}"]
+    changes = [f"mt_dotnet_type = {_DOTNET_TYPE.format(own='%(dotnet)s::varchar', table='', new='%(type)s')}"]
     if "headers" in recorded:
         changes.append("headers = %(headers)s::jsonb")
     if change.new_id is not None:
@@ -61,6 +61,7 @@ async def write_change(cursor: AsyncCursor[Any], context: EventStoreContext, ten
             "data": text,
             "bdata": binary,
             "type": context.registry.alias_for(type(change.data)),
+            "dotnet": context.registry.dotnet_type_of(type(change.data)),
             "headers": None if headers is None else context.serializer.dumps(dict(headers)),
             "id": change.new_id,
             "sequence": change.sequence,
@@ -105,6 +106,7 @@ class Rewrite:
     batch_size: int
     pause: timedelta
     dry_run: bool
+    only_json: bool
     on_progress: Callable[[RewriteProgress], Awaitable[None]] | None
 
     def __post_init__(self) -> None:
@@ -161,6 +163,8 @@ class Rewrite:
             conditions.append("type = any(%(types)s)")
         if self.tenant is not None:
             conditions.append("tenant_id = %(tenant)s")
+        if self.only_json:
+            conditions.append("bdata is null")
         if self.stop_after is not None:
             conditions.append("seq_id <= %(stop_after)s")
         query = sql.SQL(
@@ -195,6 +199,7 @@ class Rewrite:
             "tenants": [event.tenant_id for event, _ in events],
             "versions": [version for _, version in events],
             "types": [context.registry.alias_for(type(data)) for data in new],
+            "dotnets": [context.registry.dotnet_type_of(type(data)) for data in new],
             "data": [text for text, _ in contents],
             "bdata": [binary for _, binary in contents],
         }
@@ -211,9 +216,11 @@ with changed as (
         pg_column_size(e.data) + coalesce(pg_column_size(e.bdata), 0) as bytes_before,
         pg_column_size(n.data) + coalesce(pg_column_size(n.bdata), 0) as bytes_after
     from unnest(%(sequences)s::bigint[], %(tenants)s::varchar[], %(versions)s::text[], %(types)s::varchar[],
-            %(data)s::jsonb[], %(bdata)s::bytea[]) as n(seq_id, tenant_id, version, type, data, bdata)
+            %(dotnets)s::varchar[], %(data)s::jsonb[], %(bdata)s::bytea[])
+            as n(seq_id, tenant_id, version, type, dotnet, data, bdata)
         join {events} e on e.seq_id = n.seq_id and e.tenant_id = n.tenant_id
     where e.type <> n.type or e.data <> n.data or e.bdata is distinct from n.bdata
+        or e.mt_dotnet_type <> n.dotnet or (e.mt_dotnet_type is null and n.dotnet is not null)
 )"""
 _SIZES = """, (select count(*) from changed),
     (select coalesce(sum(bytes_before), 0)::bigint from changed where is_current),
@@ -222,7 +229,8 @@ _SIZES = """, (select count(*) from changed),
 _DRY_RUN = f"{_CHANGED} select (select count(*) from changed where is_current){_SIZES}"  # noqa: S608
 _WRITE = f"""{_CHANGED}, written as (
     update {{events}} e
-    set type = c.type, data = c.data, bdata = c.bdata, mt_dotnet_type = {_DOTNET_TYPE.format(table="e.", new="c.type")}
+    set type = c.type, data = c.data, bdata = c.bdata,
+        mt_dotnet_type = {_DOTNET_TYPE.format(own="c.dotnet", table="e.", new="c.type")}
     from changed c where e.seq_id = c.seq_id and e.tenant_id = c.tenant_id and e.xmin::text = c.version
     returning 1
 ) select (select count(*) from written){_SIZES}"""  # noqa: S608

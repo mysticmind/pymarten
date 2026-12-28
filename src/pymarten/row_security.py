@@ -50,14 +50,14 @@ async def current_settings(connection: AsyncConnection[Any], settings: Collectio
     return tuple(await (await connection.execute(query, (["row_security", *settings],))).fetchall())
 
 
-async def settings_in_use(connection: AsyncConnection[Any], schema: str) -> list[str]:
+async def settings_in_use(connection: AsyncConnection[Any], schemas: Collection[str]) -> list[str]:
     """The settings that the policies of tables look at, whoever made these."""
     query = r"""
         select distinct substring(pg_get_expr(p.polqual, p.polrelid) from $$current_setting\('([^']+)'$$)
         from pg_policy p join pg_class c on c.oid = p.polrelid join pg_namespace n on n.oid = c.relnamespace
-        where n.nspname = %s and p.polname = %s
+        where n.nspname = any(%s) and p.polname = %s
     """
-    rows = await (await connection.execute(query, (schema, POLICY))).fetchall()
+    rows = await (await connection.execute(query, (list(schemas), POLICY))).fetchall()
     return [name for (name,) in rows if name]
 
 

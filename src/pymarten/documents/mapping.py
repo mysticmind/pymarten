@@ -26,8 +26,8 @@ from pydantic import (
 from pymarten.documents.indexes import DocumentIndex, FullTextIndex, Index
 from pymarten.errors import ConfigurationError, SchemaMismatchError
 from pymarten.metadata import INFORMATIONAL, OPTIONAL_METADATA, Metadata
-from pymarten.naming import MAX_IDENTIFIER, document_name, runtime_name, type_alias
-from pymarten.options import UNNAMED_TENANT, Hilo, StoreOptions, TenancyStyle
+from pymarten.naming import MAX_IDENTIFIER, Location, document_name, runtime_name, type_alias
+from pymarten.options import UNNAMED_TENANT, Hilo, StoreOptions, TenancyStyle, check_schema
 from pymarten.partitioning import BY_DELETION, Hypertable, ManagedTenantPartitions, Partitions, RollingPartitions
 from pymarten.row_security import tenant_setting
 from pymarten.schema import parameters
@@ -310,6 +310,9 @@ class DocumentMapping[T: BaseModel]:
 
     model: type[T]
     alias: str
+    schema: str
+    functions_schema: str
+    """Where the functions are that all documents share, which is the schema of the store."""
     tenancy: TenancyStyle
     soft_deleted: bool
     concurrency: Concurrency
@@ -391,6 +394,10 @@ class DocumentMapping[T: BaseModel]:
     @property
     def table(self) -> str:
         return f"mt_doc_{self.alias}"
+
+    @property
+    def location(self) -> Location:
+        return self.schema, self.table
 
     @property
     def conjoined(self) -> bool:
@@ -518,6 +525,7 @@ class DocumentRegistry:
         """Those that sessions tell PostgreSQL their tenant with."""
         self._subclasses: dict[type[BaseModel], DocumentMapping[Any]] = {}
         self._projected: dict[type[BaseModel], int] = {}
+        self._expected: dict[type[BaseModel], int] = {}
         """The documents that projections write, with the version of the projection."""
         self._shared: set[type[BaseModel]] = set()
         """Those of them that all tenants share."""
@@ -527,7 +535,13 @@ class DocumentRegistry:
     def referenced_by(self, mapping: DocumentMapping[Any]) -> list[DocumentMapping[Any]]:
         """The document types that a type has foreign keys to, each with the settings of its table."""
         models = dict.fromkeys(key.references for key in mapping.foreign_keys if not isinstance(key.references, str))
-        return list({found.table: found for found in map(self.table_of, models)}.values())
+        return list({found.location: found for found in map(self.table_of, models)}.values())
+
+    @property
+    def schemas(self) -> list[str]:
+        """All that have tables of the store, except for those of projections with a table of their own."""
+        own = (self.mapping_for(model).schema for model in self.models)
+        return list(dict.fromkeys((self._options.schema, self._options.schema_of_events, *own)))
 
     def table_of(self, model: type[BaseModel]) -> DocumentMapping[Any]:
         """The settings of the table that a class is in, which are those of its base class."""
@@ -550,7 +564,12 @@ class DocumentRegistry:
     @property
     def models(self) -> list[type[BaseModel]]:
         """Every type that is known to be stored in a table of its own."""
-        return [*self._mappings, *(self._projected.keys() - self._mappings.keys() - self._subclasses.keys())]
+        expected = self._projected | self._expected
+        return [*self._mappings, *(expected.keys() - self._mappings.keys() - self._subclasses.keys())]
+
+    def expect(self, models: Iterable[type[BaseModel]]) -> None:
+        """Note that these will be stored, so that they have a table from the start. They can still be registered."""
+        self._expected.update(dict.fromkeys(models, 1))
 
     def project(self, model: type[BaseModel], version: int = 1, *, is_shared: bool = False) -> None:
         """Note that a projection writes these documents. As in .NET, their revision is the version of the stream.
@@ -570,6 +589,7 @@ class DocumentRegistry:
         model: type[T],
         *,
         alias: str | None = None,
+        schema: str | None = None,
         tenancy: TenancyStyle | None = None,
         soft_deleted: bool | None = None,
         concurrency: Concurrency | None = None,
@@ -594,6 +614,7 @@ class DocumentRegistry:
         """Choose how a document type is stored. The settings must match those of any .NET store on the same database.
 
         - `alias` names the table, `mt_doc_<alias>`. It is the lower-case class name by default.
+        - `schema` is where the table is, if that is not the schema of the store.
         - `tenancy` is the store's by default.
         - `soft_deleted` marks deleted documents instead of removing them. The model may have the fields `deleted: bool`
           and `deleted_at: datetime | None`, which are then filled in.
@@ -607,7 +628,7 @@ class DocumentRegistry:
         - Without these, and `soft_deleted`, `StoreOptions.document_defaults` decides.
         - `duplicated` fields are copied to columns of their own. With `Duplicate`, these can have another type.
         - `dotnet_type` is the full name of the .NET class, if .NET needs to see it.
-        - `ignored_indexes` are the names of indexes that others have added, and that must stay when tables are updated.
+        - `ignored_indexes` are the names of indexes that are up to others, and are not created, changed or dropped.
         - `subclasses` are stored in the same table. Loading or querying one class also finds its subclasses, each
           document as what it was stored as. A mapping can give them other names than those .NET would.
         - `foreign_keys` are fields that refer to other documents. They are duplicated as well. `save_changes` writes
@@ -624,8 +645,15 @@ class DocumentRegistry:
         """
         if model in self._mappings or model in self._subclasses:
             raise ConfigurationError(f"{model.__name__} is already registered or in use")
+        if schema is not None:
+            check_schema(schema)
         defaults = self._options.document_defaults
         soft_deleted = defaults.soft_deleted if soft_deleted is None else soft_deleted
+        if concurrency is Concurrency.OPTIMISTIC and model in self._projected:
+            raise ConfigurationError(
+                f"{model.__name__} is written by a projection, which stores the version of the events as a revision, so"
+                " it cannot have Concurrency.OPTIMISTIC"
+            )
         concurrency = concurrency or defaults.concurrency or Concurrency.NONE
         metadata = defaults.metadata if metadata is None else metadata
         if start_indexes_by_tenant is None:
@@ -731,6 +759,8 @@ class DocumentRegistry:
         mapping = DocumentMapping(
             model=model,
             alias=alias,
+            schema=schema or self._options.schema,
+            functions_schema=self._options.schema,
             tenancy=tenancy or self._options.tenancy,
             soft_deleted=soft_deleted,
             concurrency=concurrency,
@@ -765,7 +795,7 @@ class DocumentRegistry:
         if len(mapping.table) > MAX_IDENTIFIER:
             raise ConfigurationError(f"{mapping.table} is too long for a table name; give {model.__name__} an alias")
         for other in self._mappings.values():
-            if other.alias == mapping.alias:
+            if other.location == mapping.location:
                 raise ConfigurationError(f"{model.__name__} and {other.model.__name__} would share {mapping.table}")
         id_type = mapping.id_type  # This also checks the id field.
         if identity_key and id_type != "varchar":

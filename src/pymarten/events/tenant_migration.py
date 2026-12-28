@@ -119,8 +119,11 @@ class ConjoinedToPartitionedMigration:
             raise ConfigurationError("the new store must have partition_events_by_tenant=True")
         if source.stream_identity is not target.stream_identity:
             raise ConfigurationError("both stores must have the same stream_identity")
-        if source.event_metadata and not target.event_metadata:
-            raise ConfigurationError("the new store needs event_metadata=True, or it loses that of the old one")
+        if lost := source.recorded_event_metadata - target.recorded_event_metadata:
+            names = ", ".join(sorted(kind.name for kind in lost))
+            raise ConfigurationError(
+                f"the new store must have {names} in its event_metadata, or loses that of the old one"
+            )
         if _place(self._source) == _place(self._target):
             raise ConfigurationError("the new store must have a schema or database of its own")
 
@@ -128,10 +131,10 @@ class ConjoinedToPartitionedMigration:
         """The tenants of the old store, without copying anything."""
         async with await self._connect(self._target) as connection:
             completed = set[str]()
-            if await table_exists(connection, self._target.options.schema, _LOG):
+            if await table_exists(connection, self._target.options.schema_of_events, _LOG):
                 query = sql.SQL("select tenant_id from {} where completed is not null").format(self._log)
                 completed = {tenant for (tenant,) in await (await connection.execute(query)).fetchall()}
-        schema = self._source.options.schema
+        schema = self._source.options.schema_of_events
         inventory = sql.SQL(_INVENTORY).format(
             events=sql.Identifier(schema, "mt_events"), streams=sql.Identifier(schema, "mt_streams")
         )
@@ -183,7 +186,7 @@ class ConjoinedToPartitionedMigration:
                 "name": HIGH_WATER_MARK,
             }
             await connection.execute(sql.SQL(_NOTE).format(log=self._log), values)
-            progression = sql.Identifier(self._target.options.schema, "mt_event_progression")
+            progression = sql.Identifier(self._target.options.schema_of_events, "mt_event_progression")
             await connection.execute(sql.SQL(_RAISE_MARK).format(progression=progression), values)
 
     async def _streams(self, tenant: str) -> AsyncGenerator[StreamState]:
@@ -208,7 +211,7 @@ class ConjoinedToPartitionedMigration:
 
     @property
     def _log(self) -> sql.Identifier:
-        return sql.Identifier(self._target.options.schema, _LOG)
+        return sql.Identifier(self._target.options.schema_of_events, _LOG)
 
     @staticmethod
     async def _connect(store: DocumentStore) -> AsyncConnection[Any]:
@@ -217,4 +220,4 @@ class ConjoinedToPartitionedMigration:
 
 def _place(store: DocumentStore) -> tuple[object, ...]:
     settings = conninfo_to_dict(store._conninfo)
-    return (*(str(settings.get(name) or "") for name in ("host", "port", "dbname")), store.options.schema)
+    return (*(str(settings.get(name) or "") for name in ("host", "port", "dbname")), store.options.schema_of_events)

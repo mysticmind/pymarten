@@ -41,6 +41,7 @@ def key_table(name: str, column_type: str, options: StoreOptions) -> SchemaPart:
             *create,
             f'create index "{shorten(f"idx_{name}_{stream}")}" on {TEMPORARY}."{name}" ({stream})',
         ),
+        schema=options.schema_of_events,
         table=name,
         # Without partitions, this column is not kept up to date.
         archived={name: f"(select s.is_archived from {TEMPORARY}.mt_streams s where s.id = old.{stream}{own})"},  # noqa: S608
@@ -58,7 +59,9 @@ def key_table(name: str, column_type: str, options: StoreOptions) -> SchemaPart:
 
 async def open_key_table(connection: AsyncConnection[Any], name: str, column_type: str, options: StoreOptions) -> None:
     """Find the table, or create or update it if the options allow."""
-    if options.auto_create is not AutoCreate.CREATE_ONLY or not await table_exists(connection, options.schema, name):
+    if options.auto_create is not AutoCreate.CREATE_ONLY or not await table_exists(
+        connection, options.schema_of_events, name
+    ):
         await bring_up_to_date(
             connection,
             options.schema,
@@ -66,8 +69,8 @@ async def open_key_table(connection: AsyncConnection[Any], name: str, column_typ
             options.auto_create,
             options.schema_role,
         )
-    if not await table_exists(connection, options.schema, name):
+    if not await table_exists(connection, options.schema_of_events, name):
         raise SchemaMismatchError(
-            f"schema {options.schema!r} has no table {name}; create it, or let PyMarten do so with"
+            f"schema {options.schema_of_events!r} has no table {name}; create it, or let PyMarten do so with"
             " StoreOptions(auto_create=AutoCreate.CREATE_OR_UPDATE)"
         )

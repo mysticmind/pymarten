@@ -51,7 +51,12 @@ class Signature:
     event_types: list[tuple[type, bool]]
     extra: int
     """How many parameters follow the event."""
+    extra_types: tuple[Any, ...]
+    """Their annotations, `Any` if there is none."""
     returns: Any
+    where: str
+    """Which method this is, for messages."""
+    is_async: bool
 
 
 def signature_of(
@@ -63,4 +68,11 @@ def signature_of(
     hints = get_type_hints(function)
     if len(parameters) - 1 not in extra or parameters[0] not in hints:
         raise ConfigurationError(f"{where} must take one event, with a type annotation{then}")
-    return Signature(event_options(hints[parameters[0]], where), len(parameters) - 1, hints.get("return", NoneType))
+    return Signature(
+        event_types=event_options(hints[parameters[0]], where),
+        extra=len(parameters) - 1,
+        extra_types=tuple(hints.get(name, Any) for name in parameters[1:]),
+        returns=hints.get("return", NoneType),
+        where=where,
+        is_async=inspect.iscoroutinefunction(function),
+    )

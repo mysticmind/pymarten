@@ -722,6 +722,9 @@ async def test_a_deleted_version_never_comes_back(lives: DocumentStore) -> None:
             await stale.save_changes()
 
 
+@pytest.mark.baseline(
+    "EventSourcingTests.dcb_boundary_regressions.deleting_a_stream_takes_the_rows_of_tags_no_other_stream_carries",
+)
 @ports(
     LIFE,
     "a_tag_value_goes_from_tag_reads_with_the_last_stream_carrying_it",
@@ -1080,6 +1083,9 @@ async def test_compacting_keeps_the_tags_of_what_is_left(lives: DocumentStore) -
     assert [await count(lives, tag), await count(lives, email)] == [2, 1]
 
 
+@pytest.mark.baseline(
+    "EventSourcingTests.explicit_tag_type_registration.honours_a_custom_table_suffix",
+)
 @ports(LIFE, "tags_queries_and_the_boundary_work_from_an_explicit_registration")
 async def test_suffixes_can_be_chosen(tag_stores: TagStores) -> None:
     def register(store: DocumentStore) -> None:

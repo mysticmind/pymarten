@@ -9,6 +9,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from functools import partial
 
 from pymarten.events.tags import TagType
+from pymarten.metadata import EVENT_METADATA
 from pymarten.options import StoreOptions, StreamIdentity, TagStorage, TenancyStyle
 
 IDENTITIES = "mt_streams_identity"
@@ -19,7 +20,6 @@ EVENT_TABLES = frozenset({"mt_streams", "mt_events"})
 REGISTRY = "@registry@"
 """Stands for the table with the tenants, which can be in another schema."""
 
-_METADATA = {"correlation_id", "causation_id", "headers", "user_name"}
 _TABLE = re.compile(
     r"CREATE TABLE IF NOT EXISTS public\.(mt_streams|mt_events) \(([^;]*?)\n"
     r"CONSTRAINT (\w+) PRIMARY KEY \(([^)]*)\)\n\);"
@@ -55,7 +55,8 @@ def with_partitions(script: str, options: StoreOptions, tags: Iterable[TagType],
     """
     columns: dict[str, list[str]] = {}
     # The columns for metadata are always there, but .NET only moves what it uses.
-    left_out = {"is_archived"} if options.event_metadata else {"is_archived", *_METADATA}
+    unused = EVENT_METADATA.keys() - options.recorded_event_metadata
+    left_out = {"is_archived", *(EVENT_METADATA[kind][1] for kind in unused)}
 
     def split(found: re.Match[str]) -> str:
         table, body, key, names = found.groups()

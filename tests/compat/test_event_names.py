@@ -10,7 +10,16 @@ import psycopg
 import pytest
 from pydantic import BaseModel
 
-from pymarten import Archived, AutoCreate, DocumentStore, Int64, StoreOptions, StreamIdentity, nested_event_alias
+from pymarten import (
+    Archived,
+    AutoCreate,
+    DocumentStore,
+    Int64,
+    StoreOptions,
+    StreamIdentity,
+    applies,
+    nested_event_alias,
+)
 from tests.compat.bridge import DotnetMarten
 from tests.database import MartenDatabases
 
@@ -72,6 +81,7 @@ EVENTS: list[BaseModel] = [
 @pytest.mark.baseline(
     "EventSourcingTests.EventGraphTests.override_the_naming_style_1",
     "EventSourcingTests.EventGraphTests.override_the_naming_style_2",
+    "EventSourcingTests.event_type_regressions.append_and_load",
 )
 @pytest.mark.parametrize("nested", [False, True])
 async def test_names(dotnet_marten: DotnetMarten, marten_databases: MartenDatabases, nested: bool) -> None:
@@ -101,6 +111,77 @@ async def test_names(dotnet_marten: DotnetMarten, marten_databases: MartenDataba
         async with store.query_session() as query_session:
             found = await query_session.events.fetch_stream("dotnet")
             assert [event.data for event in found[: len(EVENTS)]] == EVENTS
+
+
+class CreatedV1(BaseModel):
+    name: str
+
+
+class CreatedV2(BaseModel):
+    name: str
+    email: str
+
+
+class Customer(BaseModel):
+    """Has a method for each version."""
+
+    id: str
+    names: list[str] = []
+    email: str | None = None
+
+    @applies
+    def on_v1(self, event: CreatedV1) -> None:
+        self.names.append(f"{event.name} 1")
+
+    @applies
+    def on_v2(self, event: CreatedV2) -> None:
+        self.names.append(f"{event.name} 2")
+        self.email = event.email
+
+
+VERSIONS = "EventSourcingTests.event_type_regressions"
+
+
+@pytest.mark.baseline(
+    f"{VERSIONS}.classic_naming_dispatches_v1_and_v2_to_separate_apply_overloads",
+    f"{VERSIONS}.classic_naming_raw_event_types_round_trip_correctly",
+    f"{VERSIONS}.alt_mapping_swap_still_works_when_no_upcaster_registered",
+)
+async def test_two_classes_with_one_name(dotnet_marten: DotnetMarten, marten_databases: MartenDatabases) -> None:
+    conninfo, ann, bob = marten_databases.empty(), CreatedV1(name="Ann"), CreatedV2(name="Bob", email="bob@example.com")
+    options = StoreOptions(
+        schema=f"versions_{uuid4().hex}", auto_create=AutoCreate.CREATE_OR_UPDATE, stream_identity=StreamIdentity.STRING
+    )
+    async with DocumentStore(conninfo, options) as store:
+        store.events.register_as("customer_created", CreatedV1, dotnet_type="Versions+V1+CustomerCreated, Bridge")
+        store.events.register_as("customer_created", CreatedV2, dotnet_type="Versions+V2+CustomerCreated, Bridge")
+        async with store.lightweight_session() as session:
+            session.events.append("python", ann, bob)
+            await session.save_changes()
+
+        def dotnet(stream: str, start: str) -> object:
+            return dotnet_marten(
+                "event_names", conninfo, StoreOptions(), schema=options.schema, stream=stream, start=start
+            )
+
+        expected = [
+            "customer_created: CustomerCreated { Name = Ann }",
+            "customer_created: CustomerCreated { Name = Bob, Email = bob@example.com }",
+        ]
+        assert dotnet("dotnet", "versions") == expected
+        # .NET finds the classes even if nobody has told it about them.
+        assert dotnet("python", "unknown") == expected
+        with psycopg.connect(conninfo) as connection:
+            query = f"select type, mt_dotnet_type from {options.schema}.mt_events order by seq_id"  # noqa: S608
+            rows = connection.execute(query.encode()).fetchall()
+        assert rows[:2] == rows[2:]
+        async with store.query_session() as query_session:
+            for stream in ("python", "dotnet"):
+                assert [event.data for event in await query_session.events.fetch_stream(stream)] == [ann, bob]
+                customer = await query_session.events.aggregate_stream(Customer, stream)
+                assert customer == Customer(id=stream, names=["Ann 1", "Bob 2"], email="bob@example.com")
+            assert await query_session.events.query_raw_event_data_only(CreatedV1).to_list() == [ann, ann]
+            assert await query_session.events.query_raw_event_data_only(CreatedV2).to_list() == [bob, bob]
 
 
 class Outer:

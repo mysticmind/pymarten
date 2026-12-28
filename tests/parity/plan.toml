@@ -815,3 +815,32 @@ tests = [
     "EventSourcingTests.async_fetch_edge_cases.fetch_many_for_writing_falls_back_and_starts_a_new_string_stream_once",
     "EventSourcingTests.async_fetch_edge_cases.a_refused_batch_retried_by_the_caller_starts_a_new_stream_once",
 ]
+
+[[baseline.not_applicable]]
+reason = "Sequence numbers are always bigint, which is the default of .NET"
+tests = [
+    "EventSourcingTests.appending_events_regressions.events_work_normally_with_bigint_disabled",
+    "EventSourcingTests.appending_events_regressions.function_uses_int_when_flag_is_false",
+]
+
+[[baseline.not_applicable]]
+reason = "A function that reads the value of a tag, for .NET programs compiled ahead of time. Here a tag type is a RootModel, which has its value in root"
+tests = [
+    "EventSourcingTests.explicit_tag_type_registration.registers_the_same_shape_as_the_inferring_overload",
+    "EventSourcingTests.explicit_tag_type_registration.a_null_suffix_takes_the_same_default_as_the_inferring_overload",
+    "EventSourcingTests.explicit_tag_type_registration.an_explicit_registration_after_an_inferred_one_returns_the_first",
+    "EventSourcingTests.explicit_tag_type_registration.a_conflicting_inner_type_is_refused",
+    "EventSourcingTests.explicit_tag_type_registration.unwrapper_is_required",
+    "EventSourcingTests.explicit_tag_type_registration.an_empty_table_suffix_is_refused_on_the_explicit_overload",
+    "EventSourcingTests.explicit_tag_type_registration.the_remedy_uses_placeholders_when_the_tag_cannot_be_read",
+    "EventSourcingTests.explicit_tag_type_registration.the_remedy_follows_the_inner_type_and_supplies_the_default_suffix",
+    "EventSourcingTests.explicit_tag_type_registration.the_remedy_follows_the_member_name",
+    "EventSourcingTests.explicit_tag_type_registration.the_discovery_line_keeps_the_aggregate",
+]
+
+[[baseline.not_applicable]]
+reason = "Which of two calls of a fluent interface wins. Here a document type is registered with one call"
+tests = [
+    "EventSourcingTests.aggregation_projection_regressions.plain_document_numeric_revisions_then_optimistic_concurrency_is_last_wins",
+    "EventSourcingTests.aggregation_projection_regressions.plain_document_optimistic_concurrency_then_numeric_revisions_is_last_wins",
+]

@@ -130,7 +130,7 @@ Its parameters, in order:
 |---|---|
 | `stream`, `stream_type`, `tenantid` | Always |
 | `event_ids`, `event_types`, `dotnet_types`, `bodies`, `bdatas` | Always |
-| `causation_ids`, `correlation_ids`, `headers`, `user_names` | Each only if that metadata is enabled |
+| `causation_ids`, `correlation_ids`, `headers`, `user_names` | Each only if that metadata is enabled, here with `event_metadata` |
 | `timestamps` | Only in `QuickWithServerTimestamps`, the Marten 10 default |
 | `tag_*_values`, `tag_hstores` | Only if DCB tag types are registered |
 | `expected_version` | Always; defaults to null, meaning no check |
@@ -221,21 +221,19 @@ appends. Both sides lock the versions in the same order, so that they do not dea
 appends knows the same tag types: the append function has a parameter for each. PyMarten therefore refuses to append if
 the function has a parameter for a tag type that is not registered. Reading still works.
 
-The database does not reveal which projections are inline, so PyMarten cannot detect a mistake. As a safeguard, a
-stream type must be explicitly declared safe before Python can append to it:
-
-```python
-store.events.register_stream("order", python_writes=True)  # no .NET-only inline projections
-```
-
-This includes multi-stream projections that consume the same event types, not only the stream's own aggregate.
+The database does not reveal which projections are inline, so PyMarten cannot detect a mistake, and nothing stops Python
+from appending to a stream that has a .NET-only inline projection. Before Python writes events, check every inline
+projection of the .NET store that consumes them. This includes multi-stream projections that consume the same event
+types, not only the stream's own aggregate.
 
 ### 3.3 Event types
 
 - `type` holds the alias. By default this is the class name in snake case: `OrderShipped` becomes `order_shipped`.
 - .NET looks up the alias first, and falls back to `mt_dotnet_type` only if the alias is not registered
-  (`src/Marten/Events/EventDocumentStorage.cs`, `Resolve`).
-- PyMarten writes a null `mt_dotnet_type` by default, so **.NET must register every event type Python writes**.
+  (`src/Marten/Events/EventDocumentStorage.cs`, `Resolve`). If several types have the alias, `mt_dotnet_type` decides.
+- PyMarten does the same: `register_as("placed", PlacedV2, dotnet_type="Shop.V2.Placed, Shop")`. Types can only share an
+  alias if each has a `dotnet_type`. The one that was registered first also gets events without any.
+- PyMarten writes a null `mt_dotnet_type` unless it was given one, so **.NET must register every event type Python writes**.
   Otherwise .NET raises `UnknownEventTypeException`, which can stop a projection. A .NET type name can optionally be
   configured per event.
 - Stores using `SmarterTypeName` or `FullTypeName` need explicit aliases in Python.
@@ -694,6 +692,8 @@ missing.
 | PostGIS | `NearestToAsync` and others, which return whole documents, also deleted ones and those of other tenants, and switch the store to Newtonsoft | `spatial(field)` with `is_within`, `distance_to`, `contains` and `intersects` for any query, and `SpatialIndex` | They are queries like others. The stored GeoJSON is the same. A document without a shape is not found; in .NET it makes the search fail |
 | Versions a change depends on | `DeleteExpectedVersion`, `DeleteExpectedRevision`, `AssertExpectedVersion`, `AssertExpectedRevision` | `delete_expected_version` and `assert_expected_version`, for both kinds of versions | The type of the document says which kind it is |
 | Settings for all document types | `Policies`, with a method for each, or any code | `StoreOptions.document_defaults`, with the settings that make sense for all; `informational=False` for `DisableInformationalFields()` | As in .NET, the table of dead letters follows them, and what a registration says comes first |
+| Schemas | `Events.DatabaseSchemaName`, and `DatabaseSchemaName` of a document type | `event_schema`, and `register(schema=)`; everything is where .NET puts it | An n-gram index of a type with its own schema works. .NET 10.7 looks for the function in the wrong schema |
+| Names of tables in SQL | `Options.Schema.For<T>()`, `ForEvents()`, `ForStreams()` | `{Order}`, `{Event}` and `{StreamState}` in the SQL | Nobody has to put names together |
 | Options of the event store | `EnableUniqueIndexOnEventId`, `EnableEventTypeIndex`, `UseMandatoryStreamTypeDeclaration` | `unique_event_ids`, `index_event_types`, `mandatory_stream_types` | Bulk inserts also refuse streams without a type, which .NET lets pass |
 | Session options | `SessionOptions` with `Timeout`, `IsolationLevel`, `ForTransaction()`, `ConcurrencyChecks`; every command may take 5 seconds | `SessionOptions` with `timeout`, `isolation`, `connection`, `check_versions`; no limit by default | A limit that nobody asked for surprises. A save that fails undoes itself, but not the rest of the caller's transaction |
 | Own schema objects | `Storage.ExtendedSchemaObjects` and `FeatureSchemaBase`, with the classes of Weasel | `StoreOptions.schema_objects`, with tables of SQLAlchemy, and SQL for functions and sequences; `TenantTable` for `PartitionPerTenant()` | SQL needs no model of its own, because PostgreSQL does the comparison |
@@ -741,6 +741,7 @@ missing.
 | Documents that events refer to | `EnrichEventsAsync` with `group.EnrichWith<T>().ForEvent<E>().ForEntityIds(…).AddReferences()` | `enrich_with(T, E, rule)` and `enrich_with_many` in the constructor of the projection | `References[T]` comes right after the event that refers to it, so the result does not depend on how events fall into pages. Everything else is code in `enrich_events` |
 | Event projections that append events | Possible | Refused; a subscription can do that, and an aggregate projection in `raise_side_effects` | A rebuild would append them again |
 | Enriched events | Only for projections in the daemon | Wherever the aggregate is built, also inline and live | The same events must give the same aggregate |
+| `ApplyMetadata` of a projection | Called when all events of a batch are applied, once for each. Live and inline, also for events that the projection does not handle | `apply_metadata` is called right after each event that the projection handles, except with `determine_action` | The document does not depend on which events were applied together, so that a rebuild gives the same one |
 | Cache for writing | Keeps the very aggregate that the caller got | Keeps a copy, and forgets everything when events are rewritten, projections rebuilt or data deleted through the same process | A caller that changes the aggregate would otherwise change what the next one gets |
 
 A flag that is missing counts as not set, as in .NET, and `!=` leaves out missing values, as .NET 10.7.0 does.
