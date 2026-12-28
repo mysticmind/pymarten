@@ -1,6 +1,6 @@
 # Where the work stands
 
-Paused on 2026-12-28, on the local branch `event-append`. Nothing has been pushed.
+Paused on 2026-12-28, on the local branch `main`. Nothing has been pushed.
 
 ## What works
 
