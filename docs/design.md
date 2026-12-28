@@ -425,31 +425,35 @@ class OrderShipped(BaseModel):
     carrier: str
 
 
-class Order(BaseModel):
+type OrderEvent = OrderPlaced | OrderShipped
+
+
+class Order(BaseModel, frozen=True):
     id: UUID
     total: Decimal
     shipped: bool = False
 
     @classmethod
-    def create(cls, event: Event[OrderPlaced]) -> Order:
-        return cls(id=event.stream_id, total=event.data.total)
+    def evolve(cls, order: Order | None, event: Event[OrderEvent]) -> Order | None:
+        match event.data:
+            case OrderPlaced(total=total):
+                return cls(id=event.stream_id, total=total)
+            case OrderShipped() if order:
+                return order.model_copy(update={"shipped": True})
+        return order
 
-    @applies
-    def on_shipped(self, event: OrderShipped) -> None:
-        self.shipped = True
+
+def ship(command: ShipOrder, order: Order | None) -> OrderShipped | None:
+    return OrderShipped(carrier=command.carrier) if order and not order.shipped else None
 
 
-store.events.register(OrderPlaced, OrderShipped)
+store.events.register(OrderEvent)
 
 async with store.lightweight_session() as session:
     session.events.start_stream(order_id, OrderPlaced(...), aggregate=Order)
     await session.save_changes()
 
-async with store.lightweight_session() as session:
-    stream = await session.events.fetch_for_writing(Order, order_id)
-    if not stream.aggregate.shipped:
-        stream.append(OrderShipped(carrier="DHL"))
-    await session.save_changes()  # fails if someone else changed the stream
+await store.decide(Order, order_id, ship, ShipOrder(carrier="DHL"))  # again, if someone else was faster
 
 async with store.query_session() as session:
     events = await session.events.fetch_stream(order_id)
@@ -458,7 +462,11 @@ async with store.query_session() as session:
 
 - A session is a unit of work. Nothing is written until `save_changes()`, which uses one transaction.
 - Leaving the `async with` block does not save. Unsaved work is discarded.
-- `fetch_for_writing` is the main way to change an existing stream. It loads the aggregate and guards its version.
+- The decider pattern is the standard: `evolve` and `decide` are pure functions, and the state is frozen. Examples and
+  new features start from it. `create` and `@applies` stay, because Marten's conventions are the same.
+- `store.decide` can repeat a decision after a conflict because it is pure. Marten itself has no such method; it leaves
+  this to the aggregate handlers of Wolverine. It is built on `fetch_for_writing`, which loads the state and guards its
+  version, and stores nothing of its own.
 - An unregistered event type raises an error on read, as in .NET.
 
 ## 6. Structure

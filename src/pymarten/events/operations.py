@@ -39,6 +39,7 @@ from pymarten.events.boundaries import EventBoundary, route, with_inferred_tags
 from pymarten.events.bulk import BulkEvents
 from pymarten.events.compacting import Compaction, check_progress, write_compaction
 from pymarten.events.context import EventStoreContext
+from pymarten.events.deciders import Decide, events_of
 from pymarten.events.document_events import DocumentEvents, find_events, slice_index_of
 from pymarten.events.key_lookup import FoundStream, KeyLookup, open_lookups
 from pymarten.events.model import Event, NewEvent, PendingAppend, PendingStream, StreamState
@@ -744,6 +745,37 @@ class EventStore(QueryEventStore):
         which version it means to change, `expected_version` makes this fail at once when that is not the current one.
         """
         return await self._fetch_for_writing(aggregate_type, stream_id, expected_version, lock=False)
+
+    async def decide[C, T: BaseModel](
+        self,
+        state_type: type[T],
+        stream_id: StreamReference,
+        decide: Decide[C, T],
+        command: C,
+        *,
+        expected_version: int | None = None,
+    ) -> EventStream[T]:
+        """Append the events that a pure function decides on, given a command and the current state of the stream::
+
+            def ship(command: ShipOrder, order: Order | None) -> OrderShipped | None: ...
+
+            await session.events.decide(Order, order_id, ship, ShipOrder(carrier="DHL"))
+            await session.save_changes()
+
+        This is `fetch_for_writing` for the decider pattern, so saving fails with `ConcurrencyError` if the stream has
+        changed in the meantime. If the session does nothing else, use `DocumentStore.decide`, which then decides again.
+        """
+        stream = await self.fetch_for_writing(state_type, stream_id, expected_version=expected_version)
+        stream.append(*events_of(decide, command, stream.aggregate))
+        return stream
+
+    async def decide_by_tags[C, T: BaseModel](
+        self, state_type: type[T], query: TagQuery, decide: Decide[C, T], command: C
+    ) -> EventBoundary[T]:
+        """Like `decide`, for a decision that depends on the events with some tags; see `fetch_for_writing_by_tags`."""
+        boundary = await self.fetch_for_writing_by_tags(state_type, query)
+        boundary.append(*events_of(decide, command, boundary.aggregate))
+        return boundary
 
     async def fetch_many_for_writing[T: BaseModel](
         self, aggregate_type: type[T], stream_ids: Iterable[StreamReference]

@@ -69,6 +69,7 @@ from pymarten.events.binary import EventBinarySerializer, binary_event
 from pymarten.events.boundaries import EventBoundary
 from pymarten.events.bulk import NewStream
 from pymarten.events.daemon import DaemonMode, DaemonOptions, ProjectionDaemon, ScanProgress
+from pymarten.events.deciders import Decide, Decision
 from pymarten.events.document_events import DocumentEvents
 from pymarten.events.explicit import ActionType
 from pymarten.events.expressions import has_tag
@@ -194,6 +195,8 @@ __all__ = [
     "DatabasePool",
     "DatabaseTable",
     "DeadLetterEvent",
+    "Decide",
+    "Decision",
     "DeletedDocument",
     "DisabledTenantError",
     "DocumentAlreadyExistsError",

@@ -341,6 +341,15 @@ class MultiStreamProjection[T: BaseModel](_AggregateProjection[T]):
             raise ConfigurationError(f"{name} rolls up by tenant, so it cannot have other rules")
         if self.shares_documents and self.slice_index is not None:
             raise ConfigurationError(f"{name} cannot have a slice index, because tenants share its documents")
+        if self.rolls_up_tenants or self._groupers or self._tag_types:
+            return  # Any event can have a document.
+        for fan_out in self._fan_outs[False]:
+            types = [(fan_out.event_type, rule.event_type) for rule in self._identities]
+            if not any(issubclass(one, other) or issubclass(other, one) for one, other in types):
+                raise ConfigurationError(
+                    f"{name} loses what {fan_out.event_type.__name__} contains, because no rule gives that event to a"
+                    " document; add one, or let the fan-out happen with before_grouping=True"
+                )
 
     @property
     def tag_types(self) -> tuple[type[RootModel[Any]], ...]:

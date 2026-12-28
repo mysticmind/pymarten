@@ -25,6 +25,7 @@ from pymarten.errors import (
 )
 from pymarten.events.base import Versioned, shard_name
 from pymarten.events.context import EventStoreContext
+from pymarten.events.high_water import FENCE
 from pymarten.events.model import blamed_event
 from pymarten.events.projections import ProjectionLifecycle
 from pymarten.schema.tenants import registered_tenants
@@ -160,9 +161,9 @@ class ProjectionWait:
 
 async def read_progress(context: EventStoreContext) -> list[ProjectionProgress]:
     await context.prepare()
-    query = sql.SQL("select * from {} order by name").format(context.table("mt_event_progression"))
+    query = sql.SQL("select * from {} where name <> %s order by name").format(context.table("mt_event_progression"))
     async with context.connect() as connection, connection.cursor(row_factory=dict_row) as cursor:
-        await cursor.execute(query)
+        await cursor.execute(query, [FENCE])
         return [
             ProjectionProgress(
                 name=row["name"],

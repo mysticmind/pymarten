@@ -215,9 +215,7 @@ async def test_catching_up(store: DocumentStore) -> None:
         await daemon.catch_up()
         assert await load(store, Tally, stream) == Tally(id=stream, version=4, added=4)
     progress = {row.name: row.sequence for row in await store.projection_progress()}
-    assert progress == dict.fromkeys(
-        ("HighWaterMark", "HighWaterAllocationFence", "Tally:All", "Item:All", "Journal:All"), 4
-    )
+    assert progress == dict.fromkeys(("HighWaterMark", "Tally:All", "Item:All", "Journal:All"), 4)
 
 
 @ports("ExtendedProgressionCompliance", "a_first_commit_still_fails_on_a_row_another_daemon_committed")

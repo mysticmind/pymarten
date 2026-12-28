@@ -1,8 +1,10 @@
 """Aggregates that are built by one method for all events, instead of one for each type of event."""
 
+import inspect
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from enum import Enum, auto
+from types import NoneType
 from typing import TYPE_CHECKING, Any, get_args, get_type_hints
 
 from pydantic import BaseModel
@@ -51,7 +53,9 @@ class ExplicitCode:
     takes_all: bool
     """Whether it takes all events at once and decides what happens to the document."""
     of_model: bool = False
-    """Whether it is a method of the aggregate itself, so that there must be one."""
+    """Whether it is a method of the aggregate itself."""
+    from_nothing: bool = False
+    """Whether it also makes the first state, from `None`."""
 
     def handles(self, event: Event[Any]) -> bool:
         return isinstance(event.data, self.handled)
@@ -111,6 +115,8 @@ def code_of_model(owner: type[BaseModel]) -> ExplicitCode | None:
         raise ConfigurationError(f"{owner.__name__} must have either evolve or evolve_async, not both")
     [name] = found
     method, where = getattr(owner, name), f"{owner.__name__}.{name}"
+    if not inspect.isfunction(inspect.getattr_static(owner, name)):
+        return _pure_code(owner, name, where)
     if name == "evolve":
         handled, wants_metadata = _handled(_hint(method, 1, 0, where, "evolve(self, event)"), where)
     else:
@@ -125,6 +131,24 @@ def code_of_model(owner: type[BaseModel]) -> ExplicitCode | None:
 
     returns = get_type_hints(method).get("return") not in (None, type(None))
     return ExplicitCode(where, call, handled, takes_all=False, of_model=True)
+
+
+def _pure_code(owner: type[BaseModel], name: str, where: str) -> ExplicitCode:
+    """A class method or static method that makes the next state from the last one, which is `None` at first."""
+    method = getattr(owner, name)
+    function = getattr(method, "__func__", method)
+    parameters = list(inspect.signature(method).parameters)
+    hints = get_type_hints(function)
+    if name != "evolve" or len(parameters) != 2 or parameters[1] not in hints:
+        raise ConfigurationError(f"{where} must be evolve(cls, state, event), with a type annotation for the event")
+    if hints.get("return", NoneType) is NoneType:
+        raise ConfigurationError(f"{where} must return the next state, and say so with a type annotation")
+    handled, wants_metadata = _handled(hints[parameters[1]], where)
+
+    def call(state: object, _: object, __: QuerySession, event: Event[Any]) -> object:
+        return method(state, event if wants_metadata else event.data)
+
+    return ExplicitCode(where, call, handled, takes_all=False, of_model=True, from_nothing=True)
 
 
 def code_of_projection(projection: object, base: type) -> ExplicitCode | None:

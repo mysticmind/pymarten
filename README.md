@@ -21,7 +21,7 @@ from uuid import UUID, uuid7
 
 from pydantic import BaseModel, Field
 
-from pymarten import AutoCreate, DocumentStore, Event, StoreOptions, applies, fields
+from pymarten import AutoCreate, DocumentStore, Event, StoreOptions, fields
 
 
 # A document is a Pydantic model with an id.
@@ -33,7 +33,7 @@ class Customer(BaseModel):
     tags: list[str] = []
 
 
-# Events are Pydantic models too, and an aggregate is built from them.
+# Events are Pydantic models too.
 class OrderPlaced(BaseModel):
     customer_id: UUID
     total: Decimal
@@ -43,18 +43,35 @@ class OrderShipped(BaseModel):
     carrier: str
 
 
-class Order(BaseModel):
+type OrderEvent = OrderPlaced | OrderShipped
+
+
+# The state of an order. Each event leads to the next one.
+class Order(BaseModel, frozen=True):
     id: UUID
     total: Decimal
     carrier: str | None = None
 
     @classmethod
-    def create(cls, event: Event[OrderPlaced]) -> Order:
-        return cls(id=event.stream_id, total=event.data.total)
+    def evolve(cls, order: Order | None, event: Event[OrderEvent]) -> Order | None:
+        match event.data:
+            case OrderPlaced(total=total):
+                return cls(id=event.stream_id, total=total)
+            case OrderShipped(carrier=carrier) if order:
+                return order.model_copy(update={"carrier": carrier})
+        return order
 
-    @applies
-    def on_shipped(self, event: OrderShipped) -> None:
-        self.carrier = event.carrier
+
+class ShipOrder(BaseModel):
+    order_id: UUID
+    carrier: str
+
+
+# Decides what happens. This is a plain function, so it can be tested without a database.
+def ship(command: ShipOrder, order: Order | None) -> OrderShipped | None:
+    if order is None:
+        raise LookupError(f"there is no order {command.order_id}")
+    return OrderShipped(carrier=command.carrier) if order.carrier is None else None
 
 
 async def main() -> None:
@@ -80,12 +97,10 @@ async def main() -> None:
                 .to_list()
             )
 
-        # Saving fails with a ConcurrencyError if someone else changed the order in the meantime.
-        async with store.lightweight_session() as session:
-            stream = await session.events.fetch_for_writing(Order, order_id)
-            if stream.aggregate and not stream.aggregate.carrier:
-                stream.append(OrderShipped(carrier="DHL"))
-            await session.save_changes()
+        # If someone else changes the order in the meantime, it decides again.
+        command = ShipOrder(order_id=order_id, carrier="DHL")
+        await store.decide(Order, order_id, ship, command)
+        async with store.query_session() as session:
             print(await session.events.aggregate_stream(Order, order_id))
 
 
@@ -304,6 +319,24 @@ Every stream that gets an event of such an aggregate then belongs to all tenants
 
 ## Events
 
+Write your rules as a *decider*: two pure functions, as in the example above.
+
+- `evolve(state, event) -> state` builds the state. The state is `None` before the first event. Returning `None` deletes
+  it.
+- `decide(command, state) -> events` decides what happens: one event, several (`yield` them), or `None`. To refuse a
+  command, raise an error. If it needs anything else to decide on, look that up before and put it into the command.
+
+| To | Write |
+|---|---|
+| Decide on one stream, and save | `await store.decide(Order, order_id, ship, command)` |
+| Save something else in the same transaction | `await session.events.decide(Order, order_id, ship, command)`, then `save_changes()`. That fails with `ConcurrencyError` if others have changed the stream |
+| Decide on events of several streams | `decide_by_tags`; see [below](#deciding-on-events-of-several-streams) |
+
+Tests need no database: `assert ship(ShipOrder(...), Order(...)) == OrderShipped(carrier="DHL")`.
+
+You can also write an aggregate with a method for each type of event: a class method `create`, and methods marked with
+`@applies` that change it or return the next one. For everything else, there are these methods of `session.events`:
+
 | To | Write |
 |---|---|
 | Start or extend a stream | `session.events.start_stream(id, *events)`, `append(id, *events)` |
@@ -327,8 +360,8 @@ date in the same transaction as its events:
 store.projections.snapshot(Order, SnapshotLifecycle.INLINE)
 ```
 
-An aggregate can have a natural key, such as an order number, to find its stream by. Mark the field, and the methods that
-set it:
+An aggregate can have a natural key, such as an order number, to find its stream by. Mark the field, and write
+a method that finds it in an event:
 
 ```python
 class OrderNumber(RootModel[str], frozen=True):
@@ -340,9 +373,9 @@ class Order(BaseModel):
     number: Annotated[OrderNumber, NaturalKey()]
 
     @natural_key_source
-    @classmethod
-    def create(cls, event: Event[OrderPlaced]) -> Order:
-        return cls(id=event.stream_id, number=event.data.number)
+    @staticmethod
+    def number_of(event: OrderPlaced) -> OrderNumber:
+        return event.number
 ```
 
 Two streams cannot have the same key: saving then fails with `DuplicateNaturalKeyError`. Another aggregate of the same
@@ -374,7 +407,7 @@ class TripProjection(SingleStreamProjection[Trip]):
         return trip
 ```
 
-Aggregates themselves can have such a method too: `evolve(self, event)`. Override `evolve_async` to look something up in
+This is `evolve` as before, for when the state should not know its events. Override `evolve_async` to look something up in
 a session, `enrich_events` to do that for many documents at once, or `determine_action` for documents that are
 soft-deleted and can come back.
 
@@ -621,15 +654,22 @@ class CourseId(RootModel[UUID]): ...
 store.events.register_tag(StudentId, "student")
 store.events.register_tag(CourseId, "course")
 
-async with store.lightweight_session() as session:
-    query = TagQuery(student_id) | TagQuery(course_id, types=[StudentEnrolled, CourseClosed])
-    boundary = await session.events.fetch_for_writing_by_tags(Enrollments, query)
-    if boundary.aggregate is None or boundary.aggregate.has_room:
-        boundary.append(NewEvent(StudentEnrolled(name="Asha"), tags=[student_id, course_id]))
-    await session.save_changes()  # TagConcurrencyError if others have appended events that the query finds
+
+def enroll(command: Enroll, state: Enrollments | None) -> NewEvent[StudentEnrolled]:
+    if state is not None and not state.has_room:
+        raise CourseIsFull(command.course_id)
+    return NewEvent(StudentEnrolled(name=command.name), tags=[command.student_id, command.course_id])
+
+
+query = TagQuery(student_id) | TagQuery(course_id, types=[StudentEnrolled, CourseClosed])
+await store.decide_by_tags(Enrollments, query, enroll, command)
 ```
 
-`Enrollments` is a class with `@applies` methods, like any aggregate, but needs no id. .NET applications that use the
+If others have saved events in the meantime that the query finds, it decides again. In a session of your own, use
+`session.events.decide_by_tags`, or `fetch_for_writing_by_tags` to append the events yourself. Saving then fails with
+`TagConcurrencyError`.
+
+`Enrollments` has an `evolve` method like any other state, but needs no id. .NET applications that use the
 same event store must register the same tag types with the same names.
 
 | To | Use |

@@ -29,15 +29,18 @@ from pymarten.documents.storage import DocumentStorage
 from pymarten.documents.tracking import Tracking
 from pymarten.errors import ConfigurationError, SchemaMismatchError, StreamId
 from pymarten.events.base import shard_name
+from pymarten.events.boundaries import EventBoundary
 from pymarten.events.bulk import BulkEvents, NewStream
 from pymarten.events.context import EventStoreContext, find_tag_types
 from pymarten.events.daemon import (
     DaemonOptions,
     ProjectionDaemon,
 )
+from pymarten.events.deciders import Decide, repeat
 from pymarten.events.high_water import HighWaterAdvance, HighWaterDetector, HighWaterPreview
 from pymarten.events.insight import AggregateStreamStats, EventStoreUsage, describe, fetch_stream_stats
 from pymarten.events.model import Event, StreamState
+from pymarten.events.operations import EventStream, StreamReference
 from pymarten.events.progress import (
     EventPosition,
     EventSpan,
@@ -60,6 +63,7 @@ from pymarten.events.registry import EventRegistry
 from pymarten.events.rewriting import Rewrite, RewriteCursor, RewriteProgress
 from pymarten.events.subscriptions import DeadLetterEvent
 from pymarten.events.tag_storage import TagPage, TagStore
+from pymarten.events.tags import TagQuery
 from pymarten.events.tombstones import TombstoneWriter
 from pymarten.listeners import SessionListener
 from pymarten.metadata import SessionMetadata
@@ -256,6 +260,61 @@ class DocumentStore:
         """
         async with self._writing(tenant, listeners, Tracking.CHANGES, options) as session:
             yield session
+
+    async def decide[C, T: BaseModel](
+        self,
+        state_type: type[T],
+        stream_id: StreamReference,
+        decide: Decide[C, T],
+        command: C,
+        *,
+        tenant: str | None = None,
+        expected_version: int | None = None,
+        retries: int = 3,
+    ) -> EventStream[T]:
+        """Let a pure function decide which events follow from a command, and save them::
+
+            def ship(command: ShipOrder, order: Order | None) -> OrderShipped | None: ...
+
+            await store.decide(Order, order_id, ship, ShipOrder(carrier="DHL"))
+
+        If others have changed the stream in the meantime, it decides again on the new state, at most `retries` times.
+        After that, or if the caller gave an `expected_version`, this fails with `ConcurrencyError`. An error of the
+        function is passed on, and nothing is saved.
+
+        The result has the new `events` and the `current_version`. To save something else in the same transaction, use
+        `session.events.decide`.
+        """
+
+        async def attempt() -> EventStream[T]:
+            async with self.lightweight_session(tenant=tenant) as session:
+                stream = await session.events.decide(
+                    state_type, stream_id, decide, command, expected_version=expected_version
+                )
+                await session.save_changes()
+                return stream
+
+        return await repeat(attempt, retries if expected_version is None else 0)
+
+    async def decide_by_tags[C, T: BaseModel](
+        self,
+        state_type: type[T],
+        query: TagQuery,
+        decide: Decide[C, T],
+        command: C,
+        *,
+        tenant: str | None = None,
+        retries: int = 3,
+    ) -> EventBoundary[T]:
+        """Like `decide`, for a decision that depends on the events with some tags, in whatever streams they are."""
+
+        async def attempt() -> EventBoundary[T]:
+            async with self.lightweight_session(tenant=tenant) as session:
+                boundary = await session.events.decide_by_tags(state_type, query, decide, command)
+                await session.save_changes()
+                return boundary
+
+        return await repeat(attempt, retries)
 
     @asynccontextmanager
     async def _writing(

@@ -26,7 +26,8 @@ from pymarten.telemetry import high_water_span, note_high_water
 logger = logging.getLogger(__name__)
 
 HIGH_WATER_MARK = "HighWaterMark"
-_FENCE = "HighWaterAllocationFence"
+FENCE = "HighWaterAllocationFence"
+"""The row with what the detector knows of transactions in flight. It is not the progress of anything."""
 _STUCK = "HighWaterStuckGap"
 _STEP = 10_000
 
@@ -252,7 +253,7 @@ class HighWaterDetector:
             "mark_name": HIGH_WATER_MARK if tenant is None else f"{HIGH_WATER_MARK}:{tenant}",
             "tenant": tenant or "",
             "sharing": list(sharing) or [tenant],
-            "fence_name": _FENCE,
+            "fence_name": FENCE,
             "stuck_name": _STUCK,
             "lock_ids": lock_ids,
             "events": self._events,

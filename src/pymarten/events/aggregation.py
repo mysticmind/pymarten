@@ -31,6 +31,21 @@ Or it has only one method for all events, which suits `match`. The annotation sa
                 case OrderShipped():
                     self.shipped = True
 
+Best make the state frozen, and let a class method return the next one. That is a pure function, as in the decider
+pattern; see `pymarten.events.deciders`. The state is `None` before the first event, and after a deletion::
+
+    class Order(BaseModel, frozen=True):
+        ...
+
+        @classmethod
+        def evolve(cls, order: Order | None, event: Event[OrderPlaced | OrderShipped]) -> Order | None:
+            match event.data:
+                case OrderPlaced(total=total):
+                    return cls(id=event.stream_id, total=total)
+                case OrderShipped() if order:
+                    return order.model_copy(update={"shipped": True})
+            return order
+
 If it needs to look something up, write ``async def evolve_async(self, event, session)`` instead.
 
 A method that returns an aggregate replaces the current one, which suits frozen models. If its return type includes
@@ -281,13 +296,14 @@ class Aggregator[T: BaseModel]:
             return self._step(aggregate, event, identity)
         if not code.handles(event):
             return aggregate
-        if aggregate is None:
+        if aggregate is None and not code.from_nothing:
             try:
                 aggregate = self._default(event, identity)
             except Exception as error:
                 self._blame(error, event, identity)
                 raise
-        return (await code(aggregate, identity, session, [event])).aggregate
+        result: T | None = (await code(aggregate, identity, session, [event])).aggregate
+        return self._stamp(result, "id", identity) if result is not None else None
 
     def _blame(self, error: Exception, event: Event[Any], identity: object) -> None:
         blame(error, event, f"applying {label(event)} to {self._type.__name__} {identity}")
