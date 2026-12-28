@@ -1,6 +1,7 @@
 """The connection of one session."""
 
 import asyncio
+import inspect
 from collections.abc import AsyncGenerator, Awaitable, Callable, Collection, Generator, Sequence
 from contextlib import AbstractAsyncContextManager, AsyncExitStack, asynccontextmanager, contextmanager
 from copy import copy
@@ -249,6 +250,15 @@ class SessionConnection:
 
     async def batch(self, reads: Sequence[Awaitable[Any]]) -> list[Any]:
         """Do several reads at once, with as few round trips to the database as possible."""
+        tasks: list[asyncio.Future[Any]] = []
+        try:
+            return await self._batch(reads, tasks)
+        finally:
+            if not tasks:  # It was refused or cancelled before the reads began, which Python would warn about.
+                for read in filter(inspect.iscoroutine, reads):
+                    read.close()
+
+    async def _batch(self, reads: Sequence[Awaitable[Any]], tasks: list[asyncio.Future[Any]]) -> list[Any]:
         if self._state.batching:
             raise ConfigurationError("a batch cannot contain another one")
         was_held = self.in_transaction or self._keeps
@@ -261,7 +271,7 @@ class SessionConnection:
         try:
             try:
                 async with connection.pipeline():
-                    tasks = [asyncio.ensure_future(read) for read in reads]
+                    tasks += map(asyncio.ensure_future, reads)
                     results = await asyncio.gather(*tasks, return_exceptions=True)
             except psycopg.OperationalError as end:
                 # Without a connection, the pipeline cannot even end. The reads know why.

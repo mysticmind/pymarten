@@ -28,6 +28,13 @@ public class HandedOver
     public Dictionary<Handover, int> Costs { get; set; } = new();
 }
 
+public class Bookmark
+{
+    public string Id { get; set; } = "";
+    public Uri? Link { get; set; }
+    public List<Uri> More { get; set; } = [];
+}
+
 public static class Enums
 {
     public static void Configure(StoreOptions opts, Request request)
@@ -46,6 +53,11 @@ public static class Enums
 
     public static async Task<JsonNode> HandleAsync(IDocumentStore store, IDocumentSession session, Request request)
     {
+        if (request.Setup!.Contains("bookmarks"))
+        {
+            return await BookmarksAsync(session, request);
+        }
+
         if (request.Setup!.Contains("crates"))
         {
             return await CratesAsync(session, request);
@@ -66,6 +78,15 @@ public static class Enums
             ["lined"] = Ids(await session.Query<Curtain>().Where(x => x.Lining == Shade.Red).OrderBy(x => x.Id).Select(x => x.Id).ToListAsync()),
             ["ordered"] = Ids(await session.Query<Curtain>().OrderBy(x => x.Shade).ThenBy(x => x.Id).Select(x => x.Id).ToListAsync()),
         };
+    }
+
+    private static async Task<JsonNode> BookmarksAsync(IDocumentSession session, Request request)
+    {
+        // Marten cannot search for a Uri, and has no column for one.
+        session.Store(new Bookmark { Id = request.Start!, Link = new Uri("https://example.com/a?b=1"), More = [new Uri("ftp://example.com/x")] });
+        await session.SaveChangesAsync();
+        var all = await session.Query<Bookmark>().OrderBy(x => x.Id).ToListAsync();
+        return new JsonObject { ["read"] = new JsonArray([.. all.Select(x => JsonValue.Create($"{x.Id} {x.Link} {string.Join('+', x.More)}"))]) };
     }
 
     private static async Task<JsonNode> CratesAsync(IDocumentSession session, Request request)

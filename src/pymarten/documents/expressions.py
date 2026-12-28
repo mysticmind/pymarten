@@ -37,7 +37,7 @@ from pymarten.errors import ConfigurationError, SerializationError
 from pymarten.metadata import Metadata
 from pymarten.naming import column_name
 from pymarten.options import EnumStorage, StreamIdentity
-from pymarten.serialization import JsonSerializer
+from pymarten.serialization import TEXT_LIKE, JsonSerializer
 
 DOCUMENT = "d"
 """The alias of the document table, as in Marten. Raw SQL conditions can use it."""
@@ -148,6 +148,17 @@ class _EnumType(sa.TypeDecorator[Any]):
         return dialect.serializer.enum_in_column(value) if self._in_column else dialect.serializer.enum_value(value)
 
 
+class _TextType(sa.TypeDecorator[Any]):
+    """What is stored as text without being a `str`, such as a URL."""
+
+    impl = sa.String
+    cache_ok = True
+
+    @override
+    def process_bind_param(self, value: object, dialect: Dialect) -> str | None:
+        return None if value is None else str(value)
+
+
 class _ValueType(sa.TypeDecorator[Any]):
     """Something of a value type, compared as the value it holds."""
 
@@ -216,6 +227,7 @@ _SCALARS: dict[type, _Scalar] = {
     date: _Scalar(sa.Date(), "date", function="mt_immutable_date"),
     time: _Scalar(sa.Time(), "time", function="mt_immutable_time"),
     timedelta: _Duration(sa.Interval(), "interval"),
+    **dict.fromkeys(TEXT_LIKE, _Scalar(_TextType(), "varchar")),
 }
 _BIGINT = _Scalar(_BigInteger(), "bigint", cast="bigint")
 

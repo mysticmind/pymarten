@@ -1,5 +1,6 @@
 """The statements that create the indexes of a document table."""
 
+from dataclasses import dataclass
 from typing import Any
 
 from pymarten.documents.expressions import (
@@ -38,35 +39,58 @@ _OPERATORS = {
 }
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class StoredIndex:
+    name: str
+    fields: tuple[str | Metadata, ...]
+    """What it is over. There are none for one over whole documents."""
+    unique: bool
+    definition: str
+    """What follows the table in ``create index``."""
+
+
 def index_statements(mapping: DocumentMapping[Any], serializer: JsonSerializer) -> list[str]:
-    """Create the indexes in the temporary schema, under the names that .NET gives them."""
+    """Create the indexes in the temporary schema."""
+    return [
+        f"create {'unique ' if each.unique else ''}index {each.name} on {TEMPORARY}.{mapping.table} {each.definition}"
+        for each in stored_indexes(mapping, serializer)
+    ]
+
+
+def stored_indexes(mapping: DocumentMapping[Any], serializer: JsonSerializer) -> list[StoredIndex]:
+    """All of them, under the names that .NET gives them, and with functions from the temporary schema."""
     table = mapping.table
-    automatic = {
-        shorten(f"{table}_idx_{column}"): f"({column_name(column)})"
+    automatic: dict[str, tuple[str, str | Metadata | None]] = {
+        shorten(f"{table}_idx_{column}"): (f"({column_name(column)})", path)
         for column, path in mapping.duplicated_columns.items()
         if path not in mapping.not_indexed
     }
     if any(key.field == mapping.id_field and not isinstance(key.references, str) for key in mapping.foreign_keys):
-        automatic[f"{table}_idx_id"] = "(id)"
+        automatic[f"{table}_idx_id"] = "(id)", mapping.id_field
     if mapping.gin_index:
-        automatic[f"{table}_idx_data"] = "using gin (data jsonb_path_ops)"
+        automatic[f"{table}_idx_data"] = "using gin (data jsonb_path_ops)", None
     if mapping.hierarchy:
-        automatic[f"{table}_idx_mt_doc_type"] = "(mt_doc_type)"
+        automatic[f"{table}_idx_mt_doc_type"] = "(mt_doc_type)", Metadata.STORED_TYPE
     if mapping.soft_deleted:
-        automatic[f"{table}_idx_mt_deleted"] = "(mt_deleted)"
+        automatic[f"{table}_idx_mt_deleted"] = "(mt_deleted)", Metadata.DELETED
 
-    chosen: dict[str, tuple[bool, str]] = {}
+    chosen: dict[str, StoredIndex] = {}
     for index in mapping.indexes:
         name = shorten(index.name or _default_name(mapping, index, serializer))
         if name in chosen:
             raise ConfigurationError(f"two indexes of {mapping.model.__name__} are called {name}; rename one")
-        chosen[name] = isinstance(index, Index) and index.unique, _definition(mapping, index, serializer)
+        chosen[name] = StoredIndex(
+            name=name,
+            fields=tuple(index.fields) if isinstance(index, Index | FullTextIndex) else (index.field,),
+            unique=isinstance(index, Index) and index.unique,
+            definition=_definition(mapping, index, serializer),
+        )
     # An index that the user describes replaces the one that the field would have had.
-    indexes = {name: (False, definition) for name, definition in automatic.items()} | chosen
-    return [
-        f"create {'unique ' if unique else ''}index {name} on {TEMPORARY}.{table} {definition}"
-        for name, (unique, definition) in indexes.items()
-    ]
+    indexes = {
+        name: StoredIndex(name=name, fields=() if field is None else (field,), unique=False, definition=definition)
+        for name, (definition, field) in automatic.items()
+    } | chosen
+    return list(indexes.values())
 
 
 def concurrent_names(mapping: DocumentMapping[Any], serializer: JsonSerializer) -> frozenset[str]:

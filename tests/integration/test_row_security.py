@@ -428,3 +428,31 @@ def test_wrong_settings() -> None:
     for attempt in wrong:
         with pytest.raises(ConfigurationError):
             attempt()
+
+
+@pytest.mark.baseline(
+    f"{UNIT}.mapping_disable_override_wins_even_when_store_enabled",
+    f"{UNIT}.mapping_enable_override_uses_explicit_setting",
+    f"{UNIT}.mapping_enable_override_with_null_setting_falls_back_to_store_setting",
+    f"{UNIT}.mapping_enable_override_with_null_setting_and_no_store_setting_falls_back_to_default",
+    f"{UNIT}.single_tenancy_resolves_disabled_regardless_of_override",
+)
+def test_exceptions_from_the_setting_of_the_store() -> None:
+    def setting(own: bool | str | None, store: bool | str) -> str | None:
+        registry = DocumentStore("", StoreOptions(row_level_security=store)).documents
+        registry.register(Note, tenancy=TenancyStyle.CONJOINED, row_level_security=own)
+        return registry.mapping_for(Note).tenant_setting
+
+    assert setting(own=False, store=True) is None
+    assert setting(own="app.org_id", store=True) == "app.org_id"
+    for own in (None, True):
+        assert setting(own=own, store="security.tenant") == "security.tenant"
+        assert setting(own=own, store=True) == "app.tenant_id"
+    assert setting(own=True, store=False) == "app.tenant_id"
+    assert setting(own=None, store=False) is None
+
+    registry = DocumentStore("", StoreOptions(row_level_security=True)).documents
+    with pytest.raises(ConfigurationError, match="Shared is not multi-tenant"):
+        registry.register(Shared, tenancy=TenancyStyle.SINGLE, row_level_security=True)
+    registry.register(Shared, tenancy=TenancyStyle.SINGLE)
+    assert registry.mapping_for(Shared).tenant_setting is None

@@ -3,6 +3,7 @@
 import collections.abc
 import re
 from collections.abc import Iterable, Mapping, Sequence
+from copy import copy
 from dataclasses import KW_ONLY, dataclass, field, replace
 from datetime import date, datetime
 from enum import Enum, auto
@@ -76,7 +77,7 @@ class Concurrency(Enum):
     """Documents are numbered from 1. Saving fails if the given revision is not higher than the stored one."""
 
 
-_COLUMN_TYPE = re.compile(r"[a-z][a-z0-9_ ]*(\(\d+(, ?\d+)?\))?( with(out)? time zone)?(\[\])?")
+_COLUMN_TYPE = re.compile(r"([a-z_][a-z0-9_]*\.)?[a-z][a-z0-9_ ]*(\(\d+(, ?\d+)?\))?( with(out)? time zone)?(\[\])?")
 
 
 @dataclass(frozen=True, slots=True)
@@ -566,6 +567,12 @@ class DocumentRegistry:
         """Every type that is known to be stored in a table of its own."""
         expected = self._projected | self._expected
         return [*self._mappings, *(expected.keys() - self._mappings.keys() - self._subclasses.keys())]
+
+    def described(self) -> list[DocumentMapping[Any]]:
+        """All of them, by name. Those that are not registered yet still can be."""
+        scratch = copy(self)
+        scratch._mappings, scratch._subclasses = dict(self._mappings), dict(self._subclasses)
+        return [scratch.mapping_for(model) for model in sorted(self.models, key=lambda model: model.__name__)]
 
     def expect(self, models: Iterable[type[BaseModel]]) -> None:
         """Note that these will be stored, so that they have a table from the start. They can still be registered."""

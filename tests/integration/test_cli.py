@@ -456,6 +456,7 @@ async def test_several_databases(marten_databases: MartenDatabases, capsys: pyte
 
 
 CREATION = "MultiTenancyTests.single_server_command_line_database_creation"
+SETUP = "CoreTests.Bug_6229_database_creation_before_resource_setup"
 
 
 @pytest.mark.baseline(
@@ -466,6 +467,13 @@ CREATION = "MultiTenancyTests.single_server_command_line_database_creation"
     f"{CREATION}.the_mutating_commands_create_the_tenant_database",
     f"{CREATION}.db_apply_creates_every_configured_database",
     f"{CREATION}.a_session_still_creates_its_database_after_read_only_discovery",
+    f"{SETUP}.the_read_only_commands_never_create_a_missing_database",
+    f"{SETUP}.the_command_line_never_drops_an_existing_database",
+    f"{SETUP}.the_mutating_commands_create_a_missing_database",
+    f"{SETUP}.db_apply_creates_the_database_without_starting_the_host",
+    f"{SETUP}.db_list_names_each_missing_tenant_database",
+    f"{SETUP}.db_assert_fails_naming_the_missing_database",
+    f"{SETUP}.db_patch_fails_naming_the_missing_database_and_writes_no_patch",
 )
 async def test_only_some_commands_create_databases(
     marten_databases: MartenDatabases, capsys: pytest.CaptureFixture[str], tmp_path: Path
@@ -523,6 +531,7 @@ async def test_only_some_commands_create_databases(
         assert (code, output.count("\n")) == (0, 2)
         assert existing() == {shared, solo, later}
         assert (await execute("db-assert"))[0] == 0
+        assert json.loads((await execute("event-query", "--tenant", later))[1])["totalCount"] == 1
         assert "does not exist" not in (await execute("db-list"))[1]
     finally:
         with psycopg.connect(server, autocommit=True) as connection:

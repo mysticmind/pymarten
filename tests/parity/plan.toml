@@ -921,3 +921,573 @@ tests = [
     "EventSourcingTests.natural_key_regressions.fetch_for_writing_with_natural_key_without_explicit_projection_registration",
     "EventSourcingTests.natural_key_regressions.should_auto_create_natural_key_table_on_fetch_for_writing",
 ]
+
+[[baseline.not_applicable]]
+reason = "The service container and the host of a .NET application: which services, stores and settings they register, and when they start and stop them"
+tests = [
+    "CoreTests.bootstrapping_with_service_collection_extensions.AddMarten_with_no_params_should_fail_if_UseNpgsqlDataSource_was_not_called",
+    "CoreTests.bootstrapping_with_service_collection_extensions.add_marten_by_configure_lambda",
+    "CoreTests.bootstrapping_with_service_collection_extensions.add_marten_by_store_options",
+    "CoreTests.bootstrapping_with_service_collection_extensions.add_marten_by_store_options_with_custom_logger",
+    "CoreTests.bootstrapping_with_service_collection_extensions.add_marten_with_just_connection_string",
+    "CoreTests.bootstrapping_with_service_collection_extensions.ancillary_store_build_sessions_with_custom_factory",
+    "CoreTests.bootstrapping_with_service_collection_extensions.ancillary_store_default_session_factory",
+    "CoreTests.bootstrapping_with_service_collection_extensions.ancillary_store_use_dirty_tracked_sessions",
+    "CoreTests.bootstrapping_with_service_collection_extensions.ancillary_store_use_identity_sessions",
+    "CoreTests.bootstrapping_with_service_collection_extensions.ancillary_store_use_lightweight_sessions",
+    "CoreTests.bootstrapping_with_service_collection_extensions.apply_changes_on_startup",
+    "CoreTests.bootstrapping_with_service_collection_extensions.apply_configure_marten_options",
+    "CoreTests.bootstrapping_with_service_collection_extensions.assert_configuration_on_startup",
+    "CoreTests.bootstrapping_with_service_collection_extensions.can_vary_the_scope_of_the_builder",
+    "CoreTests.bootstrapping_with_service_collection_extensions.no_error_if_IHostEnvironment_does_not_exist",
+    "CoreTests.bootstrapping_with_service_collection_extensions.use_custom_factory_by_type",
+    "CoreTests.bootstrapping_with_service_collection_extensions.use_jasper_fx_active_profile_for_resource_migration_failure_mode",
+    "CoreTests.bootstrapping_with_service_collection_extensions.use_jasper_fx_defaults_for_auto_create",
+    "CoreTests.bootstrapping_with_service_collection_extensions.use_lightweight_sessions",
+    "CoreTests.bootstrapping_with_service_collection_extensions.use_npgsql_data_source",
+    "CoreTests.bootstrapping_with_service_collection_extensions.use_npgsql_data_source_should_fail_if_data_source_is_not_registered",
+    "CoreTests.bootstrapping_with_service_collection_extensions.use_npgsql_data_source_with_keyed_registration",
+    "CoreTests.bootstrapping_with_service_collection_extensions.use_npgsql_data_source_with_keyed_registration_should_fail_if_key_is_not_passed",
+    "CoreTests.bootstrapping_with_service_collection_extensions.use_npgsql_data_source_with_registration_should_fail_if_key_is_passed",
+    "CoreTests.bootstrapping_with_service_collection_extensions.use_npgsql_multi_host_data_source",
+    "CoreTests.lazy_ancillary_store_registration.lazy_of_ancillary_store_can_be_injected_into_a_service",
+    "CoreTests.lazy_ancillary_store_registration.lazy_of_ancillary_store_is_registered_as_singleton",
+    "CoreTests.configuring_marten_with_async_extensions.bare_AddSingleton_IAsyncConfigureMarten_is_invoked",
+    "CoreTests.configuring_marten_with_async_extensions.feature_flag_negative",
+    "CoreTests.configuring_marten_with_async_extensions.feature_flag_positive",
+    "CoreTests.daemon_mode_externally_managed.add_async_daemon_on_ancillary_store_respects_externally_managed",
+    "CoreTests.daemon_mode_externally_managed.add_async_daemon_on_ancillary_store_with_solo_is_unaffected",
+    "CoreTests.daemon_mode_externally_managed.add_async_daemon_with_externally_managed_registers_no_coordination",
+    "CoreTests.daemon_mode_externally_managed.add_async_daemon_with_hot_cold_is_unaffected",
+    "CoreTests.daemon_mode_externally_managed.add_async_daemon_with_solo_is_unaffected",
+    "CoreTests.daemon_mode_externally_managed.async_mode_is_publicly_settable_through_projection_options",
+    "CoreTests.daemon_mode_externally_managed.does_not_warn_about_disabled_daemon_when_externally_managed",
+    "CoreTests.daemon_mode_externally_managed.setting_externally_managed_without_add_async_daemon_registers_no_coordination",
+    "CoreTests.daemon_mode_externally_managed.still_warns_about_disabled_daemon_when_disabled",
+    "CoreTests.setting_solo_mode_in_test_support.add_async_daemon_then_the_helper_leaves_a_running_solo_daemon",
+    "CoreTests.setting_solo_mode_in_test_support.override_every_store_to_use_a_solo_async_daemon",
+    "CoreTests.setting_solo_mode_in_test_support.stores_that_never_called_add_async_daemon_get_the_explicit_coordinator",
+    "CoreTests.setting_solo_mode_in_test_support.the_helper_without_add_async_daemon_still_leaves_the_daemon_to_the_caller",
+    "CoreTests.reading_configuration_from_jasperfxoptions.all_the_defaults",
+    "CoreTests.reading_configuration_from_jasperfxoptions.can_override_tenancy_id_style",
+    "CoreTests.reading_configuration_from_jasperfxoptions.use_default_tenancy_id_style",
+    "CoreTests.constructing_projection_coordinator_when_async_disabled.can_construct_when_async_mode_is_disabled",
+    "CoreTests.Bug_4185_codegen_conflict_projection_with_secondary_store_dependency.projection_with_secondary_store_dependency_should_work_at_runtime",
+    "CoreTests.Bug_4187_ancillary_store_isolation.ancillary_store_ddl_should_not_contain_primary_store_types",
+    "CoreTests.Bug_4187_ancillary_store_isolation.ancillary_store_types_should_not_appear_in_primary_store_schema",
+    "CoreTests.Bug_5039_generic_secondary_store_marker.can_register_and_resolve_generic_marker_store",
+    "CoreTests.Bug_5039_generic_secondary_store_marker.sanitized_uri_strips_backtick_and_includes_generic_argument",
+    "CoreTests.a_lost_migration_lock_skips_the_seeders.starts_without_seeding_when_another_node_holds_the_migration_lock",
+    "CoreTests.EventGraph_IEventStoreInstrumentation.add_marten_alone_is_enabled",
+    "CoreTests.EventGraph_IEventStoreInstrumentation.build_store_with_progression_tracking_override",
+    "CoreTests.EventGraph_IEventStoreInstrumentation.build_store_with_progression_tracking_override_with_ancillary_store",
+    "CoreTests.EventGraph_IEventStoreInstrumentation.default_is_enabled",
+    "CoreTests.EventGraph_IEventStoreInstrumentation.direct_opt_out_inside_add_marten_survives_store_build",
+    "CoreTests.EventGraph_IEventStoreInstrumentation.direct_toggle_inside_add_marten_survives_store_build",
+    "CoreTests.EventGraph_IEventStoreInstrumentation.explicit_opt_out_on_the_di_singleton_is_honored",
+    "CoreTests.EventGraph_IEventStoreInstrumentation.untouched_di_singleton_does_not_clobber_a_direct_toggle",
+    "CoreTests.projection_event_model_source_registration.a_batch_projection_naming_its_document_at_registration_derives_a_view_slice",
+    "CoreTests.projection_event_model_source_registration.a_batch_projection_that_names_nothing_derives_no_slice",
+    "CoreTests.projection_event_model_source_registration.a_blank_event_model_name_is_refused",
+    "CoreTests.projection_event_model_source_registration.a_blank_name_on_an_ancillary_store_is_refused_when_the_store_is_built",
+    "CoreTests.projection_event_model_source_registration.a_blank_name_on_the_primary_store_is_refused_before_anything_is_registered",
+    "CoreTests.projection_event_model_source_registration.a_named_store_lands_on_the_hosts_model_rather_than_a_second_one",
+    "CoreTests.projection_event_model_source_registration.a_null_event_model_name_is_accepted_as_the_default",
+    "CoreTests.projection_event_model_source_registration.add_marten_derives_a_view_slice_for_a_registered_projection",
+    "CoreTests.projection_event_model_source_registration.an_ancillary_store_derives_its_own_view_slices",
+    "CoreTests.projection_event_model_source_registration.an_unnamed_store_contributes_to_the_model_named_after_the_service",
+    "CoreTests.projection_event_model_source_registration.an_unnamed_store_follows_the_service_name_not_the_declared_model",
+    "CoreTests.registering_document_commit_listeners.an_ancillary_store_opts_in_through_ConfigureMarten",
+    "CoreTests.registering_document_commit_listeners.container_registered_listener_is_swept_onto_the_primary_store",
+    "CoreTests.registering_document_commit_listeners.every_container_registered_listener_is_swept",
+    "CoreTests.registering_document_commit_listeners.the_sweep_does_NOT_reach_an_ancillary_store",
+    "CoreTests.working_with_initial_data.use_service_registration_for_initial_data",
+    "CoreTests.working_with_initial_data.use_service_registration_for_initial_data_for_other_store",
+    "CoreTests.working_with_initial_data.use_service_registration_for_initial_data_for_other_store_2",
+    "CoreTests.working_with_initial_data.use_service_registration_for_initial_data_for_other_store_separate_call",
+    "CoreTests.working_with_initial_data.use_service_registration_for_initial_data_separate_registration",
+    "CoreTests.store_subject_and_identity.a_contribution_can_name_an_ancillary_store",
+    "CoreTests.store_subject_and_identity.an_ancillary_store_is_named_after_its_marker_by_default",
+    "CoreTests.store_subject_and_identity.an_ancillary_store_keeps_its_marker_subject",
+    "CoreTests.store_lifecycle_regressions.a_daemon_resolved_while_a_stop_is_in_flight_is_not_dropped_undisposed",
+    "CoreTests.store_lifecycle_regressions.a_start_overlapping_a_stop_never_starts_a_disposed_daemon",
+    "CoreTests.store_lifecycle_regressions.overlapping_stops_and_pauses_stop_and_dispose_each_daemon_once",
+    "CoreTests.store_lifecycle_regressions.proxy_factory_is_thread_safe_on_first_build",
+    "CoreTests.Bug_4874_coordinator_drain_ordering.cold_node_teardown_does_not_abort_open_against_disposed_datasource",
+    "CoreTests.Bug_4915_coordinator_disposal_drain.disposal_drains_a_loop_that_resumeasync_restarted_after_a_stop",
+    "CoreTests.Bug_4915_coordinator_disposal_drain.disposing_a_cold_node_without_stopasync_does_not_poll_the_disposed_datasource",
+]
+
+[[baseline.not_applicable]]
+reason = "The NpgsqlDataSource that .NET applications hand over, configure or share between stores. Here a store makes its own pool from a connection string"
+tests = [
+    "CoreTests.data_source_builder_configuration_composes.a_data_source_supplied_after_a_factory_is_still_wrapped_and_configured",
+    "CoreTests.data_source_builder_configuration_composes.a_supplied_builder_factory_keeps_builder_configuration_added_after_it",
+    "CoreTests.data_source_builder_configuration_composes.a_supplied_builder_factory_keeps_builder_configuration_added_before_it",
+    "CoreTests.data_source_builder_configuration_composes.configuring_the_builder_keeps_a_supplied_data_source_factory",
+    "CoreTests.data_source_builder_configuration_composes.the_hstore_dcb_mode_keeps_a_supplied_data_source_factory",
+    "CoreTests.data_source_builder_configuration_composes.use_npgsql_data_source_with_a_builder_factory_keeps_the_add_marten_builder_configuration",
+    "CoreTests.npgsql_logging_survives_configured_data_source_builders.logs_for_a_marten_built_data_source_beside_a_supplied_one",
+    "CoreTests.npgsql_logging_survives_configured_data_source_builders.logs_through_the_logger_factory_after_configuring_the_data_source_builder",
+    "CoreTests.npgsql_logging_survives_configured_data_source_builders.logs_through_the_logger_factory_by_default",
+    "CoreTests.npgsql_logging_survives_configured_data_source_builders.logs_through_the_logger_factory_when_the_logger_factory_is_set_afterwards",
+    "CoreTests.npgsql_logging_survives_configured_data_source_builders.stays_quiet_when_npgsql_logging_is_disabled",
+    "CoreTests.npgsql_logging_survives_configured_data_source_builders.still_applies_the_configured_builder_action",
+    "CoreTests.SessionSetupTests.ShouldUseCustomDataSourceFactoryWhenDefined",
+    "CoreTests.Bug_4874_shared_datasource_not_disposed.disposing_database_async_does_not_abort_another_store_sharing_the_datasource",
+    "CoreTests.Bug_4874_shared_datasource_not_disposed.disposing_one_store_does_not_abort_another_sharing_the_datasource",
+    "CoreTests.Bug_4874_async_tenancy_disposal.default_tenancy_is_async_disposable",
+    "CoreTests.Bug_4874_async_tenancy_disposal.disposing_store_async_disposes_a_marten_owned_datasource",
+    "CoreTests.Bug_4874_async_tenancy_disposal.disposing_store_async_does_not_dispose_a_caller_owned_datasource",
+    "CoreTests.StoreOptionsTests.SettingConnectionDataSource_ShouldRespectCurrentTenancySettings",
+    "CoreTests.StoreOptionsTests.SettingConnectionString_ShouldSetupDefaultNpgsqlDataSourceFactory",
+    "CoreTests.StoreOptionsTests.SettingCustomDataSourceFactory_ShouldRespectCurrentTenancySettings",
+    "CoreTests.StoreOptionsTests.SettingCustomDataSourceFactory_ShouldRespectDefaultTenancySettings",
+    "CoreTests.StoreOptionsTests.SettingCustomDataSourceFactory_ShouldSetTenancyIfItsNotDefinedYet",
+]
+
+[[baseline.not_applicable]]
+reason = "Classes and methods inside of Marten, called on their own"
+tests = [
+    "CoreTests.BatchFlushModeClassifier_pin.any_non_insert_role_demotes_to_mixed",
+    "CoreTests.BatchFlushModeClassifier_pin.initial_state_is_insert_only",
+    "CoreTests.BatchFlushModeClassifier_pin.insert_keeps_insert_only",
+    "CoreTests.BatchFlushModeClassifier_pin.interleaved_insert_then_update_demotes",
+    "CoreTests.BatchFlushModeClassifier_pin.transition_to_mixed_is_monotonic",
+    "CoreTests.PersistenceGraphTests.build_a_persistence_storage_solution_for_subclass",
+    "CoreTests.PersistenceGraphTests.build_a_storage_solution",
+    "CoreTests.ReflectionExtensionsTests.get_member_alias_with_one_prop",
+    "CoreTests.ReflectionExtensionsTests.get_member_alias_with_two_props",
+    "CoreTests.StringExtensionsTests.handles_empty_input",
+    "CoreTests.StringExtensionsTests.is_idempotent",
+    "CoreTests.StringExtensionsTests.leaves_json_keys_alone",
+    "CoreTests.StringExtensionsTests.leaves_other_identifiers_alone",
+    "CoreTests.StringExtensionsTests.qualifies_the_data_column",
+    "CoreTests.StringExtensionsTests.round_trips_with_RemoveTableAlias",
+    "CoreTests.VersionTrackerTests.can_get_revision_when_it_is_empty_always_null",
+    "CoreTests.VersionTrackerTests.can_get_version_when_it_is_empty_always_null",
+    "CoreTests.VersionTrackerTests.can_retrieve_dictionary_for_document_type",
+    "CoreTests.VersionTrackerTests.can_retrieve_revision_dictionary_for_document_type",
+    "CoreTests.VersionTrackerTests.override_the_revision",
+    "CoreTests.VersionTrackerTests.override_the_version",
+    "CoreTests.VersionTrackerTests.store_and_retrieve",
+    "CoreTests.VersionTrackerTests.store_and_retrieve_revision",
+    "CoreTests.VersionTrackerTests.store_and_then_clear",
+    "CoreTests.VersionTrackerTests.store_and_then_clear_revision",
+    "CoreTests.compiled_query_plan_parameter_count.counts_the_parameters_on_the_current_command",
+    "CoreTests.compiled_query_plan_parameter_count.does_not_report_the_unknown_sentinel",
+    "CoreTests.compiled_query_plan_parameter_count.resets_at_each_new_command",
+    "CoreTests.every_reflective_method_handle_resolves.no_cached_method_handle_is_null",
+    "CoreTests.require_method_names_what_it_could_not_find.finds_a_method_that_exists",
+    "CoreTests.require_method_names_what_it_could_not_find.names_the_type_and_the_member_when_it_does_not",
+    "CoreTests.require_method_names_what_it_could_not_find.renders_the_parameter_types_so_an_overload_miss_is_legible",
+    "CoreTests.linq_internals_regressions.a_property_with_no_getter_is_reported_rather_than_throwing_a_null_reference",
+    "CoreTests.linq_internals_regressions.reads_a_class_wrapper",
+    "CoreTests.linq_internals_regressions.reads_a_guid_backed_readonly_record_struct",
+    "CoreTests.linq_internals_regressions.reads_a_long_backed_readonly_record_struct",
+    "CoreTests.linq_internals_regressions.reads_a_string_backed_readonly_record_struct",
+    "CoreTests.linq_internals_regressions.writes_what_newtonsoft_wrote_apart_from_escaping",
+    "CoreTests.linq_internals_regressions.writes_what_newtonsoft_wrote_for_a_byte_array",
+    "CoreTests.linq_internals_regressions.writes_what_newtonsoft_wrote_for_a_nested_dictionary_key",
+    "CoreTests.linq_internals_regressions.writes_what_system_text_json_wrote",
+    "CoreTests.linq_internals_regressions.writes_what_system_text_json_wrote_for_a_byte_array",
+    "CoreTests.linq_internals_regressions.writes_what_system_text_json_wrote_for_a_collection_usage",
+    "CoreTests.linq_internals_regressions.writes_what_system_text_json_wrote_for_a_document_typed_value",
+    "CoreTests.linq_internals_regressions.writes_what_system_text_json_wrote_for_a_nested_dictionary_key",
+    "CoreTests.linq_internals_regressions.writes_what_system_text_json_wrote_for_a_renamed_enum_member",
+    "CoreTests.no_data_returned_call_sql_audit.a_result_set_after_a_cte_is_still_caught",
+    "CoreTests.no_data_returned_call_sql_audit.a_returning_clause_inside_a_data_modifying_cte_is_not_a_result_set",
+    "CoreTests.no_data_returned_call_sql_audit.an_operation_whose_sql_is_caller_supplied_is_skipped_not_passed",
+    "CoreTests.no_data_returned_call_sql_audit.sql_emitted_by_a_no_data_returned_call_must_not_return_a_result_set",
+    "CoreTests.no_data_returned_call_sql_audit.the_audit_actually_found_operations_to_audit",
+    "CoreTests.no_data_returned_call_sql_audit.the_regression_case_from_5210_is_pinned_directly",
+    "CoreTests.no_data_returned_call_sql_audit.the_stand_in_stays_distinctive_enough_to_strip_safely",
+    "CoreTests.marten_serializers_are_weasel_core_serializers.enum_storage_and_casing_read_the_same_through_either_contract",
+    "CoreTests.marten_serializers_are_weasel_core_serializers.round_trips_through_the_weasel_core_contract",
+    "CoreTests.marten_serializers_are_weasel_core_serializers.string_reads_use_marten_deserialization_options",
+    "CoreTests.EventTracingConnectionLifetimeTests.Ctor_Should_Throw_Argument_Exception_When_Tenant_Id_Is_Null",
+    "CoreTests.EventTracingConnectionLifetimeTests.Ctor_Should_Throw_Argument_Null_Exception_When_Inner_Connection_Lifetime_Is_Null",
+    "CoreTests.EventTracingConnectionLifetimeTests.ExecuteAsync_Ensure_The_Correct_Event_And_Tags_Are_Emited_When_Command_Execution_Succeeds",
+    "CoreTests.EventTracingConnectionLifetimeTests.ExecuteAsync_Ensure_The_Correct_Events_And_Tags_Are_Emited_When_Command_Execution_Fails",
+    "CoreTests.EventTracingConnectionLifetimeTests.ExecuteBatchPagesAsync_Ensure_The_Correct_Event_And_Tags_Are_Emited_When_Command_Execution_Succeeds",
+    "CoreTests.EventTracingConnectionLifetimeTests.ExecuteReaderAsync_Ensure_The_Correct_Event_And_Tags_Are_Emited_When_Command_Execution_Succeeds",
+    "CoreTests.EventTracingConnectionLifetimeTests.ExecuteReaderAsync_Ensure_The_Correct_Events_And_Tags_Are_Emited_When_Command_Execution_Fails",
+    "CoreTests.EventTracingConnectionLifetimeTests.ExecuteReaderWithBatchAsync_Ensure_The_Correct_Event_And_Tags_Are_Emited_When_Command_Execution_Succeeds",
+    "CoreTests.EventTracingConnectionLifetimeTests.ExecuteReaderWithBatchAsync_Ensure_The_Correct_Events_And_Tags_Are_Emited_When_Command_Execution_Fails",
+    "CoreTests.EventTracingConnectionLifetimeTests.query_session_with_EventTracingConnectionLifetime_uses_storeOptions_logger",
+    "CoreTests.HighWaterShardIdentity_round_trip.per_tenant_concatenates_prefix_and_tenant",
+    "CoreTests.HighWaterShardIdentity_round_trip.per_tenant_prefix_is_constant_followed_by_colon",
+    "CoreTests.HighWaterShardIdentity_round_trip.per_tenant_prefix_matches_what_HighWaterDetector_uses_in_sql",
+    "CoreTests.HighWaterShardIdentity_round_trip.store_global_equals_shardstate_constant",
+    "CoreTests.row_level_security_unit_tests.session_options_builds_rls_auto_closing_lifetime_when_enabled",
+    "CoreTests.row_level_security_unit_tests.session_options_uses_plain_auto_closing_lifetime_when_disabled",
+    "CoreTests.operation_regressions.a_parameter_finder_owns_every_supported_compiled_query_member_type",
+    "CoreTests.operation_regressions.concurrent_append_providers",
+    "CoreTests.operation_regressions.concurrent_type_generation",
+    "CoreTests.operation_regressions.enum_members_are_the_one_documented_gap_and_fall_back_deliberately",
+    "CoreTests.operation_regressions.fields_are_covered_too_because_compiled_queries_allow_them",
+    "CoreTests.operation_regressions.querying_registers_the_document_type_before_storage_is_resolved",
+    "CoreTests.operation_regressions.schema_registration_records_the_closed_generic_storage_lookup",
+    "CoreTests.operation_regressions.the_finder_built_member_matches_what_the_reflective_shim_produced",
+    "CoreTests.operation_regressions.the_registry_and_the_reflective_shim_agree",
+    "CoreTests.identification_strategy_tests.sequential_guid__assign_if_missing_generates_when_empty",
+    "CoreTests.identification_strategy_tests.sequential_guid__assign_if_missing_is_idempotent",
+    "CoreTests.identification_strategy_tests.sequential_guid__does_not_touch_the_sequence_source",
+    "CoreTests.identification_strategy_tests.sequential_guid__identity_reads_the_id_member",
+    "CoreTests.store_lifecycle_regressions.each_attempt_gets_a_list_of_its_own",
+    "CoreTests.store_lifecycle_regressions.no_two_attempts_share_the_same_list_instance",
+    "CoreTests.store_lifecycle_regressions.the_old_shared_list_accumulated_across_attempts",
+    "CoreTests.delete_expected_version_api_tests.document_operations_exposes_delete_expected_version_and_revision",
+    "CoreTests.delete_expected_version_api_tests.the_new_interface_members_have_default_bodies",
+    "CoreTests.assert_expected_version_api_tests.document_operations_exposes_assert_expected_version_and_revision",
+]
+
+[[baseline.not_applicable]]
+reason = "What builds the mapping of a document type when several threads need it first, and the registry of value types that all of them share. Here types are registered before, on one thread, and value types need no registry"
+tests = [
+    "CoreTests.mapping_build_regressions.a_failed_build_is_not_reported_as_a_cycle_the_next_time",
+    "CoreTests.mapping_build_regressions.a_mapping_that_fails_validation_is_never_published",
+    "CoreTests.mapping_build_regressions.an_explicit_registration_after_the_id_was_discovered_keeps_the_discovered_entry",
+    "CoreTests.mapping_build_regressions.an_unregistered_type_is_not_found",
+    "CoreTests.mapping_build_regressions.concurrent_find_or_create_registers_once_and_hands_every_caller_the_same_entry",
+    "CoreTests.mapping_build_regressions.concurrent_first_use_builds_the_source_once",
+    "CoreTests.mapping_build_regressions.concurrent_first_use_of_one_document_type_builds_one_mapping",
+    "CoreTests.mapping_build_regressions.concurrent_lazy_builds_of_documents_sharing_an_id_type_register_it_once",
+    "CoreTests.mapping_build_regressions.registering_the_same_value_type_twice_keeps_the_first_entry",
+    "CoreTests.mapping_build_regressions.value_types_can_be_read_while_mappings_are_being_built",
+    "CoreTests.mapping_build_regressions.value_types_survive_mappings_built_on_many_threads_at_once",
+    "CoreTests.Bug_5562_identity_probe_side_effects.ValueTypeIdGeneration_IsCandidateShape_agrees_with_IsCandidate",
+    "CoreTests.Bug_5562_identity_probe_side_effects.a_bystander_built_by_a_static_factory_rather_than_a_ctor_is_not_remapped",
+    "CoreTests.Bug_5562_identity_probe_side_effects.a_bystander_is_not_remapped_when_the_id_is_chosen_by_attribute",
+    "CoreTests.Bug_5562_identity_probe_side_effects.a_bystander_is_not_remapped_when_the_id_is_itself_strong_typed",
+    "CoreTests.Bug_5562_identity_probe_side_effects.a_guid_backed_bystander_struct_is_not_remapped",
+    "CoreTests.Bug_5562_identity_probe_side_effects.a_non_identity_value_struct_is_not_remapped",
+    "CoreTests.Bug_5562_identity_probe_side_effects.a_non_identity_value_struct_on_an_EVENT_type_is_not_remapped",
+    "CoreTests.Bug_5562_identity_probe_side_effects.a_strong_typed_id_built_by_a_static_factory_is_still_registered",
+    "CoreTests.Bug_5562_identity_probe_side_effects.a_strong_typed_id_chosen_by_attribute_is_still_registered",
+    "CoreTests.Bug_5562_identity_probe_side_effects.a_strong_typed_id_is_still_resolved_and_registered",
+    "CoreTests.Bug_5562_identity_probe_side_effects.an_int_backed_strong_typed_id_is_still_registered",
+    "CoreTests.Bug_5562_identity_probe_side_effects.the_shape_predicate_accepts_exactly_what_the_effectful_one_accepts",
+    "CoreTests.Bug_5562_identity_probe_side_effects.the_shape_predicate_registers_nothing",
+]
+
+[[baseline.not_applicable]]
+reason = "How Marten itself is compiled, and source generators, reflection and the culture of a .NET process"
+tests = [
+    "CoreTests.runtime_async_defaults_5886.runtime_compiled_code_uses_runtime_async_by_default_only_on_net11",
+    "CoreTests.runtime_async_defaults_5886.the_marten_assembly_is_compiled_with_runtime_async_only_when_opted_in_on_net11",
+    "CoreTests.stj_source_generation_context_tests.anonymous_projection_is_refused_when_the_context_replaced_reflection",
+    "CoreTests.stj_source_generation_context_tests.anonymous_projection_works_when_the_context_is_layered_instead",
+    "CoreTests.stj_source_generation_context_tests.round_trips_covered_and_uncovered_document_types",
+    "CoreTests.culture_invariant_ddl_identifiers.a_ddl_template_is_found_whatever_the_current_culture",
+    "CoreTests.culture_invariant_ddl_identifiers.a_duplicated_field_upsert_argument_is_the_same_whatever_the_current_culture",
+    "CoreTests.culture_invariant_ddl_identifiers.a_flat_table_upsert_function_name_is_the_same_whatever_the_current_culture",
+]
+
+[[baseline.not_applicable]]
+reason = "Marten's own test helpers"
+tests = [
+    "CoreTests.Bug_5976_harness_dispose_tolerates_half_built_context.a_context_that_never_built_anything_disposes_cleanly",
+    "CoreTests.Bug_5976_harness_dispose_tolerates_half_built_context.a_null_entry_is_skipped",
+    "CoreTests.Bug_5976_harness_dispose_tolerates_half_built_context.concurrent_adds_lose_nothing_and_dispose_never_throws",
+    "CoreTests.Bug_5976_harness_dispose_tolerates_half_built_context.disposing_twice_disposes_each_item_once",
+    "CoreTests.Bug_5976_harness_dispose_tolerates_half_built_context.one_failing_disposal_does_not_stop_the_rest_and_is_surfaced",
+    "CoreTests.Bug_5976_harness_dispose_tolerates_half_built_context.racing_disposes_dispose_each_item_once",
+    "CoreTests.Bug_5976_harness_dispose_tolerates_half_built_context.several_failing_disposals_are_aggregated",
+    "CoreTests.Bug_5976_harness_dispose_tolerates_half_built_context.store_options_throwing_after_a_store_and_session_were_built_still_disposes_them",
+    "CoreTests.Bug_5976_harness_dispose_tolerates_half_built_context.store_options_throwing_partway_leaves_a_disposable_context",
+]
+
+[[baseline.not_applicable]]
+reason = "Going back to the defaults of earlier versions of Marten, which this has never had"
+tests = [
+    "CoreTests.V9DefaultsAndRestoreV8DefaultsTests.restore_v8_defaults_after_user_overrides_still_resets_flipped_settings",
+    "CoreTests.V9DefaultsAndRestoreV8DefaultsTests.restore_v8_defaults_does_not_touch_use_archived_stream_partitioning",
+    "CoreTests.V9DefaultsAndRestoreV8DefaultsTests.restore_v8_defaults_does_not_touch_use_mandatory_stream_type_declaration",
+    "CoreTests.V9DefaultsAndRestoreV8DefaultsTests.restore_v8_defaults_reverts_append_mode_to_rich",
+    "CoreTests.V9DefaultsAndRestoreV8DefaultsTests.restore_v8_defaults_reverts_disable_npgsql_logging_to_false",
+    "CoreTests.V9DefaultsAndRestoreV8DefaultsTests.restore_v8_defaults_reverts_enable_advanced_async_tracking_to_false",
+    "CoreTests.V9DefaultsAndRestoreV8DefaultsTests.restore_v8_defaults_reverts_enable_big_int_events_to_false",
+    "CoreTests.V9DefaultsAndRestoreV8DefaultsTests.restore_v8_defaults_reverts_use_identity_map_for_aggregates_to_false",
+    "CoreTests.V9DefaultsAndRestoreV8DefaultsTests.user_overrides_after_restore_v8_defaults_win",
+    "CoreTests.V9DefaultsAndRestoreV8DefaultsTests.v9_default_for_disable_npgsql_logging_is_true",
+    "CoreTests.V9DefaultsAndRestoreV8DefaultsTests.v9_default_for_enable_advanced_async_tracking_is_true",
+    "CoreTests.V9DefaultsAndRestoreV8DefaultsTests.v9_default_for_enable_big_int_events_is_true",
+    "CoreTests.V9DefaultsAndRestoreV8DefaultsTests.v9_default_for_events_append_mode_is_quick_with_server_timestamps",
+    "CoreTests.V9DefaultsAndRestoreV8DefaultsTests.v9_default_for_use_identity_map_for_aggregates_is_true",
+    "CoreTests.RestoreV9DefaultsTests.a_configure_callback_after_the_restore_still_wins",
+    "CoreTests.RestoreV9DefaultsTests.an_explicit_start_indexes_by_tenant_id_survives_the_restore",
+    "CoreTests.RestoreV9DefaultsTests.an_itracked_document_maps_its_members_after_the_restore",
+    "CoreTests.RestoreV9DefaultsTests.async_projections_and_disabled_inline_side_effects_are_not_warned_about",
+    "CoreTests.RestoreV9DefaultsTests.document_metadata_configured_before_the_restore_still_wins",
+    "CoreTests.RestoreV9DefaultsTests.document_metadata_stays_off_after_the_restore",
+    "CoreTests.RestoreV9DefaultsTests.does_not_touch_the_v9_defaults_that_restore_v8_defaults_owns",
+    "CoreTests.RestoreV9DefaultsTests.event_counters_are_exported_when_the_store_is_built",
+    "CoreTests.RestoreV9DefaultsTests.event_metadata_turned_on_before_the_restore_stays_on",
+    "CoreTests.RestoreV9DefaultsTests.inline_projections_that_override_raise_side_effects_are_found",
+    "CoreTests.RestoreV9DefaultsTests.leaves_the_gate_on_without_the_restore",
+    "CoreTests.RestoreV9DefaultsTests.no_event_counters_are_exported_after_the_restore",
+    "CoreTests.RestoreV9DefaultsTests.overrides_made_after_the_call_stick",
+    "CoreTests.RestoreV9DefaultsTests.restores_event_skipping_to_the_v9_value",
+    "CoreTests.RestoreV9DefaultsTests.restores_extended_progression_tracking_to_the_v9_value",
+    "CoreTests.RestoreV9DefaultsTests.restores_side_effects_on_inline_projections_to_the_v9_value",
+    "CoreTests.RestoreV9DefaultsTests.restores_skipping_async_projection_errors_to_the_v9_value",
+    "CoreTests.RestoreV9DefaultsTests.restores_strict_identity_to_the_v9_value",
+    "CoreTests.RestoreV9DefaultsTests.restores_strict_metadata_property_order_on_a_serializer_configured_after_the_call",
+    "CoreTests.RestoreV9DefaultsTests.restores_strict_metadata_property_order_on_a_serializer_configured_before_the_call",
+    "CoreTests.RestoreV9DefaultsTests.restores_strict_metadata_property_order_on_a_serializer_passed_in_after_the_call",
+    "CoreTests.RestoreV9DefaultsTests.restores_strict_metadata_property_order_on_the_default_serializer",
+    "CoreTests.RestoreV9DefaultsTests.restores_the_dcb_conflict_scope_to_the_v9_value",
+    "CoreTests.RestoreV9DefaultsTests.restores_the_metrics_to_the_v9_values",
+    "CoreTests.RestoreV9DefaultsTests.restores_the_side_effect_gate_off_for_registered_projections_when_the_store_is_built",
+    "CoreTests.RestoreV9DefaultsTests.restoring_v9_defaults_leaves_archived_stream_partitioning_off",
+    "CoreTests.RestoreV9DefaultsTests.start_indexes_by_tenant_id_stays_off_after_the_restore",
+    "CoreTests.RestoreV9DefaultsTests.track_event_counters_after_the_restore_turns_them_back_on",
+]
+
+[[baseline.not_applicable]]
+reason = "Newtonsoft.Json, which only .NET has"
+tests = [
+    "CoreTests.newtonsoft_date_parse_handling.a_DateTimeOffset_keeps_its_own_offset_not_the_hosts",
+    "CoreTests.newtonsoft_date_parse_handling.an_undeclared_date_should_still_be_a_DateTime_like_the_default_serializer",
+    "CoreTests.newtonsoft_date_parse_handling.declared_DateTime_members_keep_their_kind_and_ticks",
+    "CoreTests.newtonsoft_decimal_parse_handling.a_decimal_constructor_parameter_keeps_exactly_the_digits_in_the_json",
+    "CoreTests.newtonsoft_decimal_parse_handling.a_decimal_member_keeps_exactly_the_digits_in_the_json",
+    "CoreTests.newtonsoft_decimal_parse_handling.a_double_member_is_unaffected",
+    "CoreTests.serialization_regressions.serializing_null_with_newtonsoftjson_should_return_string_null",
+    "CoreTests.serialization_regressions.document_with_json_properties_without_names_should_still_be_queryable",
+]
+
+[[baseline.not_applicable]]
+reason = "The pipelines of Polly, and errors within an AggregateException or a MartenCommandException. Here an error of the database is raised as it is"
+tests = [
+    "CoreTests.enhance_polly_smoke_test.smoke_test",
+    "CoreTests.read_retry_classification.a_command_timeout_wrapped_by_marten_is_not_retried",
+    "CoreTests.read_retry_classification.a_server_side_statement_timeout_wrapped_by_marten_is_not_retried",
+    "CoreTests.read_retry_classification.a_timeout_inside_an_aggregate_is_not_retried",
+    "CoreTests.read_retry_classification.other_failures_wrapped_by_marten_are_still_retried",
+    "CoreTests.write_retry_classification.an_aggregate_retries_only_when_every_inner_failure_is_safe",
+    "CoreTests.write_retry_classification.one_stale_snapshot_failure_poisons_an_otherwise_retryable_aggregate",
+    "CoreTests.write_retry_classification.the_real_cause_is_found_through_martens_own_wrapper",
+    "CoreTests.MartenCommandExceptionTests.should_create_MartenCommandException_when_command_is_null",
+    "CoreTests.MartenCommandExceptionTests.command_text_is_recovered_from_a_recorded_batch_when_there_is_no_command",
+    "CoreTests.session_and_transaction_regressions.the_loader_spends_one_retry_budget_not_two",
+]
+
+[[baseline.not_applicable]]
+reason = "Methods that do the same without async, or with a DbObjectName in place of a text"
+tests = [
+    "CoreTests.retry_mechanism.can_successfully_retry_sync",
+    "CoreTests.next_sequence_value_tests.next_sequence_value_as_long_returns_sequential_longs_with_dbobjectname",
+    "CoreTests.next_sequence_value_tests.next_sequence_value_returns_sequential_ints_with_dbobjectname",
+]
+
+[[baseline.not_applicable]]
+reason = "The transaction that surrounds a .NET thread with a TransactionScope"
+tests = [
+    "CoreTests.Bug_5881_begin_transaction_cancellation_leak.ambient_transaction_sets_the_tenant_after_a_cancelled_open",
+    "CoreTests.Bug_5881_begin_transaction_cancellation_leak.dispose_async_of_an_ambient_session_survives_a_failed_tenant_reset",
+    "CoreTests.Bug_6360_no_write_retry_inside_a_caller_owned_transaction.an_ambient_transaction_is_attempted_once",
+]
+
+[[baseline.not_applicable]]
+reason = "What fails within a transaction of the caller is undone there up to where it began, so nothing becomes unusable. .NET can only tell what failed first"
+tests = [
+    "CoreTests.Bug_5583_caller_owned_transaction_failure_state.an_external_transaction_names_the_original_failure_not_the_25P02",
+]
+
+[[baseline.not_applicable]]
+reason = "Two settings for the isolation of one session that contradict each other. Here there is only one"
+tests = [
+    "CoreTests.Bug_5586_async_serializable_sessions.an_explicit_lower_isolation_level_does_not_win",
+]
+
+[[baseline.not_applicable]]
+reason = "Names of schemas that PostgreSQL would change, because they are too long. .NET changes them first; here they are refused"
+tests = [
+    "CoreTests.over_long_schema_names_match_what_postgres_stores.a_name_at_the_limit_is_untouched",
+    "CoreTests.over_long_schema_names_match_what_postgres_stores.an_over_long_name_is_truncated_to_what_the_server_will_store",
+    "CoreTests.over_long_schema_names_match_what_postgres_stores.lower_casing_happens_before_truncation",
+    "CoreTests.over_long_schema_names_match_what_postgres_stores.the_name_that_reproduced_5536_now_matches_the_stored_schema",
+]
+
+[[baseline.not_applicable]]
+reason = "Foreign keys of types that refer to each other are refused by .NET. Here they work, as they do in PostgreSQL, if the documents are saved one after the other"
+tests = [
+    "CoreTests.foreign_keys.throws_exception_on_cyclic_dependency",
+]
+
+[[baseline.not_applicable]]
+reason = "How long a migration waits for another one. Here it waits as long as that takes"
+tests = [
+    "CoreTests.the_apply_changes_lock_timeout.defaults_to_something_a_running_migration_can_fit_inside",
+    "CoreTests.the_apply_changes_lock_timeout.is_configurable_for_a_host_with_many_stores_or_a_large_schema",
+]
+
+[[baseline.not_applicable]]
+reason = "A base class of exceptions that Marten shares with other document stores for .NET, and links to its error reference"
+tests = [
+    "CoreTests.the_default_tenant_refusal_is_catchable_across_stores.a_store_agnostic_catch_handles_martens_exception",
+    "CoreTests.the_default_tenant_refusal_is_catchable_across_stores.the_message_is_unchanged_by_the_reparenting",
+    "CoreTests.error_reference_links.a_subclass_without_a_page_of_its_own_links_to_its_base_page",
+    "CoreTests.error_reference_links.an_exception_with_no_page_keeps_its_bare_message",
+    "CoreTests.error_reference_links.links_to_its_error_reference_page",
+]
+
+[[baseline.not_applicable]]
+reason = "Operations that applications write themselves, against interfaces inside of Marten. Here `queue_sql` runs any statement, and `translate_error` knows every error"
+tests = [
+    "CoreTests.operation_regressions.a_failing_first_statement_is_its_own_operations",
+    "CoreTests.operation_regressions.a_failing_last_statement_without_a_result_set_is_its_own_operations",
+    "CoreTests.operation_regressions.a_failure_inside_a_run_without_result_sets_behind_a_result_set",
+    "CoreTests.operation_regressions.a_failure_inside_a_run_without_result_sets_while_opening_the_reader",
+    "CoreTests.operation_regressions.a_re_executed_batch_does_not_trust_completion_left_over_from_its_last_run",
+    "CoreTests.operation_regressions.a_statement_behind_a_result_set_is_its_own_operations",
+    "CoreTests.operation_regressions.an_operation_that_does_not_translate_its_own_failure_leaves_it_to_marten",
+    "CoreTests.operation_regressions.the_failing_operation_translates_before_the_applications_transforms",
+    "CoreTests.operation_regressions.what_the_failing_operation_declines_goes_to_the_application_not_to_another_operation",
+]
+
+[[baseline.not_applicable]]
+reason = "The database script and the list of objects without a connection. Here PostgreSQL itself says what a statement creates, in a schema that is undone"
+tests = [
+    "CoreTests.store_lifecycle_regressions.AllObjects_does_not_connect_for_a_long_id_document",
+    "CoreTests.store_lifecycle_regressions.AllObjects_does_not_connect_for_a_numeric_id_document",
+    "CoreTests.store_lifecycle_regressions.AllObjects_still_does_not_connect_for_a_guid_id_document",
+    "CoreTests.store_lifecycle_regressions.AllSchemaNames_does_not_connect_for_a_numeric_id_document",
+    "CoreTests.store_lifecycle_regressions.BuildFeatureSchemas_does_not_connect_for_a_numeric_id_document",
+    "CoreTests.store_lifecycle_regressions.ToDatabaseScript_does_not_connect_for_a_numeric_id_document",
+    "CoreTests.store_lifecycle_regressions.enumerating_the_schema_does_not_connect_even_with_AutoCreate_None",
+]
+
+[[baseline.not_applicable]]
+reason = "Finding documents, events and projections in the assemblies of a .NET application by their attributes"
+tests = [
+    "CoreTests.auto_register_specs.discover_documents_by_attribute",
+    "CoreTests.auto_register_specs.discovered_events_based_on_filters",
+    "CoreTests.auto_register_specs.does_not_register_compiled_query_types",
+    "CoreTests.auto_register_specs.find_events_by_attribute",
+]
+
+[[baseline.not_applicable]]
+reason = "What .NET monitoring tools ask a store: types, conditions and changes come as text, and the answers are made for a console. Here a program uses `describe_documents`, `describe_index_usage`, queries, `explain` and sessions, which have tests of their own"
+tests = [
+    "CoreTests.document_store_diagnostics_criteria_shape_matrix.every_shape_is_correct_or_refused_never_silently_wrong",
+    "CoreTests.document_store_diagnostics_criteria_shape_matrix.without_the_store_rules_each_refused_shape_is_silently_wrong",
+    "CoreTests.document_store_diagnostics_criteria_tests.a_criteria_read_issues_no_ddl",
+    "CoreTests.document_store_diagnostics_criteria_tests.a_criteria_row_is_the_same_stored_json_and_metadata_as_the_raw_read",
+    "CoreTests.document_store_diagnostics_criteria_tests.an_untranslatable_shape_is_a_refusal_carrying_marten_s_own_failure",
+    "CoreTests.document_store_diagnostics_criteria_tests.cancellation_propagates_as_itself_and_is_not_a_refusal",
+    "CoreTests.document_store_diagnostics_criteria_tests.include_soft_deleted_with_where_returns_the_matching_deleted_row_flagged",
+    "CoreTests.document_store_diagnostics_criteria_tests.string_ordering_follows_the_database_collation",
+    "CoreTests.document_store_diagnostics_criteria_tests.the_enum_range_refusal_follows_the_storage_the_provider_actually_compares",
+    "CoreTests.document_store_diagnostics_criteria_tests.the_where_and_order_policies_carry_the_string_enum_rules",
+    "CoreTests.document_store_diagnostics_criteria_tests.where_combines_with_the_metadata_filters",
+    "CoreTests.document_store_diagnostics_criteria_tests.where_reads_only_the_named_tenants_own_database",
+    "CoreTests.document_store_diagnostics_criteria_tests.where_with_no_tenant_reads_only_the_default_tenant_of_a_conjoined_type",
+    "CoreTests.document_store_diagnostics_explain_tests.an_id_that_cannot_match_is_a_plan_that_read_nothing",
+    "CoreTests.document_store_diagnostics_explain_tests.explain_refuses_a_metadata_filter_the_read_refuses",
+    "CoreTests.document_store_diagnostics_explain_tests.the_page_is_explained_not_the_whole_match",
+    "CoreTests.document_store_diagnostics_metadata_ordering_and_undelete_tests.a_guid_version_is_refused_rather_than_ordered",
+    "CoreTests.document_store_diagnostics_metadata_ordering_and_undelete_tests.a_numeric_revision_orders_both_ways",
+    "CoreTests.document_store_diagnostics_metadata_ordering_and_undelete_tests.a_tracked_created_time_orders_by_first_write_not_last",
+    "CoreTests.document_store_diagnostics_metadata_ordering_and_undelete_tests.an_untracked_created_time_is_refused_on_the_criteria_path_too",
+    "CoreTests.document_store_diagnostics_metadata_ordering_and_undelete_tests.metadata_ordering_under_all_tenants_still_leads_with_the_tenant",
+    "CoreTests.document_store_diagnostics_metadata_ordering_and_undelete_tests.undelete_of_a_numerically_revisioned_document_moves_its_revision",
+    "CoreTests.document_store_diagnostics_metadata_ordering_and_undelete_tests.undelete_restores_only_the_named_tenants_row",
+    "CoreTests.document_store_diagnostics_metadata_ordering_and_undelete_tests.undelete_through_the_root_name_restores_a_sub_class_as_itself",
+    "CoreTests.document_store_diagnostics_projection_document_version_tests.a_delete_at_the_pre_edit_token_is_a_conflict",
+    "CoreTests.document_store_diagnostics_projection_document_version_tests.a_second_save_at_the_same_token_is_a_conflict",
+    "CoreTests.document_store_diagnostics_projection_document_version_tests.an_event_appended_after_an_edit_is_still_applied_by_fetch_latest",
+    "CoreTests.document_store_diagnostics_projection_document_version_tests.an_undelete_does_not_move_the_version_ahead_of_the_stream",
+    "CoreTests.document_store_diagnostics_projection_document_version_tests.the_token_a_save_returns_is_accepted_by_the_next_save",
+    "CoreTests.document_store_diagnostics_tests.a_query_for_an_unknown_tenant_does_not_provision_anything",
+    "CoreTests.document_store_diagnostics_tests.all_tenants_across_several_databases_is_refused_not_narrowed",
+    "CoreTests.document_store_diagnostics_tests.all_tenants_combined_with_a_named_tenant_is_rejected_before_the_store_is_consulted",
+    "CoreTests.document_store_diagnostics_tests.diagnostics_is_registered_in_the_container",
+    "CoreTests.document_store_diagnostics_tests.indexes_are_not_reported_complete_when_the_mapping_ignores_some",
+    "CoreTests.document_store_diagnostics_tests.load_document_json_returns_the_document_or_null",
+    "CoreTests.document_store_diagnostics_tests.query_documents_can_filter_by_id",
+    "CoreTests.document_store_diagnostics_tests.query_documents_for_an_unknown_type_returns_an_empty_page",
+    "CoreTests.document_store_diagnostics_tests.query_documents_pages_and_reports_the_total",
+    "CoreTests.document_store_diagnostics_tests.the_writer_is_registered_in_the_container",
+    "CoreTests.document_store_diagnostics_tests.usage_advertises_the_serializer_casing",
+    "CoreTests.document_store_usage_tests.describing_the_databases_alone_matches_the_usage",
+    "CoreTests.document_store_usage_tests.event_store_usage_reports_the_tenancy_style_of_the_events",
+    "CoreTests.document_store_usage_tests.mapping_descriptor_carries_full_create_table_ddl",
+    "CoreTests.document_store_usage_tests.usage_carries_first_class_identity_properties",
+    "CoreTests.document_store_usage_tests.usage_carries_flat_option_values_for_secondary_settings",
+    "CoreTests.describing_database_usage_from_DefaultTenancy.create_usage",
+    "CoreTests.postgresql_plan_reader_tests.a_bitmap_scan_names_its_index_and_counts_the_heap_once",
+    "CoreTests.postgresql_plan_reader_tests.a_primary_key_walk_that_filters_every_row_is_a_table_scan",
+    "CoreTests.postgresql_plan_reader_tests.a_sequential_scan_counts_the_rows_it_threw_away",
+    "CoreTests.postgresql_plan_reader_tests.a_sequential_scan_of_a_partition_is_a_scan_of_the_document_table",
+    "CoreTests.postgresql_plan_reader_tests.an_index_scan_with_a_condition_is_not_a_table_scan",
+    "CoreTests.extended_progression_gate.event_store_reflects_the_extended_progression_opt_in",
+    "CoreTests.extended_progression_gate.event_store_reports_extended_progression_enabled_by_default",
+    "CoreTests.store_subject_and_identity.a_named_primary_store_gets_a_subject_that_matches_its_identity",
+    "CoreTests.store_subject_and_identity.a_store_name_a_uri_host_cannot_carry_is_folded_rather_than_thrown_on",
+    "CoreTests.store_subject_and_identity.an_unnamed_primary_store_is_still_main",
+    "CoreTests.store_subject_and_identity.two_named_stores_do_not_share_a_subject",
+]
+
+[[baseline.not_applicable]]
+reason = "The service container and the host of a .NET application, and what its command line does with the resources of all its libraries"
+tests = [
+    "CoreTests.jasper_fx_mechanics.advanced_tracking_off_leaves_extended_progression_tracking_at_default",
+    "CoreTests.jasper_fx_mechanics.build_system_part_for_single_document_store_and_single_tenancy",
+    "CoreTests.jasper_fx_mechanics.build_system_parts_for_ancillary_document_stores_and_single_tenancy",
+    "CoreTests.jasper_fx_mechanics.db_apply_then_db_assert",
+    "CoreTests.jasper_fx_mechanics.divergent_application_assembly_reuse_warning_is_buffered_and_logged",
+    "CoreTests.jasper_fx_mechanics.enable_advanced_tracking_propagates_to_ancillary_document_stores",
+    "CoreTests.jasper_fx_mechanics.enable_advanced_tracking_propagates_to_main_document_store",
+    "CoreTests.jasper_fx_mechanics.integration_with_describe_command_line",
+    "CoreTests.jasper_fx_mechanics.no_reuse_warning_for_a_normal_single_host",
+    "CoreTests.jasper_fx_mechanics.run_describe_with_single_document_store_and_single_tenancy",
+    "CoreTests.jasper_fx_mechanics.setup_then_check",
+    "CoreTests.jasper_fx_mechanics.setup_then_clear",
+    "CoreTests.jasper_fx_mechanics.setup_then_db_assert",
+    "CoreTests.jasper_fx_mechanics.setup_then_statistics",
+    "CoreTests.jasper_fx_mechanics.setup_then_teardown",
+    "CoreTests.jasper_fx_mechanics.try_create_usage_populates_projection_error_handling_descriptors",
+    "CoreTests.jasper_fx_mechanics.use_the_resources_list_command",
+    "CoreTests.jasper_fx_mechanics.use_the_resources_setup_command",
+    "CoreTests.Bug_6229_database_creation_before_resource_setup.resource_setup_on_startup_creates_every_tenant_database",
+    "CoreTests.Bug_6229_database_creation_before_resource_setup.resource_setup_on_startup_runs_after_the_databases_are_created",
+    "CoreTests.Bug_6229_database_creation_before_resource_setup.resources_setup_creates_the_database_without_starting_the_host",
+    "CoreTests.Bug_6229_database_creation_before_resource_setup.starting_the_host_creates_a_missing_database",
+    "CoreTests.Bug_6229_database_creation_before_resource_setup.starting_the_host_still_drops_the_existing_database",
+    "CoreTests.Bug_6229_database_creation_before_resource_setup.the_database_source_is_still_the_tenancy_without_database_creation",
+]
+
+[[baseline.not_applicable]]
+reason = "Objects that .NET builds the options of a session or store from, or classes that write its log. Here these are keyword arguments, and the log is that of Python"
+tests = [
+    "CoreTests.DefaultMartenLoggerTests.log_failure_should_not_throw",
+    "CoreTests.DefaultMartenLoggerTests.log_success",
+    "CoreTests.SessionOptionsTests.add_a_listener",
+    "CoreTests.SessionOptionsTests.for_connection_string",
+    "CoreTests.SessionOptionsTests.for_database",
+    "CoreTests.SessionOptionsTests.for_transaction_with_ownership",
+    "CoreTests.SessionOptionsTests.with_tracking",
+    "CoreTests.StoreOptionsTests.can_generate_options_description",
+    "CoreTests.StoreOptionsTests.can_overwrite_the_logger",
+    "CoreTests.StoreOptionsTests.default_ddl_rules",
+    "CoreTests.StoreOptionsTests.default_logger_is_the_nullo",
+    "CoreTests.StoreOptionsTests.ensure_patch_system_transform_functions_and_feature_schemas_are_added_only_once",
+    "CoreTests.StoreOptionsTests.use_base_system_text_json_serialization_options",
+    "CoreTests.StoreOptionsTests.STJ_is_the_default_serializer",
+    "CoreTests.StoreOptionsTests.CannotBuildStoreWithoutConnection",
+]
+
+[[baseline.not_applicable]]
+reason = "An operation of its own class, whose SQL is looked at without running it"
+tests = [
+    "CoreTests.delete_all_for_tenant_sql_injection.tenant_id_is_bound_as_a_parameter_not_interpolated",
+]
+
+[[baseline.not_applicable]]
+reason = "The transaction that surrounds a .NET thread with a TransactionScope"
+tests = [
+    "CoreTests.session_and_transaction_regressions.do_not_blow_up",
+]

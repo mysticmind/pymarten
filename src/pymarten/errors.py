@@ -111,7 +111,10 @@ class StreamAlreadyExistsError(MartenError):
     """A stream was started with an id that is already in use."""
 
     def __init__(self, stream_id: StreamId) -> None:
-        super().__init__(f"Stream {str(stream_id)!r} already exists.")
+        super().__init__(
+            f"Stream {str(stream_id)!r} already exists. Add events to it with session.events.append() or"
+            " fetch_for_writing(), or start one with another id."
+        )
         self.stream_id = stream_id
 
 

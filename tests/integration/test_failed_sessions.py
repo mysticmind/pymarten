@@ -9,6 +9,7 @@ from uuid import UUID, uuid4
 import psycopg
 import pytest
 from psycopg import AsyncConnection, IsolationLevel
+from psycopg.conninfo import make_conninfo
 from pydantic import BaseModel, Field
 
 from pymarten import (
@@ -20,6 +21,7 @@ from pymarten import (
     SessionOptions,
     SessionUnusableError,
     StoreOptions,
+    TenancyStyle,
     applies,
 )
 from tests.database import MartenDatabases
@@ -359,3 +361,69 @@ async def test_queued_sql_can_use_objects_of_the_schema(conninfo: str) -> None:
         session.queue_sql(t"insert into {schema:i}.names values ({'one'})")
         await session.save_changes()
         assert await session.query_rows(str, t"select name from {schema:i}.names") == ["one"]
+
+
+LEAK = "CoreTests.Bug_5881_begin_transaction_cancellation_leak"
+
+
+@pytest.mark.baseline(
+    *(
+        f"{LEAK}.{name}"
+        for name in (
+            "lightweight_session_begin_transaction",
+            "identity_session_begin_transaction_with_row_level_security",
+            "auto_closing_command_with_row_level_security",
+            "auto_closing_batch_with_row_level_security",
+            "open_serializable_session",
+            "open_serializable_session_that_fails_after_its_transaction_began",
+            "open_serializable_session_with_row_level_security",
+            "query_serializable_session",
+            "query_serializable_session_with_row_level_security",
+            "query_session_connection_is_read_only_transactional",
+            "query_session_connection_with_row_level_security",
+        )
+    )
+)
+@pytest.mark.parametrize("secured", [False, True])
+@pytest.mark.parametrize("isolated", [False, True])
+@pytest.mark.parametrize("name", ["query_session", "lightweight_session"])
+async def test_cancelling_does_not_lose_connections(conninfo: str, name: str, *, isolated: bool, secured: bool) -> None:
+    """Whatever it is waiting for at that moment. The store has only one connection to lose."""
+    schema = f"cancelled_{uuid4().hex}"
+    options = StoreOptions(
+        schema=schema,
+        auto_create=AutoCreate.CREATE_OR_UPDATE,
+        pool_size=1,
+        tenancy=TenancyStyle.CONJOINED,
+        row_level_security="app.tenant" if secured else False,
+    )
+    async with DocumentStore(make_conninfo(conninfo, application_name=schema), options) as store:
+        store.documents.register(Light, tenancy=TenancyStyle.CONJOINED)
+        async with store.lightweight_session(tenant="a") as session:
+            session.store(Light())
+            await session.save_changes()
+
+        async def work() -> None:
+            async with getattr(store, name)(tenant="a", options=IN_ONE if isolated else None) as session:
+                assert await session.query(Light).count() == 1
+                assert await session.batch(session.query(Light).count(), session.query(Light).exists()) == (1, True)
+
+        cancelled = 0
+        for steps in range(500):
+            task = asyncio.create_task(work())
+            for _ in range(steps):
+                await asyncio.sleep(0.00005)
+                if task.done():
+                    break
+            if task.done():
+                break
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            cancelled += 1
+        assert cancelled > 1
+        async with asyncio.timeout(10):
+            await work()
+        async with await AsyncConnection.connect(conninfo, autocommit=True) as other:
+            query = "select state from pg_stat_activity where application_name = %s and state <> 'idle'"
+            assert await (await other.execute(query, (schema,))).fetchall() == []

@@ -675,6 +675,8 @@ missing.
 | Rewriting events | Also as a job of Wolverine, with its cursor in `mt_event_range_marks` | Only as a call, which reports its cursor | There is no Wolverine for Python |
 | Upcasting binary events | Not possible | Possible from the old class | The function gets an object, whatever its format was |
 | Binary documents | `BinaryData` of an `IBinaryDocument`; selecting only that fails | Any field of type `BinaryData` | Fields have Python names, and types can say how they are stored |
+| URLs, IP addresses and paths | A `Uri` is text | `AnyUrl`, `IPv4Address`, `PurePath` and the like are text | Pydantic writes some URLs in another way than they were given, such as with a slash at the end. .NET keeps what it was given |
+| How documents are stored, for tools | `IDocumentStoreDiagnostics`, `DocumentStoreUsage` | `store.describe_documents()` | Tables, ids, tenancy, versions, indexes, partitions and subclasses |
 | Bytes of a document type inside an event or another document | Lost | Text in the JSON, as for other bytes | Data must not get lost |
 | Conditions on the data of binary events | Find nothing | Refused | The database cannot look into the data |
 | Natural keys of a plain `string` or `int` | Read from the only property of that type that the event has, even if the method does something else | The method is called | The only string of an event may be something else |

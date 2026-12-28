@@ -45,7 +45,9 @@ _IDENTIFIER = re.compile(r"[a-z_][a-z0-9_]{0,62}")
 def check_schema(name: str) -> None:
     # Marten creates its schemas unquoted, so only plain lower-case names can exist.
     if not _IDENTIFIER.fullmatch(name):
-        raise ConfigurationError(f"{name!r} is not a valid schema name")
+        raise ConfigurationError(
+            f"{name!r} is not a valid schema name; it can have up to 63 lower-case letters, digits and underscores"
+        )
 
 
 class StreamIdentity(Enum):

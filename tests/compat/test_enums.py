@@ -7,7 +7,7 @@ from itertools import product
 import psycopg
 import pytest
 from psycopg import sql
-from pydantic import BaseModel
+from pydantic import AnyUrl, BaseModel, HttpUrl
 
 from pymarten import (
     AutoCreate,
@@ -236,3 +236,29 @@ def test_mistakes_in_names() -> None:
         json_names(UP="up")(Way)
     with pytest.raises(ConfigurationError, match="same name"):
         json_names(IN="out")(Way)
+
+
+class Bookmark(BaseModel):
+    id: str
+    link: HttpUrl | None = None
+    more: list[AnyUrl] = []
+
+
+async def test_urls(dotnet_marten: DotnetMarten, marten_databases: MartenDatabases) -> None:
+    """They have nothing to do with enums, but are values that .NET also writes as text: a `Uri`."""
+    schemas, link = Schemas(dotnet_marten, marten_databases.empty()), fields(Bookmark).link
+    options = StoreOptions(schema=schemas.ours, auto_create=AutoCreate.CREATE_OR_UPDATE)
+    ours = Bookmark(id="python", link=HttpUrl("https://example.com/a?b=1"), more=[AnyUrl("ftp://example.com/x")])
+    async with DocumentStore(schemas.conninfo, options) as store:
+        async with store.lightweight_session() as session:
+            session.store(ours)
+            await session.save_changes()
+        theirs = dotnet_marten(
+            "enums", schemas.conninfo, options, schema=schemas.ours, start="dotnet", setup=["bookmarks"]
+        )
+        assert theirs["read"] == [
+            f"{name} https://example.com/a?b=1 ftp://example.com/x" for name in ("dotnet", "python")
+        ]
+        async with store.query_session() as query:
+            found = await query.query(Bookmark).where(link == ours.link).order_by(fields(Bookmark).id).to_list()
+            assert found == [ours.model_copy(update={"id": "dotnet"}), ours]

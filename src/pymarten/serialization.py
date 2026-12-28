@@ -13,11 +13,13 @@ from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from enum import Enum
 from functools import cache
+from ipaddress import IPv4Address, IPv6Address
+from pathlib import PurePath
 from types import UnionType
 from typing import Annotated, Any, Literal, NewType, TypeAliasType, Union, get_args, get_origin
 from uuid import UUID
 
-from pydantic import BaseModel, PlainSerializer, RootModel, TypeAdapter, ValidationError, WrapSerializer
+from pydantic import AnyUrl, BaseModel, PlainSerializer, RootModel, TypeAdapter, ValidationError, WrapSerializer
 
 from pymarten.errors import ConfigurationError, SerializationError
 from pymarten.naming import json_name, pascal
@@ -28,6 +30,9 @@ _TIMESPAN = re.compile(r"(?P<sign>-)?(?:(?P<days>\d+)\.)?(?P<h>\d{2}):(?P<m>\d{2
 
 
 _ENUM_NAMES = "__pymarten_json_names__"
+
+TEXT_LIKE = (AnyUrl, IPv4Address, IPv6Address, PurePath)
+"""What is stored as its text. In .NET, the first is a `Uri`."""
 
 
 def json_names[E: type[Enum]](**names: str) -> Callable[[E], E]:
@@ -191,6 +196,8 @@ class JsonSerializer:
                 return f'"{format_timespan(value)}"'
             case bytes():
                 return f'"{base64.b64encode(value).decode()}"'
+            case _ if isinstance(value, TEXT_LIKE):
+                return json.dumps(str(value), ensure_ascii=False)
             case Mapping():
                 return self._dump_object({self.key_text(key): item for key, item in value.items()})
             case list() | tuple() | Collection():
@@ -229,7 +236,7 @@ class JsonSerializer:
         """A value from a column, as its enum or value type if it has one."""
         if isinstance(annotation, type) and issubclass(annotation, RootModel):
             return annotation(self.read_column(annotation.model_fields["root"].annotation, value))
-        if not (isinstance(annotation, type) and issubclass(annotation, Enum)):
+        if not (isinstance(annotation, type) and issubclass(annotation, (Enum, *TEXT_LIKE))):
             return value
         return TypeAdapter(annotation).validate_python(self._to_python(annotation, value))
 

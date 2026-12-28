@@ -43,7 +43,7 @@ from pymarten.errors import (
 )
 from pymarten.metadata import SessionMetadata
 from pymarten.partitioning import ManagedTenantPartitions
-from pymarten.serialization import JsonSerializer
+from pymarten.serialization import TEXT_LIKE, JsonSerializer
 
 
 class Write(Enum):
@@ -500,6 +500,8 @@ class DocumentChanges:
 
 
 def _column_value(value: object, serializer: JsonSerializer) -> object:
+    if isinstance(value, TEXT_LIKE):
+        return str(value)
     return serializer.enum_in_column(value) if isinstance(value, Enum) else value
 
 

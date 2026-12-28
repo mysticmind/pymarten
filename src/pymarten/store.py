@@ -1,6 +1,16 @@
 """The entry point: one `DocumentStore` per database and configuration."""
 
-from collections.abc import AsyncGenerator, AsyncIterable, Awaitable, Callable, Collection, Generator, Iterable, Mapping
+from collections.abc import (
+    AsyncGenerator,
+    AsyncIterable,
+    Awaitable,
+    Callable,
+    Collection,
+    Generator,
+    Iterable,
+    Mapping,
+    Sequence,
+)
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
@@ -23,6 +33,7 @@ from pymarten.documents.bulk import BulkInsert, BulkInsertMode
 from pymarten.documents.changes import DocumentChanges
 from pymarten.documents.expressions import Predicate
 from pymarten.documents.index_usage import DocumentIndexUsage, fetch_index_usage
+from pymarten.documents.insight import DocumentUsage, describe_documents
 from pymarten.documents.mapping import DocumentRegistry
 from pymarten.documents.query import Reader, TenantScope
 from pymarten.documents.storage import DocumentStorage
@@ -717,6 +728,10 @@ class DocumentStore:
     async def describe_event_store(self) -> EventStoreUsage:
         """The event types and projections that are registered, and what is stored with events."""
         return await describe(self._require_open()[0])
+
+    def describe_documents(self) -> Sequence[DocumentUsage]:
+        """How each document type that is registered, or used so far, is stored. This does not need the database."""
+        return describe_documents(self.documents, JsonSerializer(self.options.json))
 
     async def describe_index_usage(self, model: type[BaseModel]) -> DocumentIndexUsage:
         """How large the indexes of a document type are and how much they are used, as the server has counted it."""

@@ -11,6 +11,7 @@ from pymarten.database_pool import (
 )
 from pymarten.databases import MultiDatabaseDaemon, MultiDatabaseStore
 from pymarten.documents.bulk import BulkInsertMode
+from pymarten.documents.index_sql import StoredIndex
 from pymarten.documents.index_usage import DocumentIndexUsage, IndexUsage
 from pymarten.documents.indexes import (
     FullTextIndex,
@@ -25,6 +26,7 @@ from pymarten.documents.indexes import (
     VectorDistance,
     VectorIndex,
 )
+from pymarten.documents.insight import DocumentUsage
 from pymarten.documents.mapping import BinaryData, CascadeAction, Concurrency, Duplicate, ForeignKey, Int64
 from pymarten.documents.paging import CursorPage
 from pymarten.documents.patching import Patch
@@ -215,6 +217,7 @@ __all__ = [
     "DocumentNotFoundError",
     "DocumentSession",
     "DocumentStore",
+    "DocumentUsage",
     "DocumentVersionError",
     "Duplicate",
     "DuplicateNaturalKeyError",
@@ -324,6 +327,7 @@ __all__ = [
     "StartFrom",
     "StaticDatabases",
     "StoreOptions",
+    "StoredIndex",
     "StreamAlreadyExistsError",
     "StreamIdentity",
     "StreamLength",
