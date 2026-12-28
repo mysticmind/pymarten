@@ -268,16 +268,18 @@ async def test_a_tenant_that_leaves(marten_databases: MartenDatabases, *, remove
     "second_batches_advance_independently_for_an_active_and_a_lagging_tenant",
 )
 @baseline("re_added_tenant_agent_started_before_its_first_append", "projects_every_event_of_the_new_sequence")
-@baseline("daemon_before_the_first_tenant_is_registered", "start_all_runs_the_store_global_shard")
 async def test_a_daemon_that_keeps_running(marten_databases: MartenDatabases) -> None:
     store = Database(marten_databases.empty()).store()
     store.projections.snapshot(Counter, SnapshotLifecycle.ASYNC)
     async with store:
         await store.storage.apply_all_configured_changes_to_database()
-        async with store.projection_daemon(QUICK):
+        async with store.projection_daemon(QUICK) as daemon:
+            await asyncio.sleep(0.3)
+            assert not daemon.states
             await store.storage.add_tenants(["active", "slow"])
             active, slow = await append(store, "active", 1, 2), await append(store, "slow", 10)
             await store.wait_for_non_stale_projection_data(SOON)
+            assert sorted(daemon.states) == ["Counter:All:active", "Counter:All:slow"]
             for amount in (3, 4):
                 await append(store, "active", amount, stream=active)
                 await store.wait_for_non_stale_projection_data(SOON)

@@ -30,6 +30,9 @@ class Projection:
     As in .NET, this is for the daemon, so not for inline or live projections, nor for parts of a composite one.
     """
 
+    batch_size: int | None = None
+    """The most events that the daemon handles at once, if not as many as `DaemonOptions.batch_size` says."""
+
     schema_objects: Sequence[sa.Table | str] = ()
     """Tables and other things that this projection needs for SQL of its own, as in `StoreOptions.schema_objects`."""
 

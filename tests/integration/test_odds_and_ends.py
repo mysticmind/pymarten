@@ -1,23 +1,36 @@
 """Scenarios of .NET's tests that belong to no larger group."""
 
 import asyncio
+from collections import defaultdict
+from typing import Annotated
 from uuid import UUID, uuid4
 
 import pytest
 import sqlalchemy as sa
 from psycopg import AsyncConnection
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, RootModel
 
 from pymarten import (
     AutoCreate,
+    ChangeListener,
+    ChangeSet,
+    ConfigurationError,
+    DocumentSession,
     DocumentStore,
+    Event,
+    EventProjection,
     Index,
     ManagedTenantPartitions,
+    NaturalKey,
+    ProjectionLifecycle,
     SessionOptions,
+    SingleStreamProjection,
     SnapshotLifecycle,
     StoreOptions,
     TenancyStyle,
     applies,
+    natural_key_source,
+    projects,
 )
 from tests.database import MartenDatabases
 
@@ -139,3 +152,108 @@ async def test_a_cancelled_rebuild_of_one_tenant(marten_databases: MartenDatabas
         assert (await miles_of("alpha"), await miles_of("beta")) == ([21], [])
         await daemon.rebuild(Trip, tenant="beta")
         assert (await miles_of("alpha"), await miles_of("beta")) == ([21], [15])
+
+
+class Code(RootModel[str]):
+    model_config = ConfigDict(frozen=True)
+
+
+class Opened(BaseModel):
+    code: Code
+
+
+class Parcel(BaseModel):
+    id: UUID
+    code: Annotated[Code | None, NaturalKey()] = None
+    miles: int = 0
+
+    @natural_key_source
+    @applies
+    def opened(self, event: Opened) -> None:
+        self.code = event.code
+
+    @applies
+    def leg(self, event: Leg) -> None:
+        self.miles += event.miles
+
+
+@pytest.mark.baseline(
+    "EventSourcingTests.natural_key_store_shapes.an_async_aggregate_without_revisions_is_fetched_by_key"
+)
+async def test_the_key_of_an_async_aggregate_is_known_before_the_daemon_runs(marten_databases: MartenDatabases) -> None:
+    async with DocumentStore(
+        marten_databases.new(None), StoreOptions(auto_create=AutoCreate.CREATE_OR_UPDATE)
+    ) as store:
+        store.projections.snapshot(Parcel, SnapshotLifecycle.ASYNC)
+        stream = uuid4()
+        async with store.lightweight_session() as session:
+            session.events.start_stream(stream, Opened(code=Code("A-1")), Leg(miles=3))
+            await session.save_changes()
+        async with store.lightweight_session() as session:
+            found = await session.events.fetch_for_writing(Parcel, Code("A-1"))
+            assert (found.id, found.current_version) == (stream, 2)
+            assert found.aggregate == Parcel(id=stream, code=Code("A-1"), miles=3)
+
+
+class Items(EventProjection):
+    batch_size = 5
+
+    @projects
+    def leg(self, event: Event[Leg]) -> Item:
+        return Item(id=uuid4(), name=str(event.sequence))
+
+
+class Note(BaseModel):
+    id: UUID
+
+
+class Notes(EventProjection):
+    @projects
+    def leg(self, event: Event[Leg]) -> Note:
+        return Note(id=event.id)
+
+
+class Trips(SingleStreamProjection[Trip]):
+    batch_size = 3
+
+    @applies
+    def traveled(self, event: Leg, trip: Trip) -> None:
+        trip.leg(event)
+
+
+class Sizes(ChangeListener):
+    """How far each commit came, or how much there was in it."""
+
+    def __init__(self) -> None:
+        self.seen = defaultdict[str, list[int]](list)
+
+    async def after_commit(self, session: DocumentSession, changes: ChangeSet) -> None:  # noqa: ARG002
+        documents = [*changes.inserted, *changes.updated]
+        for each in documents:
+            if isinstance(each, Trip | Parcel):
+                self.seen[type(each).__name__].append(each.miles)
+        for model in (Item, Note):
+            if count := sum(isinstance(each, model) for each in documents):
+                self.seen[model.__name__].append(count)
+
+
+@pytest.mark.baseline("EventSourcingTests.when_registering_a_custom_projection_type.can_customize_the_async_options")
+async def test_projections_have_batches_of_their_own_size(marten_databases: MartenDatabases) -> None:
+    sizes = Sizes()
+    options = StoreOptions(auto_create=AutoCreate.CREATE_OR_UPDATE, async_listeners=(sizes,))
+    async with DocumentStore(marten_databases.new(None), options) as store:
+        store.projections.add(Items(), ProjectionLifecycle.ASYNC)
+        store.projections.add(Trips(), ProjectionLifecycle.ASYNC)
+        store.projections.snapshot(Parcel, SnapshotLifecycle.ASYNC, batch_size=4)
+        store.projections.composite("Both", batch_size=7).add(Notes())
+        async with store.lightweight_session() as session:
+            session.events.start_stream(uuid4(), *(Leg(miles=1) for _ in range(12)))
+            await session.save_changes()
+        await store.projection_daemon().catch_up()
+    assert sizes.seen == {"Item": [5, 5, 2], "Trip": [3, 6, 9, 12], "Parcel": [4, 8, 12], "Note": [7, 5]}
+
+
+def test_a_batch_has_at_least_one_event() -> None:
+    store = DocumentStore("", StoreOptions())
+    with pytest.raises(ConfigurationError, match="batch_size of Trip must be at least 1"):
+        store.projections.snapshot(Trip, SnapshotLifecycle.ASYNC, batch_size=0)

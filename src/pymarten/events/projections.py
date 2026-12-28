@@ -685,6 +685,7 @@ class AggregateSource[T: BaseModel]:
     stream_type: type[BaseModel] | None = None
     is_global: bool = False
     """Whether the streams belong to all tenants."""
+    batch_size: int | None = None
     schema_objects: Sequence[sa.Table | str] = ()
 
     @property
@@ -772,6 +773,12 @@ type Runnable = SingleProjection | CompositeProjection
 """A projection that stores something."""
 
 
+def check_batch_size(name: str, size: int | None) -> int | None:
+    if size is not None and size < 1:
+        raise ConfigurationError(f"the batch_size of {name} must be at least 1")
+    return size
+
+
 def _check_start(name: str, source: AggregateSource[Any], start: StartFrom) -> None:
     if start.kind is StartKind.PRIOR_VERSION and source.version > 1:
         raise ConfigurationError(
@@ -810,6 +817,7 @@ class ProjectionRegistry:
         by_tag: type[RootModel[Any]] | None = None,
         start_from: StartFrom = FROM_BEGINNING,
         include_archived_events: bool = False,
+        batch_size: int | None = None,
         is_global: bool = False,
     ) -> None:
         """Keep an aggregate as a document, which can be loaded and queried like any other.
@@ -825,7 +833,8 @@ class ProjectionRegistry:
             store.projections.snapshot(Room, SnapshotLifecycle.INLINE, by_tag=RoomNumber)
 
         If it is async, `start_from` says which events are the first, and `include_archived_events` whether it also
-        handles those of streams that have been archived in the meantime.
+        handles those of streams that have been archived in the meantime. `batch_size` is the most events in one
+        transaction, if not as many as `DaemonOptions.batch_size` says.
 
         In a multi-tenant store, `is_global` lets all tenants share the streams and documents of this aggregate. See
         `add`.
@@ -837,6 +846,7 @@ class ProjectionRegistry:
             by_tag,
             start_from,
             archived=include_archived_events,
+            batch_size=batch_size,
             is_global=is_global,
         )
         self._schedule(source, lifecycle)
@@ -868,6 +878,7 @@ class ProjectionRegistry:
         gate_side_effects_behind_prior_version: bool = True,
         start_from: StartFrom = FROM_BEGINNING,
         include_archived_events: bool = False,
+        batch_size: int | None = None,
     ) -> CompositeProjection:
         """Let the daemon run several projections together. Add them to the result.
 
@@ -878,6 +889,7 @@ class ProjectionRegistry:
         composite = CompositeProjection(name, self, version, gate=gate_side_effects_behind_prior_version)
         composite.start_from = start_from
         composite.include_archived_events = include_archived_events
+        composite.batch_size = check_batch_size(name, batch_size)
         self.asynchronous.append(composite)
         return composite
 
@@ -890,6 +902,7 @@ class ProjectionRegistry:
         start_from: StartFrom = FROM_BEGINNING,
         *,
         archived: bool = False,
+        batch_size: int | None = None,
         is_global: bool = False,
     ) -> AggregateSource[Any]:
         """Register an aggregate, without deciding what runs it."""
@@ -909,6 +922,7 @@ class ProjectionRegistry:
             start_from=start_from,
             include_archived_events=archived,
             is_global=is_global,
+            batch_size=check_batch_size(aggregate.__name__, batch_size),
         )
         return self._add_aggregate(source, None, synthetic=False)
 
@@ -923,6 +937,7 @@ class ProjectionRegistry:
     ) -> SingleProjection:
         """Register a projection, without deciding what runs it. Only some can receive synthetic events."""
         _check_version(projection.name, version)
+        check_batch_size(projection.name, projection.batch_size)
         if is_global and not isinstance(projection, SingleStreamProjection):
             raise ConfigurationError(f"{projection.name} cannot be global; only a SingleStreamProjection can")
         if projection.stream_type is not None and lifecycle is not ProjectionLifecycle.ASYNC:
@@ -974,6 +989,7 @@ class ProjectionRegistry:
                     stream_type=projection.stream_type,
                     is_global=is_global,
                     schema_objects=projection.schema_objects,
+                    batch_size=projection.batch_size,
                 )
                 return self._add_aggregate(source, projection, synthetic=synthetic and grouping is not None)
             case _:
@@ -981,6 +997,7 @@ class ProjectionRegistry:
 
     def subscribe(self, subscription: Subscription) -> None:
         """Let the daemon hand events to a subscription."""
+        check_batch_size(subscription.name, subscription.batch_size)
         self._claim(subscription.versioned_name)
         self._events.register_missing(kind for kind in subscription.event_types if _is_event(kind))
         self.asynchronous.append(subscription)

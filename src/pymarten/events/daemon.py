@@ -1643,8 +1643,7 @@ class ProjectionDaemon:
 
         These are what the projection needs, or only some `types`, or those of a tenant.
         """
-        subscription = projection if isinstance(projection, Subscription) else None
-        limit = (subscription and subscription.batch_size) or self._options.batch_size
+        limit = projection.batch_size or self._options.batch_size
         only, stream_type = self._context.only_streams_of(projection.stream_type)
         types = types or tuple(projection.event_types) or (BaseModel,)
         values = {
@@ -1664,7 +1663,7 @@ class ProjectionDaemon:
             up_to = await self._execute_within_limits(cursor, query, values, shard_name(projection, tenant))
             rows = await cursor.fetchall()
             events = await self._read(rows, failures)
-            if subscription and self._context.registry.has_shared_names:
+            if isinstance(projection, Subscription) and self._context.registry.has_shared_names:
                 events = [event for event in events if isinstance(event.data, types)]
             if _groups_by_tags(projection):
                 events = await TagStore(self._context, DEFAULT_TENANT).read_tags(cursor, events)

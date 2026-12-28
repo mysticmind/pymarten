@@ -15,8 +15,8 @@ Counted without the tests that only concern .NET. Those are in `tests/parity/pla
 | Tests | Covered | Of | Open |
 |---|---|---|---|
 | Daemon | 317 | 339 | 22 |
-| Event sourcing | 1593 | 1631 | 38 |
-| Events partitioned by tenant | 239 | 255 | 16 |
+| Event sourcing | 1595 | 1631 | 36 |
+| Events partitioned by tenant | 238 | 255 | 17 |
 | LINQ | 1034 | 1068 | 34 |
 | Documents | 1088 | 1100 | 12 |
 | Core | 420 | 432 | 12 |
@@ -27,7 +27,7 @@ Counted without the tests that only concern .NET. Those are in `tests/parity/pla
 | Several hosts | 0 | 4 | 4 |
 | Extensions: vectors, PostGIS, TimescaleDB | 85 | 88 | 3 |
 
-That is 152 open. Many of them are the differences listed below.
+That is 151 open. Many of them are the differences listed below.
 
 ## The last batch
 
@@ -36,6 +36,7 @@ That is 152 open. Many of them are the differences listed below.
 - `SingleServer(dsn, new_databases=NewDatabase(...))` sets the owner, encoding, locale, template, tablespace, connection
   limit and timeout of the databases that it creates. There is no callback like `OnDatabaseCreated`, and nothing like
   `DropExisting`, because losing data by starting an application is not worth it.
+- Projections can have a `batch_size` of their own, like subscriptions.
 
 ## Where to go on
 
@@ -75,4 +76,6 @@ Open on purpose, because Python behaves differently:
   letters of subscriptions and of parked documents that were discarded.
 - A session that has fetched a stream again after `project_latest_for_commit` still expects the first version.
 - `add_tenants` refuses names that are no partition names, such as `tenant-a`, unless you give a suffix.
+- With `partition_events_by_tenant`, a daemon runs nothing before there is a tenant. .NET runs one shard for the store
+  until then, which has no events.
 - `MultiDatabaseStore.add_tenant` always repairs lost partitions. .NET does that once in each process.
