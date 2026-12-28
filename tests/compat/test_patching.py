@@ -60,6 +60,25 @@ class Basket(BaseModel):
 b = fields(Basket)
 NEW, FIRST = Line(sku="new", quantity=9, price=Decimal("1.50")), Line(sku="a", quantity=1, price=Decimal("0.5"))
 
+# Both sides do what these tests of .NET do.
+EXPRESSIONS = """
+builds_patch_for_set_name builds_patch_for_set_name_deep builds_patch_for_set_shallow builds_patch_for_set_2_deep
+increment_int_with_default increment_int_with_default_deep increment_long_with_explicit_interval
+increment_double_with_explicit_interval increment_float_with_explicit_interval increment_decimal_with_explicit_interval
+append_shallow append_if_not_exists_shallow insert_shallow insert_if_not_exists_shallow insert_at_a_nonzero_index
+rename_shallow rename_2_deep remove_first remove_all delete_name delete_nested_name delete_nested_property
+duplicate_property duplicate_property_to_multiple_targets
+"""
+API = """
+set_an_immediate_property_by_id initialise_a_new_property_by_expression set_an_immediate_property_by_where_clause
+duplicate_to_new_field duplicate_to_multiple_new_fields increment_for_int
+increment_for_int_with_explicit_increment_from_dictionary append_complex_element insert_first_complex_element
+rename_deep_prop remove_primitive_element remove_repeated_primitive_elements remove_complex_element
+remove_takes_only_the_first_equal_complex_element_by_default remove_by_predicate_takes_only_the_first_match_by_default
+remove_by_predicate_with_remove_all_takes_every_match append_into_an_absent_member_creates_the_array
+delete_redundant_property delete_redundant_nested_property delete_existing_property
+"""
+
 PATCHES: dict[str, Callable[[Patch[Basket]], object]] = {
     "set": lambda p: (
         p.set(b.name, 'it\'s 100% "new"')
@@ -139,6 +158,8 @@ async def store(
         yield store
 
 
+@pytest.mark.baseline(*(f"PatchingTests.PatchExpressionTests.{name}" for name in EXPRESSIONS.split()))
+@pytest.mark.baseline(*(f"PatchingTests.patching_api.{name}" for name in API.split()))
 async def test_both_sides_change_the_same(
     store: DocumentStore, dotnet_marten: DotnetMarten, marten_databases: MartenDatabases, tenant: str | None,
     revisions: bool,

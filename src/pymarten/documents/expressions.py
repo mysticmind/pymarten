@@ -526,7 +526,7 @@ class Field(Expression):
         """Whether the value is one of those given, which can include `None`."""
         if not isinstance(other, Iterable):
             raise TypeError("in_() needs a list of values; use join() to compare with other documents")
-        options = list(other)
+        options = _values_of(other, "in_()")
         given = [self._same_type(value) for value in options if value is not None]
         found = Condition("({} = ANY ({}))", self, sa.bindparam(None, given, ARRAY(self.type), unique=True))
         return found if len(given) == len(options) else Condition("({} OR {} IS NULL)", found, self)
@@ -608,6 +608,12 @@ class Moment(Field):
     @property
     def second(self) -> DatePart:
         return self._part("second", datetime, time)
+
+
+def _values_of(values: Iterable[object], method: str) -> list[object]:
+    if isinstance(values, str | bytes):
+        raise TypeError(f"{method} needs a list of values, not one string")
+    return list(values)
 
 
 class _Holds(Expression):
@@ -695,18 +701,21 @@ class Items(_Collection):
 
     def contains(self, value: object) -> Condition | _Holds:
         """Whether the list holds this value."""
+        is_list = isinstance(value, list | tuple | set | frozenset)
+        if is_list and isinstance(self._item, type) and self._item not in (Any, object):
+            raise TypeError("contains() looks for one item; use contains_all() for a list of them")
         return self.contains_all([value])
 
     def contains_all(self, values: Iterable[object]) -> Condition | _Holds:
         """Whether the list holds each of these values."""
-        values = list(values)
+        values = _values_of(values, "contains_all()")
         if any(step.is_position or step.union is not None for step in self._path):
             return Condition("(CAST({} as jsonb) @> {})", self.whole(), _Json(values))
         return _Holds(self._alias, self._path, values)
 
     def is_subset_of(self, values: Iterable[object]) -> Condition:
         """Whether the list holds nothing but these values."""
-        return Condition("(CAST({} as jsonb) <@ {})", self.whole(), _Json(list(values)))
+        return Condition("(CAST({} as jsonb) <@ {})", self.whole(), _Json(_values_of(values, "is_subset_of()")))
 
     def any(self, condition: Callable[[Any], Predicate] | None = None) -> Condition:
         """Whether an item meets a condition, or without one, whether there are any items::
@@ -854,7 +863,7 @@ class _Entry(Items):
 
     @override
     def contains_all(self, values: Iterable[object]) -> Condition:
-        return Condition("({} @> {})", self.whole(), _Json(list(values)))
+        return Condition("({} @> {})", self.whole(), _Json(_values_of(values, "contains_all()")))
 
     @override
     def __getitem__(self, position: int) -> Any:
@@ -885,12 +894,12 @@ class _Keys(_Entry):
 
     @override
     def contains_all(self, values: Iterable[object]) -> Condition:
-        found = [self._entries.has_key(cast("DictionaryKey", value)) for value in values]
+        found = [self._entries.has_key(cast("DictionaryKey", value)) for value in _values_of(values, "contains_all()")]
         return Condition(" AND ".join(["TRUE", *["{}"] * len(found)]).join("()"), *found)
 
     @override
     def is_subset_of(self, values: Iterable[object]) -> Condition:
-        allowed = list(values)
+        allowed = _values_of(values, "is_subset_of()")
         return self.all(lambda key: key.in_(allowed))
 
 

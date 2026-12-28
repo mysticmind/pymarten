@@ -14,6 +14,7 @@ from pydantic import BaseModel, Field
 from pymarten import (
     AutoCreate,
     Concurrency,
+    ConfigurationError,
     DocumentSession,
     DocumentStore,
     EventProjection,
@@ -317,3 +318,80 @@ async def test_projections(conninfo: str, options: StoreOptions, lifecycle: Proj
         assert [(await load(store, n)).street for n in (1, 2)] == ["c", "b"]
         async with store.query_session() as session:
             assert await session.query(House).where(h.size == 2).select(h.id).to_list() == [1]
+
+
+class Node(BaseModel):
+    text: str = ""
+    count: int = 0
+    inner: Node | None = None
+
+
+class Tree(BaseModel):
+    id: UUID = Field(default_factory=uuid4)
+    names: list[str] = ["red", "dun", "blue", "dun"]
+    maybe: list[str] | None = None
+    root: Node = Node(inner=Node(inner=Node(text="deep")))
+
+
+@pytest.mark.baseline(
+    *(
+        f"{API}.remove_{name}"
+        for name in (
+            "by_predicate_with_an_explicit_remove_first_takes_only_the_first_primitive_match",
+            "by_predicate_with_remove_all_takes_every_primitive_match",
+            "first_by_predicate_with_no_match_leaves_the_collection_unchanged",
+        )
+    ),
+    f"{API}.throw_exception_if_a_method_call_is_used_for_remove_complex_element_by_predicate",
+    f"{API}.insert_into_a_null_member_creates_the_array",
+    f"{API}.insert_if_not_exists_into_an_absent_member_creates_the_array",
+    f"{API}.delete_property_from_many_documents",
+    f"{API}.able_to_chain_patch_operations",
+    "PatchingTests.PatchExpressionTests.builds_patch_for_set_3_deep",
+    "PatchingTests.PatchExpressionTests.rename_3_deep",
+    "PatchingTests.PatchExpressionTests.duplicate_property_no_target",
+    "PatchingTests.PatchExpressionTests.Patch_And_Load_Should_Return_Non_Stale_Result",
+)
+async def test_lists_of_plain_values_and_deep_fields(store: DocumentStore) -> None:
+    t, tree = fields(Tree), Tree()
+    deep = t.root.inner.inner
+
+    async def patched(change: Callable[[Patch[Tree]], object]) -> Tree:
+        async with store.lightweight_session() as session:
+            # The document is stored first, in the same save.
+            session.store(tree)
+            change(session.patch(Tree, tree.id))
+            await session.save_changes()
+            found = await session.load(Tree, tree.id)
+            assert found == await session.query(Tree).where(t.id == tree.id).one()
+            return found
+
+    assert (await patched(lambda p: p.remove_where(t.names, lambda name: name == "dun"))).names == [
+        "red",
+        "blue",
+        "dun",
+    ]
+    every = await patched(lambda p: p.remove_where(t.names, lambda name: (name == "dun") | (name == "red"), every=True))
+    assert every.names == ["blue"]
+    assert (await patched(lambda p: p.remove_where(t.names, lambda name: name == "gray"))).names == tree.names
+    assert (await patched(lambda p: p.insert(t.maybe, "first", 0))).maybe == ["first"]
+    assert (await patched(lambda p: p.delete("Maybe").insert_if_not_exists(t.maybe, "first", 0))).maybe == ["first"]
+    changed = await patched(lambda p: p.set(deep.text, "new").increment(deep.count, 3).append(t.names, "last"))
+    assert changed.root.inner is not None
+    assert changed.root.inner.inner == Node(text="new", count=3)
+    assert changed.names[-1] == "last"
+    renamed = await patched(lambda p: p.set("Root.Inner.Inner.Old", "from before").rename("Old", deep.text))
+    assert renamed.root.inner is not None
+    assert renamed.root.inner.inner == Node(text="from before")
+
+    async with store.lightweight_session() as session:
+        with pytest.raises(ConfigurationError, match="at least one field"):
+            session.patch(Tree, tree.id).duplicate(t.names)
+        with pytest.raises(ConfigurationError):
+            session.patch(Tree, tree.id).remove_where(t.names, lambda name: name.op("~")("d"))
+        session.eject_all_pending_changes()
+        session.store(*(Tree() for _ in range(15)))
+        await session.save_changes()
+        session.patch_where(Tree, t.names != None).delete("Names")  # noqa: E711
+        await session.save_changes()
+        assert await session.query(Tree).where(t.names == None).count() == 16  # noqa: E711
