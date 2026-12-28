@@ -392,6 +392,7 @@ Marten's names are kept, in Python form, so its documentation still helps PyMart
 | `store.QuerySession()` | `store.query_session()` |
 | `session.LoadAsync<Order>(id)` | `await session.load(Order, id)` |
 | `session.LoadManyAsync<Order>(ids)` | `await session.load_many(Order, ids)` |
+| `.Include(x => x.CustomerId, customers)` | `.include(Customer, customers, on=o.customer_id)`, with `key=` for another field than the id |
 | `session.Store(order)`, `Insert`, `Update`, `Delete` | `session.store(order)`, `insert`, `update`, `delete` |
 | `session.SaveChangesAsync()` | `await session.save_changes()` |
 | `session.Events.StartStream<Order>(id, e)` | `session.events.start_stream(id, e, aggregate=Order)` |

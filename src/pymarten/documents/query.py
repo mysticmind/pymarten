@@ -1,9 +1,10 @@
 """Queries for documents."""
 
 import json
+from collections import defaultdict
 from collections.abc import AsyncGenerator, Callable, Iterable, Sequence
 from contextlib import aclosing
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import Any, Self, cast, override
@@ -21,6 +22,7 @@ from pymarten.connection import SessionConnection
 from pymarten.documents.expressions import (
     DOCUMENT,
     Cases,
+    Condition,
     Contents,
     Entries,
     Field,
@@ -34,7 +36,7 @@ from pymarten.documents.expressions import (
     whole,
 )
 from pymarten.documents.indexes import VectorDistance
-from pymarten.documents.mapping import BINARY_COLUMN, DocumentMapping
+from pymarten.documents.mapping import BINARY_COLUMN, DocumentMapping, plain
 from pymarten.documents.paging import CursorPage, SeekOrder
 from pymarten.documents.search import TextMatch
 from pymarten.documents.storage import DocumentId, DocumentStorage
@@ -267,6 +269,17 @@ class Source:
     """The columns, if the table does not know them."""
     position: str | None = None
     """What tells the order of the rows, if they are a page of another query."""
+    seen: defaultdict[int, set[object]] = field(default_factory=lambda: defaultdict(set))
+    """For each `include`, the values whose documents have been read."""
+
+
+@dataclass(frozen=True, slots=True)
+class _Include:
+    model: type[BaseModel]
+    into: list[Any] | dict[Any, Any]
+    on: Field | Items
+    key: Field
+    conditions: tuple[Predicate, ...]
 
 
 class _Row:
@@ -724,6 +737,7 @@ class Query[T](BaseQuery[T]):
         self._deleted: bool | None = False
         self._joins: tuple[_Join | _ItemJoin, ...] = ()
         self._base: Query[Any] | None = None
+        self._includes: tuple[_Include, ...] = ()
 
     def from_self(self) -> Self:
         """Treat what this query finds as all there is, so that later calls apply to that::
@@ -736,11 +750,17 @@ class Query[T](BaseQuery[T]):
         if self._joins or self._distinct or self._groups:
             raise ConfigurationError("call from_self() before join(), group_by() and distinct()")
         query = Query[Any](self._reader, self._model)
-        base = self._with(_selection=(), _factory=None)
+        base = self._with(_selection=(), _factory=None, _includes=())
         # _joined() still needs the tenants.
         return cast(
             "Self",
-            query._with(_base=base, _selection=self._selection, _factory=self._factory, _tenants=self._tenants),
+            query._with(
+                _base=base,
+                _selection=self._selection,
+                _factory=self._factory,
+                _tenants=self._tenants,
+                _includes=self._includes,
+            ),
         )
 
     @override
@@ -834,6 +854,101 @@ class Query[T](BaseQuery[T]):
                 raise ConfigurationError(f"two joins have the alias {alias!r}")
             join = _Join(model, alias, on, outer, named=True)
         return self._with(_joins=(*self._joins, join))
+
+    def include[M: BaseModel](
+        self,
+        model: type[M],
+        into: list[M] | dict[Any, M] | defaultdict[Any, list[M]],
+        *conditions: Predicate,
+        on: Selection,
+        key: Selection | None = None,
+    ) -> Self:
+        """Also load the documents that the results refer to, each of them once::
+
+            customers: dict[UUID, Customer] = {}
+            orders = await session.query(Order).include(Customer, customers, on=o.customer_id).to_list()
+
+        `on` is a field of the results, or a list of values, and `key` the field of the other documents that has the
+        same value. By default, that is their id. They are added to a list, or to a dictionary under their `key`. If
+        several can have the same one, use a ``defaultdict(list)``::
+
+            items = defaultdict[UUID, list[Item]](list)
+            await session.query(Folder).include(Item, items, on=f.id, key=i.folder_id).to_list()
+
+        Conditions for the other documents limit what is loaded, but not the results of the query. This makes one more
+        query for each `include`, whatever the number of results.
+        """
+        other = getattr(Fields(DOCUMENT, model, (), model), self._reader.storage.registry.mapping_for(model).id_field)
+        key = other if key is None else key
+        if not isinstance(on, Field | Items) or not isinstance(key, Field):
+            raise ConfigurationError("include() needs a field, or a list of values, that tells which documents belong")
+        return self._with(_includes=(*self._includes, _Include(model, into, on, key, conditions)))
+
+    @property
+    def _of_many_tenants(self) -> bool:
+        return self._mapping.conjoined and (self._tenants is None or len(self._tenants) != 1)
+
+    @override
+    def _columns(self, source: Source) -> Sequence[sa.ColumnElement[Any]]:
+        columns = super()._columns(source)
+        if not self._includes:
+            return columns
+        if self._groups:
+            raise ConfigurationError("include() cannot be used with group_by()")
+        if self._distinct and (
+            self._of_many_tenants
+            or any(each.on.place not in [_place_of(value) for value in self._selection] for each in self._includes)
+        ):
+            # More columns would make more results differ.
+            raise ConfigurationError("with distinct(), include() needs a field that is selected, and one tenant")
+        tenant: list[sa.ColumnElement[Any]] = (
+            [sa.literal_column(f"{DOCUMENT}.tenant_id")] if self._of_many_tenants else []
+        )
+        return [*columns, *tenant, *(column for each in self._includes for column in self._parts(source, each.on)[0])]
+
+    @override
+    async def _read_all(self, source: Source, rows: Sequence[tuple[Any, ...]]) -> list[Any]:
+        if not self._includes:
+            return await super()._read_all(source, rows)
+        width = len(self._includes)
+        for index, include in enumerate(self._includes):
+            new = set[tuple[str | None, Any]]()
+            for row in rows:
+                value = self._convert(include.on, row[index - width])
+                tenant = row[-width - 1] if self._of_many_tenants else None
+                values = (value or ()) if isinstance(include.on, Items) else (value,)
+                new |= {(tenant, plain(each)) for each in values if each is not None}
+            if new := new - source.seen[index]:
+                source.seen[index] |= new
+                await self._load_included(include, new)
+        width += self._of_many_tenants
+        return await super()._read_all(source, [row[:-width] for row in rows])
+
+    async def _load_included(self, include: _Include, found: Iterable[tuple[str | None, Any]]) -> None:
+        tenants, values = (list(each) for each in zip(*found, strict=True))
+        query, key = Query[Any](self._reader, include.model), include.key
+        if not query._mapping.conjoined or not self._mapping.conjoined:
+            query = query.where(key.in_(values))
+        elif not self._of_many_tenants:
+            query = query._with(_tenants=self._tenants).where(key.in_(values))
+        else:
+            # Documents of different tenants can have the same key.
+            several = [
+                sa.bindparam(None, each, sa.ARRAY(kind), unique=True)
+                for each, kind in ((tenants, sa.String()), (values, key.type))
+            ]
+            pairs = "(({}, {}) IN (SELECT * FROM unnest({}, {})))"
+            query = query._with(_tenants=tuple(set(tenants)))._filter(
+                lambda table: Condition(pairs, table.c.tenant_id, key, *several)
+            )
+        document = Fields(DOCUMENT, include.model, (), include.model)
+        for related, value in await query.where(*include.conditions).select(document, key).to_list():
+            if isinstance(include.into, list):
+                include.into.append(related)
+            elif isinstance(include.into, defaultdict):
+                include.into[value].append(related)
+            else:
+                include.into[value] = related
 
     @override
     def select(self, *values: Selection) -> Query[Any]:
@@ -1092,6 +1207,10 @@ class JsonResults:
     async def page_after(self, cursor: str | None, size: int) -> CursorPage[str]:
         """The results after those of another page, each as JSON. See `Query.page_after`."""
         return await self._query.page_after(cursor, size)
+
+
+def _place_of(value: Selection) -> object:
+    return value.place if isinstance(value, Field | Items) else None
 
 
 def _join_items(join: _ItemJoin) -> _JoinedItems:

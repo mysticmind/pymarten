@@ -450,6 +450,11 @@ class Field(Expression):
         """Where the value is within the document."""
         return self._path
 
+    @property
+    def place(self) -> tuple[str, _Path]:
+        """The same for everything that stands for this value."""
+        return self._alias, self._path
+
     @override
     def write(self, compiler: SQLCompiler, **kw: Any) -> str:
         dialect = dialect_of(compiler)
@@ -751,6 +756,10 @@ class Items(_Collection):
         query.type = sql_type or found[0].type
         return query
 
+    @property
+    def place(self) -> tuple[str, _Path, Sequence[str]]:
+        return self._alias, self._path, self._suffix
+
     def length(self) -> sa.ColumnElement[int]:
         return sa.func.jsonb_array_length(sa.cast(self.whole(), JSONB), type_=sa.Integer())
 
@@ -775,7 +784,7 @@ class Items(_Collection):
         """Stands for every item, in a query that joins these."""
         if alias is None:
             model = self._path[0].model if self._path else None
-            suffix = self._suffix
+            suffix = self._suffix or (() if self._path else ("items",))  # those of an item that is a list
             names = [model.__name__] if model else [self._alias.removeprefix(EACH)]
             keys = (str(step.key) for step in self._path if step.union is None)
             alias = re.sub(r"\W+", "_", "_".join([*names, *keys, *suffix])).lower()
@@ -899,19 +908,24 @@ class Fields:
         return _member(self._alias, self._root, (*self._path, _Step(name, self._model)), info.annotation, info.metadata)
 
     def __eq__(self, other: object) -> Any:  # noqa: ANN401
-        _check_none(other)
-        return whole(self).is_(None)
+        """Whether all that is stored is the same as for this object."""
+        if other is None:
+            return whole(self).is_(None)
+        return Condition("(CAST({} as jsonb) = {})", whole(self), self._json(other))
 
     def __ne__(self, other: object) -> Any:  # noqa: ANN401
-        _check_none(other)
-        return whole(self).is_not(None)
+        if other is None:
+            return whole(self).is_not(None)
+        return Condition("(CAST({} as jsonb) <> {})", whole(self), self._json(other))
 
     __hash__ = object.__hash__
 
-
-def _check_none(value: object) -> None:
-    if value is not None:
-        raise TypeError("a nested object can only be compared to None; compare its fields instead")
+    def _json(self, other: object) -> _Json:
+        if self._root is not None and not self._path:
+            raise TypeError("a document can only be compared to None; compare its id or fields instead")
+        if not isinstance(other, self._model):
+            raise TypeError(f"a {self._model.__name__} cannot be compared with {other!r}; name one of its fields")
+        return _Json(other)
 
 
 class Cases:

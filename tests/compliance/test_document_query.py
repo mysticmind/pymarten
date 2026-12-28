@@ -376,7 +376,7 @@ async def test_mistakes_are_explained(documents: DocumentStore) -> None:
         with pytest.raises(ConfigurationError, match="does not use soft deletes"):
             session.query(Widget).include_deleted()
         with pytest.raises(TypeError, match="only be compared to None"):
-            _ = t.address == Address()
+            _ = w == 5
 
 
 async def test_conditions_can_use_indexes(documents: DocumentStore, marten_databases: MartenDatabases) -> None:

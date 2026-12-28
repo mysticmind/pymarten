@@ -1,4 +1,4 @@
-"""Queries about the keys and values of dictionaries."""
+"""Queries about the keys and values of dictionaries, about whole objects, and about lists of lists."""
 
 from enum import IntEnum
 from uuid import UUID, uuid4
@@ -95,3 +95,49 @@ async def test_keys_and_values(marten_databases: MartenDatabases) -> None:
         s.stock.keys()
     with pytest.raises(ConfigurationError, match="no positions"):
         s.prices.values()[0]
+
+
+class Point(BaseModel):
+    x: int
+    y: int = 0
+
+
+class Shape(BaseModel):
+    id: int
+    middle: Point | None = None
+    corners: list[Point] = []
+    rows: list[list[int]] = []
+
+
+@pytest.mark.baseline("LinqTests.linq_error_regressions.equality_on_a_child_object_compares_its_stored_json")
+async def test_objects_and_lists_of_lists(marten_databases: MartenDatabases) -> None:
+    options = StoreOptions(schema=f"shapes_{uuid4().hex}", auto_create=AutoCreate.CREATE_OR_UPDATE)
+    s = fields(Shape)
+    async with DocumentStore(marten_databases.empty(), options) as store:
+        async with store.lightweight_session() as session:
+            session.store(
+                Shape(id=1, middle=Point(x=1, y=2), corners=[Point(x=5)], rows=[[1, 2], [3]]),
+                Shape(id=2, middle=Point(x=1, y=3), corners=[Point(x=1), Point(x=5)], rows=[[4]]),
+                Shape(id=3),
+            )
+            await session.save_changes()
+        async with store.query_session() as session:
+            for condition, expected in [
+                (s.middle == Point(x=1, y=2), [1]),
+                (s.middle != Point(x=1, y=2), [2]),
+                (s.middle == None, [3]),  # noqa: E711
+                (s.corners[0] == Point(x=5), [1]),
+                (s.corners.any(lambda corner: corner == Point(x=5)), [1, 2]),
+                (s.corners.count(lambda corner: corner != Point(x=5)) == 1, [2]),
+                (s.rows[0][1] == 2, [1]),
+                (s.rows.any(lambda row: row.any(lambda number: number > 3)), [2]),
+                (s.rows.any(lambda row: row == [3]), [1]),
+            ]:
+                found = await session.query(Shape).where(condition).order_by(s.id).select(s.id).to_list()
+                assert found == expected
+            row = each(s.rows)
+            number = each(row)
+            numbers = session.query(Shape).join(row).join(number).order_by(number.desc()).select(s.id, number)
+            assert await numbers.to_list() == [(2, 4), (1, 3), (1, 2), (1, 1)]
+    with pytest.raises(TypeError, match="a Point cannot be compared with 5"):
+        s.middle == 5  # noqa: B015
