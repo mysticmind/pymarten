@@ -16,26 +16,26 @@ Counted without the tests that only concern .NET. Those are in `tests/parity/pla
 |---|---|---|---|
 | Daemon | 317 | 339 | 22 |
 | Event sourcing | 1593 | 1631 | 38 |
-| Events partitioned by tenant | 237 | 255 | 18 |
-| LINQ | 1027 | 1068 | 41 |
-| Documents | 1082 | 1100 | 18 |
-| Core | 419 | 432 | 13 |
-| Multi-tenancy | 212 | 222 | 10 |
-| Stress | 5 | 10 | 5 |
+| Events partitioned by tenant | 239 | 255 | 16 |
+| LINQ | 1034 | 1068 | 34 |
+| Documents | 1088 | 1100 | 12 |
+| Core | 420 | 432 | 12 |
+| Multi-tenancy | 216 | 222 | 6 |
+| Stress | 8 | 10 | 2 |
 | Value types | 183 | 184 | 1 |
 | Patching | 102 | 104 | 2 |
 | Several hosts | 0 | 4 | 4 |
 | Extensions: vectors, PostGIS, TimescaleDB | 85 | 88 | 3 |
 
-That is 175 open. Many of them are the differences listed below.
+That is 152 open. Many of them are the differences listed below.
 
 ## The last batch
 
-- `ProjectionDaemon.start_projection` and `stop_projection` start and stop one projection of a running daemon, also for
-  one tenant. With `DaemonOptions(only=frozenset())`, a daemon runs nothing until it is told to.
-- What async projections ask the database is logged by `pymarten.sql`, too.
-- `describe_event_store` also tells the types of tags and the tenants that have partitions.
-- Tests of query plans with many tenants, of fetches that race the daemon, and of databases in a pool.
+- `FullTextIndex(sql="...")` is over an expression of your own, like `DocumentConfig` in .NET. Searches use it, too.
+- `query.to_command("count")`, `"exists"` and `"first"` show what these methods run. The methods run the same statement.
+- `SingleServer(dsn, new_databases=NewDatabase(...))` sets the owner, encoding, locale, template, tablespace, connection
+  limit and timeout of the databases that it creates. There is no callback like `OnDatabaseCreated`, and nothing like
+  `DropExisting`, because losing data by starting an application is not worth it.
 
 ## Where to go on
 

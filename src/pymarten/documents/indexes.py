@@ -137,13 +137,18 @@ class FullTextIndex:
         FullTextIndex("title", "body")
         FullTextIndex({"title": TextWeight.A, "body": TextWeight.B})
         FullTextIndex("titolo", config="italian")
+        FullTextIndex(sql="(data ->> 'Title') || ' ' || (data -> 'Author' ->> 'Name')")
 
     Searches with the same `config`, which is a text search configuration of PostgreSQL, then look at these fields only.
     As in .NET, documents where one of the fields is null are not found, unless the fields have weights.
+
+    `sql` is an expression of your own for the text, with the columns of the table. It becomes part of the SQL as it is,
+    so it must not come from outside.
     """
 
     fields: tuple[str, ...]
     weights: Mapping[str, TextWeight] = dataclass_field(hash=False)
+    sql: str | None
     config: str
     name: str | None
     concurrent: bool
@@ -151,12 +156,15 @@ class FullTextIndex:
     def __init__(
         self,
         *fields: str | Mapping[str, TextWeight],
+        sql: str | None = None,
         config: str = "english",
         name: str | None = None,
         concurrent: bool = False,
     ) -> None:
         check_configuration(config)
         _check_name(name)
+        if sql is not None and (fields or not sql.strip()):
+            raise ConfigurationError("a full-text index is over fields or an SQL expression, not both")
         weights: dict[str, TextWeight] = {}
         names = [given for given in fields if isinstance(given, str)]
         if len(names) < len(fields):
@@ -165,7 +173,7 @@ class FullTextIndex:
                 raise ConfigurationError("either all fields of a full-text index have weights, or none")
             if len(set(weights.values())) < 2:
                 raise ConfigurationError("weights only matter if there are at least two different ones")
-        values = {"fields": (*names, *weights), "weights": weights, "config": config, "name": name}
+        values = {"fields": (*names, *weights), "weights": weights, "sql": sql, "config": config, "name": name}
         for key, value in {**values, "concurrent": concurrent}.items():
             object.__setattr__(self, key, value)
 

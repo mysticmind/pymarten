@@ -1,6 +1,7 @@
 """Full-text search, and the SQL of the indexes for it."""
 
 import logging
+import re
 from enum import Enum
 from typing import Any, override
 
@@ -22,6 +23,9 @@ from pymarten.errors import ConfigurationError
 from pymarten.serialization import JsonSerializer
 
 logger = logging.getLogger(__name__)
+
+# Text and quoted names are matched first, so that nothing within them counts as a column.
+_WORDS = re.compile(r"""'(?:[^']|'')*'|"(?:[^"]|"")*"|(?<![\w.])[a-zA-Z_]\w*(?!\w|\s*\()""")
 
 
 class TextSearch(Enum):
@@ -143,5 +147,19 @@ def vector_sql(
             f"setweight(to_tsvector('{index.config}', coalesce({text}, '')), '{weight}')"
             for text, weight in zip(fields, weights, strict=True)
         )
-    text = " || ' ' || ".join(f"({text})" for text in fields) or (f"{alias}.data" if alias else "data")
-    return f"to_tsvector('{index.config}'::regconfig, {f'({text})' if fields else text})"
+    if index.sql is not None:
+        text = _with_alias(mapping, index.sql, alias)
+    else:
+        text = " || ' ' || ".join(f"({text})" for text in fields) or (f"{alias}.data" if alias else "data")
+    return f"to_tsvector('{index.config}'::regconfig, {f'({text})' if fields or index.sql else text})"
+
+
+def _with_alias(mapping: DocumentMapping[Any], text: str, alias: str | None) -> str:
+    """The same expression in a query, where other tables can have columns with these names, too."""
+    if alias is None:
+        return text
+    columns = {"id", "data", *mapping.duplicated_columns}
+    return _WORDS.sub(
+        lambda found: f"{alias}.{found[0]}" if found[0].strip('"') in columns else found[0],
+        text,
+    )

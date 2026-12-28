@@ -136,6 +136,46 @@ class StaticDatabases(Tenancy):
         return tenant in self._by_tenant and self._by_tenant[tenant].identifier == identifier
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class NewDatabase:
+    """How `SingleServer` creates databases. What is not given is as on the server.
+
+    An encoding or a locale other than that of `template1` also needs ``template="template0"``.
+    """
+
+    owner: str | None = None
+    template: str | None = None
+    encoding: str | None = None
+    lc_collate: str | None = None
+    lc_ctype: str | None = None
+    tablespace: str | None = None
+    connection_limit: int | None = None
+    timeout: timedelta | None = timedelta(minutes=2)
+    """How long creating one may take, whatever `StoreOptions.command_timeout` says. `None` is without limit."""
+
+    def __post_init__(self) -> None:
+        if self.timeout is not None and self.timeout < timedelta(milliseconds=1):
+            raise ConfigurationError("the timeout for creating databases must be at least a millisecond")
+
+    def statement(self, name: str) -> sql.Composed:
+        options: list[sql.Composable] = [
+            sql.SQL(" {} = {}").format(sql.SQL(option), sql.Identifier(value))
+            for option, value in (("owner", self.owner), ("template", self.template), ("tablespace", self.tablespace))
+            if value is not None
+        ]
+        options += [
+            sql.SQL(" {} = {}").format(sql.SQL(option), sql.Literal(value))
+            for option, value in (
+                ("encoding", self.encoding),
+                ("lc_collate", self.lc_collate),
+                ("lc_ctype", self.lc_ctype),
+                ("connection limit", self.connection_limit),
+            )
+            if value is not None
+        ]
+        return sql.SQL("create database {}{}").format(sql.Identifier(name), sql.Composed(options))
+
+
 class SingleServer(Tenancy):
     """A database for each tenant on one server, which is created when the tenant first has a session.
 
@@ -146,12 +186,20 @@ class SingleServer(Tenancy):
 
     A session of any other tenant is accepted too, and creates a database, so check names that you get from outside.
     Until then such a tenant is not known, and a daemon does not work for it.
+
+    `new_databases` says how they are created, for example ``NewDatabase(owner="app")``.
     """
 
     def __init__(
-        self, conninfo: str, databases: Mapping[str, Collection[str]] | None = None, *, tenants: Collection[str] = ()
+        self,
+        conninfo: str,
+        databases: Mapping[str, Collection[str]] | None = None,
+        *,
+        tenants: Collection[str] = (),
+        new_databases: NewDatabase = NewDatabase(),
     ) -> None:
         self._conninfo = conninfo
+        self._new = new_databases
         self._names = {tenant: tenant for tenant in tenants}
         for name, own in (databases or {}).items():
             for tenant in own:
@@ -208,8 +256,10 @@ class SingleServer(Tenancy):
             if await self.has_database(name):
                 return
             async with await OwnConnection.connect(self._conninfo, autocommit=True) as connection:
+                limit = 0 if self._new.timeout is None else self._new.timeout // timedelta(milliseconds=1)
+                await connection.execute("select set_config('statement_timeout', %s, false)", (str(limit),))
                 with suppress(DuplicateDatabase, UniqueViolation):  # Another process was faster.
-                    await connection.execute(sql.SQL("create database {}").format(sql.Identifier(name)))
+                    await connection.execute(self._new.statement(name))
             self._existing.add(name)
 
 

@@ -179,7 +179,7 @@ store.documents.register(
 ```
 
 `Index` has the options of PostgreSQL, such as `where`, `casing` and `include`. `FullTextIndex` and `NgramIndex` are for
-searches:
+searches, over fields or, with `FullTextIndex(sql="...")`, over an expression of your own:
 
 ```python
 article = fields(Article)
@@ -289,6 +289,7 @@ async with MultiDatabaseStore(tenancy) as store:
 
 `SingleServer(admin_dsn)` creates a database for each tenant when it is first used, and `DatabaseTable(dsn)` reads the
 databases from the table that .NET also uses, so that you can add and disable tenants while the application runs.
+`SingleServer(admin_dsn, new_databases=NewDatabase(owner="app"))` says how they are created.
 `DatabasePool(dsn, {"shard_01": first_dsn, "shard_02": second_dsn})` gives each new tenant one of several databases, and
 partitions of its own there. `HashAssignment`, `SmallestDatabase`, `ExplicitAssignment` or a class of yours chooses which.
 This is the sharded tenancy of .NET, with the same tables.

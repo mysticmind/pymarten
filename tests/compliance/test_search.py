@@ -6,7 +6,7 @@ from uuid import uuid4
 
 import pytest
 import sqlalchemy as sa
-from psycopg import sql
+from psycopg import AsyncConnection, sql
 from psycopg.rows import scalar_row
 from pydantic import BaseModel
 
@@ -421,3 +421,56 @@ async def test_a_changed_index(marten_databases: MartenDatabases) -> None:
         assert "mt_doc_article_idx_fts" in await changes(index)
         assert not await changes(index)
     assert "drop index" in (await changes(FullTextIndex("body"))).lower()
+
+
+FULL_TEXT = "DocumentDbTests.full_text_index.creating_a_full_text_index_with_custom_data_configuration"
+
+
+@pytest.mark.baseline(
+    f"{FULL_TEXT}_should_create_the_index_without_regConfig_in_indexname_custom_data_configuration",
+    f"{FULL_TEXT}_and_custom_regConfig_should_create_the_index_with_custom_regConfig_in_indexname"
+    "_custom_data_configuration",
+    f"{FULL_TEXT}_and_custom_regConfig_custom_indexName_should_create_the_index_with_custom_indexname"
+    "_custom_data_configuration",
+)
+@pytest.mark.parametrize(
+    ("config", "name", "stored_as"),
+    [
+        ("english", None, "mt_doc_article_idx_fts"),
+        ("french", None, "mt_doc_article_french_idx_fts"),
+        ("french", "custom_index_name", "custom_index_name"),
+    ],
+)
+async def test_an_index_over_an_expression(
+    marten_databases: MartenDatabases, config: str, name: str | None, stored_as: str
+) -> None:
+    text = "(data ->> 'Title') || ' data ' || coalesce(\"data\" -> 'Author' ->> 'Name', '100% it''s data')"
+    options = StoreOptions(schema=f"search_{uuid4().hex}", auto_create=AutoCreate.CREATE_OR_UPDATE)
+    async with DocumentStore(marten_databases.empty(), options) as store:
+        store.documents.register(Article, indexes=[FullTextIndex(sql=text, config=config, name=name)])
+        async with store.lightweight_session() as session:
+            session.store(*ARTICLES)
+            await session.save_changes()
+        await store.storage.assert_database_matches_configuration()
+
+        def found(words: str) -> Any:  # noqa: ANN401
+            return text_search(a, words, config=config)
+
+        assert await ids(store, found("snow")) == ["1", "3"]  # In the title or the author, but not in the body
+        assert await ids(store, found("rain")) == []
+        assert await ids(store, found("data")) == ["1", "2", "3"]
+        async with store.query_session() as reading:
+            other = fields(Article, alias="other")
+            pairs = reading.query(Article).join(other, other.id == a.id).where(found("white"))
+            assert await pairs.select(a.id, other.id).to_list() == [("3", "3")]
+            command, parameters = await reading.query(Article).where(found("snow")).to_command()
+        async with await AsyncConnection.connect(marten_databases.empty(), row_factory=scalar_row) as connection:
+            await connection.execute("set enable_seqscan = off")
+            plan = await (await connection.execute(f"explain {command}".encode(), parameters)).fetchall()
+            assert stored_as in "\n".join(plan)
+
+
+def test_an_index_over_fields_or_an_expression() -> None:
+    for wrong in (("title",), "data"), ((), " "):
+        with pytest.raises(ConfigurationError, match="not both"):
+            FullTextIndex(*wrong[0], sql=wrong[1])

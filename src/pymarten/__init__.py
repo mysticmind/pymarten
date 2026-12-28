@@ -168,7 +168,7 @@ from pymarten.serialization import json_names
 from pymarten.session import DocumentSession, QuerySession, SubscriptionSession, TransactionParticipant
 from pymarten.store import DocumentStore, EventStoreStatistics
 from pymarten.telemetry import TelemetryOptions, TrackLevel
-from pymarten.tenancy import DatabaseTable, SingleServer, StaticDatabases, Tenancy, TenantDatabase
+from pymarten.tenancy import DatabaseTable, NewDatabase, SingleServer, StaticDatabases, Tenancy, TenantDatabase
 
 __all__ = [
     "DEFAULT_TENANT",
@@ -276,6 +276,7 @@ __all__ = [
     "MultiStreamProjection",
     "MultipleDocumentsError",
     "NaturalKey",
+    "NewDatabase",
     "NewEvent",
     "NewStream",
     "NgramIndex",

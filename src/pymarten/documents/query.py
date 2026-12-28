@@ -7,7 +7,7 @@ from contextlib import aclosing
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from decimal import Decimal
-from typing import Any, NamedTuple, Self, cast, get_args, override
+from typing import Any, Literal, NamedTuple, Self, cast, get_args, override
 from uuid import UUID, uuid4
 
 import sqlalchemy as sa
@@ -587,9 +587,10 @@ class BaseQuery[T]:
 
     async def exists(self) -> bool:
         """Whether there is any result."""
-        if self._distinct:
-            return bool(await self._at_most(1))  # A page of these depends on the values.
-        return bool(await self._at_most(1, columns=[sa.true()]))
+        source = await self._open()
+        return bool(
+            await self._reader.of_tenants(self._tenants).fetch(self._whether_any(source), source.contents),
+        )
 
     async def sum(self, value: Any) -> Any:  # noqa: ANN401
         """The sum of a value, which is 0 if there are no results."""
@@ -611,15 +612,26 @@ class BaseQuery[T]:
         result: Decimal | float | None = await self._aggregate(value, sa.func.avg(sa.column("value")))
         return result
 
-    async def to_command(self) -> Command:
-        """What `to_list` runs, to look at, or to run it in another way::
+    async def to_command(self, method: Literal["to_list", "first", "count", "exists"] = "to_list") -> Command:
+        """What `to_list` or another method runs, to look at, or to run it in another way::
 
         sql, parameters = await query.to_command()
         await connection.execute(sql, parameters)
         """
         source = await self._open()
-        query, values = self._reader.compile(self._ordered()._statement(source, self._columns(source)), source.contents)
-        return Command(query.as_string(), values)
+        match method:
+            case "to_list":
+                query = self._ordered()
+                statement = query._statement(source, query._columns(source))
+            case "first":
+                query = self._up_to(1)._ordered()
+                statement = query._statement(source, query._columns(source))
+            case "count":
+                statement = self._aggregation(source, None, sa.func.count())
+            case "exists":
+                statement = self._whether_any(source)
+        sql, values = self._reader.compile(statement, source.contents)
+        return Command(sql.as_string(), values)
 
     async def explain(self, *, analyze: bool = False) -> str:
         """How PostgreSQL finds what `to_list` returns. With `analyze`, it does so, and tells what that took."""
@@ -787,16 +799,30 @@ class BaseQuery[T]:
     async def _read_all(self, source: Source, rows: Sequence[tuple[Any, ...]]) -> list[Any]:
         return [self._read(source, row) for row in rows]
 
-    async def _at_most(self, count: int, columns: list[sa.ColumnElement[Any]] | None = None) -> list[Any]:
-        query = self.limit(count if self._limit is None else min(count, self._limit))
-        if columns is None:
-            return await query.to_list()
-        source = await self._open()
-        return await self._reader.of_tenants(self._tenants).fetch(query._statement(source, columns), source.contents)
+    def _up_to(self, count: int) -> Self:
+        return self.limit(count if self._limit is None else min(count, self._limit))
+
+    async def _at_most(self, count: int) -> list[Any]:
+        return await self._up_to(count).to_list()
+
+    def _whether_any(self, source: Source) -> sa.Select[Any]:
+        """Returns a row if there is any result."""
+        # A page of distinct values depends on the values.
+        return self._up_to(1)._statement(source, self._columns(source) if self._distinct else [sa.true()])
 
     async def _aggregate(self, value: sa.ColumnElement[Any] | None, function: sa.ColumnElement[Any]) -> Any:  # noqa: ANN401
         """Apply a function to the results, after any limit and offset."""
         source = await self._open()
+        [[result]] = await self._reader.of_tenants(self._tenants).fetch(
+            self._aggregation(source, value, function), source.contents
+        )
+        if value is not None and isinstance(value, Field) and result is not None:
+            return self._convert(value, result)
+        return result
+
+    def _aggregation(
+        self, source: Source, value: sa.ColumnElement[Any] | None, function: sa.ColumnElement[Any]
+    ) -> sa.Select[Any]:
         # The order only matters if it decides which results there are.
         query = self._ordered() if self._is_paged or self._distinct_on else self._with(_order=())
         if value is not None:
@@ -805,13 +831,7 @@ class BaseQuery[T]:
             columns = [column.label(f"value{i}") for i, column in enumerate(self._columns(source))]
         else:
             columns = [sa.literal_column("1").label("value")]
-        rows = query._statement(source, columns).subquery("results")
-        [[result]] = await self._reader.of_tenants(self._tenants).fetch(
-            sa.select(function).select_from(rows), source.contents
-        )
-        if value is not None and isinstance(value, Field) and result is not None:
-            return self._convert(value, result)
-        return result
+        return sa.select(function).select_from(query._statement(source, columns).subquery("results"))
 
 
 class RecordQuery[T](BaseQuery[T]):
