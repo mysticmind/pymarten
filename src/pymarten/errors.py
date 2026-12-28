@@ -178,6 +178,21 @@ class StreamLockedError(ConcurrencyError):
         self.stream_id = stream_id
 
 
+class SnapshotWithoutStreamError(MartenError):
+    """An async snapshot is stored, but its stream is gone, so neither the snapshot nor a new aggregate is right.
+
+    This is how `store.clean.delete_all_event_data()` leaves them. Delete the document, or restore the stream.
+    """
+
+    def __init__(self, aggregate_type: type[BaseModel], stream_id: StreamId) -> None:
+        super().__init__(
+            f"The snapshot of {aggregate_type.__name__} {str(stream_id)!r} exists, but its stream does not. Delete the"
+            " document, or restore the stream."
+        )
+        self.aggregate_type = aggregate_type
+        self.stream_id = stream_id
+
+
 class ArchivedStreamError(MartenError):
     """Events cannot be appended to an archived stream."""
 

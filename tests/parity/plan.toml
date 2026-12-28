@@ -779,3 +779,39 @@ reason = "Going back to the defaults of Marten 9, which this has never had"
 tests = [
     "DaemonTests.blue_green_side_effect_gate.restoring_the_v9_defaults_the_new_version_re_fires_side_effects_over_all_history",
 ]
+
+[[baseline.not_applicable]]
+reason = "The overload of Append with an expected version is only kept for old code; fetch_for_writing is recommended"
+tests = [
+    "EventSourcingTests.asserting_on_expected_event_version_on_append.should_check_max_event_id_on_append",
+    "EventSourcingTests.asserting_on_expected_event_version_on_append.should_not_append_events_when_unexpected_max_version",
+    "EventSourcingTests.asserting_on_expected_event_version_on_append.should_check_max_event_id_on_append_with_string_identifier",
+    "EventSourcingTests.asserting_on_expected_event_version_on_append.should_not_append_events_when_unexpected_max_version_with_string_identifier",
+    "EventSourcingTests.asserting_on_expected_event_version_on_append.should_check_max_event_id_on_append_to_empty_stream",
+    "EventSourcingTests.asserting_on_expected_event_version_on_append.happy_path_on_append_to_empty_stream",
+    "EventSourcingTests.asserting_on_expected_event_version_on_append.should_assert_that_the_expected_version_would_be_impossible",
+]
+
+[[baseline.not_applicable]]
+reason = "How .NET finds the stream in the text of an error of Postgres, which may be redacted. Here the append that failed is known"
+tests = [
+    "EventSourcingTests.event_append_concurrency_regressions.redacted_detail_still_yields_the_id_and_the_aggregate_type",
+    "EventSourcingTests.event_append_concurrency_regressions.aggregate_type_is_populated_even_when_the_detail_is_available",
+    "EventSourcingTests.event_append_concurrency_regressions.a_MartenCommandException_wrapper_is_unwrapped",
+    "EventSourcingTests.event_append_concurrency_regressions.unrelated_violations_are_left_alone",
+    "EventSourcingTests.event_append_concurrency_regressions.every_shape_of_the_version_guard_index_is_transformed",
+]
+
+[[baseline.not_applicable]]
+reason = "How often a batch that .NET cannot repeat reads again after a rebuild. Here the snapshot is read before the events after it, so that no fetch has to be repeated"
+tests = [
+    "EventSourcingTests.async_fetch_reads_in_a_safe_order.a_batch_refuses_a_snapshot_deleted_mid_fetch",
+    "EventSourcingTests.async_fetch_edge_cases.a_fetch_whose_snapshot_goes_backwards_every_time_gives_up_detecting_after_two_redos",
+    "EventSourcingTests.async_fetch_edge_cases.a_batched_fetch_whose_snapshot_goes_backwards_is_refused_without_a_redo",
+    "EventSourcingTests.async_fetch_edge_cases.a_refused_batch_holding_an_exclusive_fetch_releases_its_lock_with_the_session",
+    "EventSourcingTests.async_fetch_edge_cases.fetch_many_for_writing_falls_back_to_one_stream_at_a_time_when_a_snapshot_goes_backwards",
+    "EventSourcingTests.async_fetch_edge_cases.fetch_many_for_writing_falls_back_without_applying_any_event_twice",
+    "EventSourcingTests.async_fetch_edge_cases.fetch_many_for_writing_falls_back_and_starts_a_new_guid_stream_once",
+    "EventSourcingTests.async_fetch_edge_cases.fetch_many_for_writing_falls_back_and_starts_a_new_string_stream_once",
+    "EventSourcingTests.async_fetch_edge_cases.a_refused_batch_retried_by_the_caller_starts_a_new_stream_once",
+]

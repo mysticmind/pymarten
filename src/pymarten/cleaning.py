@@ -110,7 +110,8 @@ class DatabaseCleaner:
     async def delete_all_event_data(self) -> None:
         """Delete all events and streams, and what is known about the progress of projections.
 
-        Sequence numbers start from 1 again. Documents that were built from events stay, so delete them too.
+        Sequence numbers start from 1 again. Documents that were built from events stay, so delete them too: fetching an
+        async snapshot without its stream is refused, and a new stream with the same id could be taken for the old one.
         """
         await self._prepare()
         async with await OwnConnection.connect(self._conninfo) as connection:

@@ -14,14 +14,19 @@ from pymarten import (
     DocumentSession,
     DocumentStore,
     SnapshotLifecycle,
+    SnapshotWithoutStreamError,
     StoreOptions,
+    StreamAlreadyExistsError,
     StreamIdentity,
     applies,
 )
+from pymarten.documents.query import Reader
 from pymarten.events.operations import QueryEventStore
 from tests.database import MartenDatabases
 
 REGRESSIONS = "EventSourcingTests.fetch_for_writing_regressions"
+SAFELY = "EventSourcingTests.async_fetch_reads_in_a_safe_order"
+EDGES = "EventSourcingTests.async_fetch_edge_cases"
 
 
 class Ticked(BaseModel):
@@ -138,3 +143,150 @@ async def test_many_at_the_same_time(store: DocumentStore) -> None:
         await daemon.catch_up()
     async with store.query_session() as session:
         assert await session.load(Clock, "clock") == Clock(id="clock", ticks=list(range(1, 15 * writers + 2)))
+
+
+async def many(session: DocumentSession) -> Clock | None:
+    [other, clock] = await session.events.fetch_many_for_writing(Clock, ["other", "clock"])
+    assert other.aggregate is None
+    return clock.aggregate
+
+
+async def at_its_version(session: DocumentSession) -> Clock | None:
+    return (await session.events.fetch_for_writing(Clock, "clock", expected_version=3)).aggregate
+
+
+async def as_json(session: DocumentSession) -> str | None:
+    return await session.events.fetch_latest_json(Clock, "clock")
+
+
+async def forget(store: DocumentStore) -> None:
+    # Not by emptying the table, which would wait for the transaction of an exclusive fetch.
+    async with store.lightweight_session() as session:
+        session.delete(Clock, "clock")
+        await session.save_changes()
+
+
+async def catch_up(store: DocumentStore) -> None:
+    await store.projection_daemon().catch_up()
+
+
+def between(
+    monkeypatch: pytest.MonkeyPatch, owner: type, name: str, action: Callable[[], Awaitable[None]]
+) -> list[str]:
+    """Do something once, right after the first call of a method that reads."""
+    read, done = getattr(owner, name), list[str]()
+
+    async def and_then(*args: Any, **settings: Any) -> object:  # noqa: ANN401
+        found = await read(*args, **settings)
+        if not done:
+            done.append(name)
+            await action()
+        return found
+
+    monkeypatch.setattr(owner, name, and_then)
+    return done
+
+
+@pytest.mark.baseline(
+    f"{SAFELY}.the_daemon_writes_the_first_snapshot_mid_fetch",
+    f"{SAFELY}.the_daemon_advances_a_stale_snapshot_mid_fetch",
+    f"{SAFELY}.a_current_snapshot_is_deleted_mid_fetch",
+    f"{SAFELY}.a_stale_snapshot_is_deleted_mid_fetch",
+)
+@pytest.mark.parametrize("fetch", [latest, for_writing, exclusively, many, at_its_version])
+@pytest.mark.parametrize("snapshot", [0, 1, 3])
+@pytest.mark.parametrize("action", [catch_up, forget])
+@pytest.mark.parametrize("moment", ["the stream", "the snapshot"])
+async def test_the_snapshot_changes_between_two_reads(
+    store: DocumentStore,
+    monkeypatch: pytest.MonkeyPatch,
+    fetch: Callable[[DocumentSession], Awaitable[Clock | None]],
+    snapshot: int,
+    action: Callable[[DocumentStore], Awaitable[None]],
+    moment: str,
+) -> None:
+    """Whether it goes forward or is deleted, as when a projection is rebuilt, no event is missed or counted twice."""
+    for number in (1, 2, 3):
+        await tick(store, number)
+        if number == snapshot:
+            await catch_up(store)
+    async with store.lightweight_session() as session:
+        if moment == "the stream":
+            done = between(monkeypatch, QueryEventStore, "_fetch_stream_row", lambda: action(store))
+        else:
+            done = between(monkeypatch, Reader, "load", lambda: action(store))
+        assert await fetch(session) == Clock(id="clock", ticks=[1, 2, 3])
+    # The latest state is read without the stream, unless the snapshot is all there is.
+    assert done or (fetch is latest and moment == "the stream" and snapshot < 3)
+
+
+@pytest.mark.baseline(
+    f"{SAFELY}.an_event_is_appended_and_projected_mid_fetch",
+    f"{SAFELY}.a_stream_is_started_and_projected_mid_fetch",
+)
+@pytest.mark.parametrize("before", [0, 3])
+async def test_a_stream_grows_between_two_reads(
+    store: DocumentStore, monkeypatch: pytest.MonkeyPatch, before: int
+) -> None:
+    """The decision may be based on either state, but is not saved if something happened after its version."""
+    if before:
+        await tick(store, 1, 2, 3)
+        await catch_up(store)
+
+    async def grow() -> None:
+        await tick(store, 4)
+        await catch_up(store)
+
+    async with store.lightweight_session() as session:
+        done = between(monkeypatch, QueryEventStore, "_fetch_stream_row", grow)
+        stream = await session.events.fetch_for_writing(Clock, "clock")
+        assert done
+        assert stream.current_version == before
+        stream.append(Ticked(number=5))
+        with pytest.raises((ConcurrencyError, StreamAlreadyExistsError)):
+            await session.save_changes()
+    async with store.lightweight_session() as session:
+        assert await latest(session) == Clock(id="clock", ticks=[1, 2, 3, 4] if before else [4])
+
+
+@pytest.mark.baseline(
+    f"{SAFELY}.a_snapshot_that_outlived_its_stream_is_refused",
+    f"{EDGES}.a_snapshot_left_behind_by_delete_all_event_data_is_refused",
+    f"{EDGES}.fetch_many_for_writing_refuses_a_snapshot_without_its_stream",
+)
+@pytest.mark.parametrize("fetch", [latest, for_writing, exclusively, many, as_json])
+@pytest.mark.parametrize("cached", [False, True])
+async def test_a_snapshot_whose_stream_is_gone(
+    store: DocumentStore, fetch: Callable[[DocumentSession], Awaitable[object]], *, cached: bool
+) -> None:
+    if cached:
+        store.events.cache_for_writing(Clock)
+    await tick(store, 1, 2, 3)
+    await catch_up(store)
+    await store.clean.delete_all_event_data()
+    async with store.lightweight_session() as session:
+        with pytest.raises(SnapshotWithoutStreamError, match="Clock 'clock' exists") as refused:
+            await fetch(session)
+    assert (refused.value.aggregate_type, refused.value.stream_id) == (Clock, "clock")
+
+    # Without the document, it is a new stream.
+    await forget(store)
+    async with store.lightweight_session() as session:
+        assert await fetch(session) is None
+
+
+@pytest.mark.baseline(
+    f"{EDGES}.a_batch_with_an_exclusive_fetch_refuses_a_snapshot_without_its_stream_and_releases_the_lock"
+)
+async def test_a_refused_batch_releases_its_lock(store: DocumentStore) -> None:
+    await tick(store, 1)
+    await catch_up(store)
+    await store.clean.delete_all_event_data()
+    async with store.lightweight_session() as session:
+        session.events.append("held", Ticked(number=1))
+        await session.save_changes()
+    async with store.lightweight_session() as session:
+        with pytest.raises(SnapshotWithoutStreamError):
+            await session.batch(session.events.fetch_for_exclusive_writing(Clock, "held"), for_writing(session))
+    async with asyncio.timeout(5), store.lightweight_session() as session:
+        assert (await session.events.fetch_for_exclusive_writing(Clock, "held")).current_version == 1

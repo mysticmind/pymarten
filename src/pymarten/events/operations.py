@@ -31,6 +31,7 @@ from pymarten.errors import (
     ArchivedStreamError,
     ConfigurationError,
     EmptyEventStreamError,
+    SnapshotWithoutStreamError,
     StreamAlreadyExistsError,
     StreamId,
     StreamLockedError,
@@ -446,8 +447,25 @@ class QueryEventStore:
         if is_deleted:
             snapshot = None
         events = await self.fetch_stream(stream_id, from_version=known + 1)
+        if snapshot is not None and not events and stream_version is None:
+            await self._check_stream_of_snapshot(aggregate_type, stream_id)
         aggregate = await fold_onto(self._session, self._reader, aggregator, snapshot, events)
         return aggregate, events[-1].version if events else known
+
+    async def _check_stream_of_snapshot(self, aggregate_type: type[BaseModel], stream_id: StreamId) -> None:
+        if await self._fetch_stream_row(stream_id) is None:
+            raise SnapshotWithoutStreamError(aggregate_type, stream_id)
+
+    async def _check_no_snapshot(self, aggregate_type: type[BaseModel], stream_id: StreamId) -> None:
+        """Refuse to start a stream if an async snapshot of an earlier one is left, which would be continued."""
+        source = self._source(aggregate_type)
+        if source.lifecycle is not ProjectionLifecycle.ASYNC:
+            return
+        if await self._reader.load(aggregate_type, [stream_id]) and not await find_deleted(
+            self._reader, source, [stream_id]
+        ):
+            # If the stream was started and projected in between, the save finds that out.
+            await self._check_stream_of_snapshot(aggregate_type, stream_id)
 
     def _home_of(self, aggregate_type: type[BaseModel]) -> QueryEventStore:
         """Where the streams of an aggregate are, which is elsewhere if it is global."""
@@ -925,6 +943,8 @@ class EventStore(QueryEventStore):
     ) -> T | None:
         """The aggregate of a stream, from the cache if possible."""
         version = row["version"] if row else 0
+        if row is None:
+            await self._check_no_snapshot(aggregate_type, stream_id)
         if aggregate_type not in self._context.registry.cached_for_writing:
             return await self._current(aggregate_type, stream_id, version) if row else None
         key = AggregateKey(aggregate_type, self._context.name, self._tenant_id, stream_id)

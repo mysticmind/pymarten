@@ -266,6 +266,11 @@ async def test_a_handle_cannot_be_used_after_the_save(bank: Bank) -> None:
             stream.append(MoneyDeposited(amount=1))
 
 
+@pytest.mark.baseline(
+    "EventSourcingTests.always_enforce_consistency.default_value_is_false_Guid_identifier",
+    "EventSourcingTests.always_enforce_consistency.default_value_is_false_string_identifier",
+    "EventSourcingTests.always_enforce_consistency.save_changes_without_events_and_no_consistency_flag_does_not_throw_Guid_identifier",
+)
 @pytest.mark.compliance(f"{CONSISTENCY}.the_default_is_off", f"{CONSISTENCY}.the_default_is_off_for_string_identity")
 @pytest.mark.compliance(f"{CONSISTENCY}.with_the_flag_off_an_empty_unit_of_work_does_not_check_the_version")
 async def test_an_empty_save_does_not_check_the_version_by_default(bank: Bank) -> None:
@@ -277,6 +282,12 @@ async def test_an_empty_save_does_not_check_the_version_by_default(bank: Bank) -
         await session.save_changes()
 
 
+@pytest.mark.baseline(
+    "EventSourcingTests.always_enforce_consistency.enforce_consistency_happy_path_no_events_Guid_identifier",
+    "EventSourcingTests.always_enforce_consistency.enforce_consistency_happy_path_no_events_string_identifier",
+    "EventSourcingTests.always_enforce_consistency.enforce_consistency_with_events_works_as_before_Guid_identifier",
+    "EventSourcingTests.always_enforce_consistency.enforce_consistency_with_events_works_as_before_string_identifier",
+)
 @pytest.mark.compliance(
     f"{CONSISTENCY}.with_the_flag_on_and_no_drift_an_empty_unit_of_work_still_commits",
     f"{CONSISTENCY}.with_the_flag_on_and_no_drift_a_string_identified_stream_commits",
@@ -299,6 +310,11 @@ async def test_an_enforced_empty_save_commits_without_drift(bank: Bank, *, exist
     assert await bank.version(stream_id) == int(exists) + 1
 
 
+@pytest.mark.baseline(
+    "EventSourcingTests.always_enforce_consistency.enforce_consistency_sad_path_no_events_Guid_identifier",
+    "EventSourcingTests.always_enforce_consistency.enforce_consistency_sad_path_no_events_string_identifier",
+    "EventSourcingTests.always_enforce_consistency.enforce_consistency_with_events_sad_path_Guid_identifier",
+)
 @pytest.mark.compliance(
     f"{CONSISTENCY}.with_the_flag_on_an_empty_unit_of_work_fails_on_version_drift",
     f"{CONSISTENCY}.with_the_flag_on_a_string_identified_stream_fails_on_version_drift",
