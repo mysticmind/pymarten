@@ -1,5 +1,6 @@
-// Writes what PyMarten must reproduce exactly: the event store schema, one SQL file per configuration, and the names
-// Marten gives to event and aggregate types.
+// Writes what PyMarten must reproduce exactly: the functions that all documents share, the event store schema, one SQL
+// file per configuration, and the names Marten gives to event and aggregate types.
+// All of it is in pg_temp, where PyMarten builds a schema before it compares it with the real one.
 // Usage: dotnet run -- <src/pymarten/schema/sql> <tests/compat/schema>
 
 using System.Text.Json;
@@ -8,6 +9,8 @@ using JasperFx.MultiTenancy;
 using Marten;
 using Marten.Storage;
 
+const string Schema = "pg_temp";
+const string FirstTable = "CREATE TABLE";
 var (output, facts) = (args[0], args[1]);
 
 foreach (var identity in new[] { StreamIdentity.AsGuid, StreamIdentity.AsString })
@@ -18,6 +21,7 @@ foreach (var metadata in new[] { false, true })
     {
         // Never opened: the script is built from the configuration alone.
         opts.Connection("Host=localhost;Database=unused");
+        opts.DatabaseSchemaName = Schema;
         opts.Events.StreamIdentity = identity;
         opts.Events.TenancyStyle = tenancy;
         opts.Events.AddEventType<Placeholder>();
@@ -25,7 +29,13 @@ foreach (var metadata in new[] { false, true })
     });
 
     var name = $"{(identity == StreamIdentity.AsGuid ? "guid" : "string")}_{tenancy.ToString().ToLowerInvariant()}{(metadata ? "_metadata" : "")}.sql";
-    await File.WriteAllTextAsync(Path.Combine(output, name), store.Storage.ToDatabaseScript());
+    var script = store.Storage.ToDatabaseScript();
+    var tables = script.IndexOf(FirstTable, StringComparison.Ordinal);
+    await File.WriteAllTextAsync(Path.Combine(output, name), script[tables..]);
+    // Before the tables are the same functions each time, after the block that creates the schema.
+    const string endOfBlock = "$$;";
+    var functions = script.IndexOf(endOfBlock, StringComparison.Ordinal) + endOfBlock.Length;
+    await File.WriteAllTextAsync(Path.Combine(output, "functions.sql"), script[functions..tables].Trim() + "\n");
     Console.WriteLine(name);
 }
 
@@ -33,11 +43,12 @@ foreach (var metadata in new[] { false, true })
 using (var store = DocumentStore.For(opts =>
 {
     opts.Connection("Host=localhost;Database=unused");
+    opts.DatabaseSchemaName = Schema;
     opts.Schema.For<Numbered>();
 }))
 {
     var script = store.Storage.ToDatabaseScript();
-    var start = script.IndexOf("CREATE TABLE IF NOT EXISTS public.mt_hilo", StringComparison.Ordinal);
+    var start = script.IndexOf($"{FirstTable} IF NOT EXISTS {Schema}.mt_hilo", StringComparison.Ordinal);
     const string end = "LANGUAGE plpgsql;";
     var stop = script.IndexOf(end, start, StringComparison.Ordinal) + end.Length;
     await File.WriteAllTextAsync(Path.Combine(output, "hilo.sql"), script[start..stop] + "\n");

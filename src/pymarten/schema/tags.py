@@ -7,6 +7,7 @@ from pymarten.naming import shorten
 from pymarten.options import StoreOptions, TagStorage, TenancyStyle
 from pymarten.schema.migration import extension_object
 from pymarten.schema.partitions import by_archived
+from pymarten.schema.snapshot import TEMPORARY
 
 HSTORE_PARAMETER = "tag_hstores"
 TAG_INDEX = "idx_mt_events_tags"
@@ -15,14 +16,14 @@ _END_OF_LOOP = "\n\t\tindex := index + 1;"
 
 # Above anything that a version of Marten 9 could have counted up to.
 _VERSIONS = """
-CREATE TABLE public.mt_dcb_tag_version (
+CREATE TABLE pg_temp.mt_dcb_tag_version (
     tag_table varchar NOT NULL,
     tag_value text NOT NULL,
     tenant_id varchar NOT NULL DEFAULT '*DEFAULT*',
     version bigint NOT NULL DEFAULT 0,
     CONSTRAINT pk_mt_dcb_tag_version PRIMARY KEY (tag_table, tag_value, tenant_id)
 );
-CREATE SEQUENCE public.mt_dcb_tag_version_sequence START 1000000000000000;
+CREATE SEQUENCE pg_temp.mt_dcb_tag_version_sequence START 1000000000000000;
 """
 
 
@@ -58,7 +59,7 @@ def _insert(tag: TagType, *, conjoined: bool) -> str:
     tenant, value = ("tenant_id, ", "tenantid, ") if conjoined else ("", "")
     return (
         f"\n\t\tIF {tag.parameter}[index] IS NOT NULL THEN"
-        f"\n\t\t\tINSERT INTO public.{tag.table} (value, {tenant}seq_id) VALUES"
+        f"\n\t\t\tINSERT INTO pg_temp.{tag.table} (value, {tenant}seq_id) VALUES"
         f" ({tag.parameter}[index]::{tag.column_type}, {value}seq) ON CONFLICT DO NOTHING;"
         "\n\t\tEND IF;"
     )
@@ -76,12 +77,12 @@ def _table(tag: TagType, options: StoreOptions) -> str:
     seq_id bigint NOT NULL,
     {"is_archived bool NOT NULL DEFAULT FALSE," if partitioned else ""}
     CONSTRAINT {shorten(f"pk_{tag.table}")} PRIMARY KEY (value, {key}{archived})"""
-    create = by_archived("public", tag.table, body) if partitioned else (f"CREATE TABLE public.{tag.table} ({body})",)
+    create = by_archived(TEMPORARY, tag.table, body) if partitioned else (f"CREATE TABLE pg_temp.{tag.table} ({body})",)
     return f"""
 {";\n".join(create)};
-ALTER TABLE public.{tag.table} ADD CONSTRAINT {foreign_key}
-    FOREIGN KEY ({event}) REFERENCES public.mt_events({event});
-CREATE INDEX {shorten(f"idx_{tag.table}_seq_id")} ON public.{tag.table} USING btree (seq_id);
+ALTER TABLE pg_temp.{tag.table} ADD CONSTRAINT {foreign_key}
+    FOREIGN KEY ({event}) REFERENCES pg_temp.mt_events({event});
+CREATE INDEX {shorten(f"idx_{tag.table}_seq_id")} ON pg_temp.{tag.table} USING btree (seq_id);
 """
 
 
@@ -92,9 +93,9 @@ def _with_hstore(script: str) -> str:
     columns, _, tail = tail.partition(")")
     values, _, tail = tail.partition(");")
     script = f"{head}{insert}{columns}, tags){values}, {HSTORE_PARAMETER}[index]);{tail}"
-    head, table, tail = script.partition("CREATE TABLE IF NOT EXISTS public.mt_events (")
+    head, table, tail = script.partition("CREATE TABLE IF NOT EXISTS pg_temp.mt_events (")
     columns, constraint, tail = tail.partition("\nCONSTRAINT pkey_mt_events_seq_id")
     return (
         f"{head}{table}{columns}\n    tags {hstore} NULL,{constraint}{tail}"
-        f"\nCREATE INDEX {TAG_INDEX} ON public.mt_events USING gin (tags);\n"
+        f"\nCREATE INDEX {TAG_INDEX} ON pg_temp.mt_events USING gin (tags);\n"
     )

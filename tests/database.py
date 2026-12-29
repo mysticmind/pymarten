@@ -62,7 +62,9 @@ class MartenDatabases:
         if configuration is not None and template not in self._templates:
             self._create(template, configuration=None)
             with psycopg.connect(self._conninfo(template)) as connection:
-                connection.execute((SCHEMA_DIR / f"{configuration}.sql").read_bytes())
+                for part in ("functions", configuration):
+                    script = (SCHEMA_DIR / f"{part}.sql").read_text("utf-8")
+                    connection.execute(script.replace("pg_temp", "public").encode())
             self._templates.add(template)
         with psycopg.connect(self._conninfo("postgres"), autocommit=True) as connection:
             # Copying is faster than running the script again.
