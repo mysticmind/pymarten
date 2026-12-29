@@ -4,12 +4,29 @@ import { defineConfig } from 'vitepress'
 
 const repository = 'https://github.com/mysticmind/pymarten'
 
+// Previews of links need whole addresses.
+const site = process.env.DOCS_SITE ?? 'https://mysticmind.github.io'
 // GitHub Pages serves the site of a project in a folder. With a domain of its own, set DOCS_BASE to /.
 const base = process.env.DOCS_BASE ?? '/pymarten/'
 
 export default defineConfig({
   base,
-  head: [['link', { rel: 'icon', type: 'image/svg+xml', href: `${base}favicon.svg` }]],
+  head: [
+    ['link', { rel: 'icon', href: `${base}favicon.ico`, sizes: '32x32' }],
+    ['link', { rel: 'icon', type: 'image/svg+xml', href: `${base}favicon.svg` }],
+    ['link', { rel: 'apple-touch-icon', href: `${base}apple-touch-icon.png` }],
+    ['link', { rel: 'manifest', href: `${base}site.webmanifest` }],
+    ['meta', { name: 'theme-color', content: '#3776ab' }],
+    ['meta', { property: 'og:type', content: 'website' }],
+    ['meta', { property: 'og:site_name', content: 'PyMarten' }],
+    ['meta', { property: 'og:image', content: `${site}${base}social.png` }],
+    ['meta', { name: 'twitter:card', content: 'summary_large_image' }],
+  ],
+  transformPageData(page) {
+    // What a preview of a link shows.
+    page.frontmatter.head ??= []
+    page.frontmatter.head.push(['meta', { property: 'og:title', content: page.title || 'PyMarten' }])
+  },
   lang: 'en-US',
   title: 'PyMarten',
   titleTemplate: ':title | PyMarten',
