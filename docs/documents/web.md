@@ -7,6 +7,8 @@ snippet: sample_web_application
 
 With FastAPI, `lifespan` takes the application object, and the session is a dependency: `Annotated[DocumentSession, Depends(session_of)]`.
 
+A complete service, with tests, is in [A Web Service with FastAPI](/tutorials/fastapi).
+
 ## Passing JSON through
 
 A document that only goes from the database to the browser need not become an object. `load_json`,

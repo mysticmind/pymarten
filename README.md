@@ -3,6 +3,7 @@
 # PyMarten
 
 [![PyPI](https://img.shields.io/pypi/v/pymarten?color=3776ab)](https://pypi.org/project/pymarten/)
+[![Tests](https://github.com/mysticmind/pymarten/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/mysticmind/pymarten/actions/workflows/tests.yml)
 
 [Marten](https://martendb.io) for Python: a document database and event store on PostgreSQL. It uses the same tables and
 JSON as .NET Marten 10.7, so both can work on one database.
@@ -126,6 +127,7 @@ The guide is in [docs](docs/index.md). Its samples are tests in [tests/samples](
 | Part | What it is about |
 |---|---|
 | [Getting started](docs/getting-started.md) | The first steps |
+| [A web service with FastAPI](docs/tutorials/fastapi.md) | A complete [sample](examples/orders), with documents, events and tests |
 | [Document database](docs/documents/index.md) | Storing, [querying](docs/documents/querying/index.md) and indexing Pydantic models |
 | [Event store](docs/events/index.md) | [Deciders](docs/events/deciders.md), streams, [several streams at once](docs/events/dcb.md) |
 | [Projections](docs/events/projections/index.md) | Documents and tables from events, and the [daemon](docs/events/projections/async-daemon.md) |

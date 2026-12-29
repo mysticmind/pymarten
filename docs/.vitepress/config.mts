@@ -36,10 +36,10 @@ export default defineConfig({
 
   markdown: {
     config(md) {
-      // Every sample is part of a test in tests/samples. A missing one fails the build.
+      // Every sample is part of a test in tests/samples, or of an example that has tests. A missing one fails the build.
       md.use(regionSnippetPlugin, {
         rootDir: fileURLToPath(new URL('../..', import.meta.url)),
-        dirs: ['tests/samples'],
+        dirs: ['tests/samples', 'examples/orders/orders'],
         extensions: ['.py'],
         include: /^sample_\w+$/,
         urlPrefix: `${repository}/blob/main`,
@@ -68,6 +68,7 @@ export default defineConfig({
         items: [
           { text: 'What is PyMarten?', link: '/introduction' },
           { text: 'Getting Started', link: '/getting-started' },
+          { text: 'A Web Service with FastAPI', link: '/tutorials/fastapi' },
           { text: 'Coming from .NET Marten', link: '/coming-from-dotnet' },
           { text: 'Sharing a Database with .NET', link: '/sharing-with-dotnet' },
         ],

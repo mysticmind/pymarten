@@ -1,0 +1,25 @@
+[project]
+name = "orders"
+version = "0.1.0"
+description = "A web service with documents, events and deciders, built on PyMarten"
+requires-python = ">=3.14"
+dependencies = [
+    "fastapi[standard]>=0.115",
+    "psycopg[binary]>=3.3",
+    "pymarten",
+]
+
+[dependency-groups]
+dev = [
+    "httpx",
+    "pytest",
+    "testcontainers",
+]
+
+# The PyMarten of this repository. In a project of your own, leave this out to get it from PyPI.
+[tool.uv.sources]
+pymarten = { path = "../..", editable = true }
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]

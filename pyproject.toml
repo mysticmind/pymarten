@@ -106,6 +106,7 @@ ignore = ["TRY003"]  # messages belong next to the error they describe
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["S101"]  # pytest uses assert
+"examples/*/tests/**" = ["S101"]
 "src/pymarten/serialization.py" = ["ANN401"]  # JSON values and type annotations have no narrower type
 "src/pymarten/{documents/expressions,documents/table,schema/migration,schema/partitions}.py" = ["S608"]  # writes SQL from checked names; values are parameters
 "tests/integration/test_migrations.py" = ["S101", "S608"]  # runs SQL of its own

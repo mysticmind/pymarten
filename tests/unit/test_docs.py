@@ -23,7 +23,7 @@ OF_EVERY_QUERY = {"EventQuery", "StreamQuery"}
 def _samples() -> dict[str, str]:
     """The regions by their names. They can be nested."""
     found = dict[str, str]()
-    for path in sorted((ROOT / "tests/samples").glob("*.py")):
+    for path in sorted([*(ROOT / "tests/samples").glob("*.py"), *(ROOT / "examples").glob("*/*/*.py")]):
         starts = list[tuple[str, int]]()
         lines = path.read_text().splitlines()
         for number, line in enumerate(lines):

@@ -168,7 +168,10 @@ class JsonSerializer:
     def _number_of(value: Enum) -> int:
         if isinstance(value.value, int):
             return int(value.value)
-        raise SerializationError(f"{type(value).__name__} needs integer values, because enums are stored as integers")
+        raise SerializationError(
+            f"{type(value).__name__} needs integer values, because enums are stored as integers."
+            " To store their names, set `json=JsonOptions(enums=EnumStorage.STRING)` in the StoreOptions"
+        )
 
     def dumps(self, value: object) -> str:
         """Write a value as JSON text. Text, because Python's JSON encoder cannot write an exact decimal."""

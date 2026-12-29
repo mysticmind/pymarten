@@ -12,3 +12,5 @@ with documents, sees where they fall short, and goes on with events.
 You need what [Getting Started](/getting-started) needs. The whole code is in
 [`tests/samples/test_tutorial.py`](https://github.com/mysticmind/pymarten/blob/main/tests/samples/test_tutorial.py), where it is
 tested against PostgreSQL.
+
+For a complete service that you can run and try in the browser, see [A Web Service with FastAPI](./fastapi).

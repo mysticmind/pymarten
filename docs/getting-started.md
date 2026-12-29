@@ -36,4 +36,4 @@ Open the store when the application starts, and a session for each request:
 
 snippet: sample_web_application
 
-There is more in [Web applications](/documents/web).
+[A Web Service with FastAPI](/tutorials/fastapi) is a complete sample to run and copy from. There is more in [Web applications](/documents/web).
