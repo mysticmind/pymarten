@@ -58,3 +58,7 @@ PyMarten follows idioms that Python developers know already:
 - Queries read like SQLAlchemy: `where`, `order_by`, `col(...).in_(...)`, `func.count()`.
 - Sessions are asynchronous context managers.
 - The [decider pattern](/events/deciders) is the standard way to write rules for events.
+
+## The logo
+
+The animal in the logo is a [Nilgiri Marten](https://en.wikipedia.org/wiki/Nilgiri_marten), the only marten that is native to southern India. It is rare, and known for its golden throat.

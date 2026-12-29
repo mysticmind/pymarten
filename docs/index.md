@@ -7,7 +7,7 @@ hero:
   tagline: Pydantic models in, PostgreSQL underneath. Shares its databases with .NET Marten.
   image:
     src: /logo.svg
-    alt: A Nilgiri marten, climbing a tree
+    alt: Nilgiri Marten, the logo of PyMarten
   actions:
     - theme: brand
       text: Get Started

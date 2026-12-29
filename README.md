@@ -1,4 +1,4 @@
-<img src="docs/public/logo.svg" alt="The logo of PyMarten: a Nilgiri marten that climbs a tree" width="140">
+<img src="docs/public/logo.svg" alt="Nilgiri Marten, the logo of PyMarten" width="140">
 
 # PyMarten
 
@@ -141,6 +141,11 @@ npm run dev
 [docs/design.md](docs/design.md), and what is done in [docs/progress.md](docs/progress.md).
 
 `npm run build` in `docs` fails if a sample is missing. A test fails if anything public is not explained in the guide.
+
+## Logo
+
+The logo is a Nilgiri Marten, the only marten that is native to southern India. It is rare, and known for its golden
+throat.
 
 ## License
 
