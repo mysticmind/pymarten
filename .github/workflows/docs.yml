@@ -1,8 +1,9 @@
 name: Documentation
 
-# Started by hand, until the site is meant to follow the main branch:
-# then add `push: { branches: [main] }`. Under Settings, Pages, the source must be "GitHub Actions".
+# Under Settings, Pages, the source must be "GitHub Actions".
 on:
+  push:
+    branches: [main]
   workflow_dispatch:
 
 permissions:

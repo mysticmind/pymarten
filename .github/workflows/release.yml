@@ -38,3 +38,21 @@ jobs:
           name: dist
           path: dist/
       - run: uv publish --trusted-publishing always
+
+  release:
+    needs: publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v5
+        with:
+          name: dist
+          path: dist/
+      - name: The release on GitHub, with the changes since the last one
+        run: |
+          case "$GITHUB_REF_NAME" in *a*|*b*|*rc*) kind=--prerelease ;; esac
+          gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --generate-notes --title "PyMarten ${GITHUB_REF_NAME#v}" $kind
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
