@@ -1,9 +1,9 @@
 # Getting Started
 
-PyMarten is not on PyPI yet, so add it to your project from its repository:
+Add PyMarten to your project:
 
 ```sh
-uv add git+https://github.com/mysticmind/pymarten "psycopg[binary]"
+uv add pymarten "psycopg[binary]"
 ```
 
 You need a PostgreSQL database. For a try, let Docker run one:

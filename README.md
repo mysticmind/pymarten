@@ -7,10 +7,10 @@ JSON as .NET Marten 10.7, so both can work on one database.
 
 **Status:** in development, and ready to try out. Do not use it on production data yet.
 
-Needs Python 3.14 and PostgreSQL. It is not on PyPI yet, so install it from GitHub:
+Needs Python 3.14 and PostgreSQL.
 
 ```sh
-uv add git+https://github.com/mysticmind/pymarten "psycopg[binary]"
+uv add pymarten "psycopg[binary]"
 ```
 
 ## Quick start

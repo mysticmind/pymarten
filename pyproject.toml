@@ -53,14 +53,6 @@ text = """
 PyMarten has the MIT license, as has [.NET Marten](https://github.com/JasperFx/marten), of which it is a port.
 """
 
-[[tool.hatch.metadata.hooks.fancy-pypi-readme.substitutions]]
-pattern = " It is not on PyPI yet, so install it from GitHub:"
-replacement = ""
-
-[[tool.hatch.metadata.hooks.fancy-pypi-readme.substitutions]]
-pattern = "uv add git\\S+ "
-replacement = "uv add pymarten "
-
 [dependency-groups]
 dev = [
     { include-group = "docs" },
