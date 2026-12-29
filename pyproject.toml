@@ -1,14 +1,16 @@
 [build-system]
-requires = ["hatchling"]
+requires = ["hatchling", "hatch-fancy-pypi-readme"]
 build-backend = "hatchling.build"
 
 [project]
 name = "pymarten"
-version = "0.0.0"
+version = "0.1.0a1"
 description = "Marten for Python: a document database and event store on PostgreSQL"
-readme = "README.md"
+dynamic = ["readme"]
 license = "MIT"
 license-files = ["LICENSE"]
+authors = [{ name = "Babu Annamalai" }]
+keywords = ["postgresql", "document-database", "event-store", "event-sourcing", "pydantic", "marten"]
 requires-python = ">=3.14"
 dependencies = [
     "opentelemetry-api>=1.30",
@@ -18,15 +20,46 @@ dependencies = [
     "sqlalchemy>=2.1",
 ]
 classifiers = [
-    "Development Status :: 1 - Planning",
+    "Development Status :: 3 - Alpha",
     "Framework :: AsyncIO",
     "Programming Language :: Python :: 3.14",
     "Programming Language :: Python :: 3.15",
+    "Topic :: Database",
     "Typing :: Typed",
 ]
 
 [project.scripts]
 pymarten = "pymarten.cli:main"
+
+[project.urls]
+Repository = "https://github.com/mysticmind/pymarten"
+
+[tool.hatch.build.targets.sdist]
+only-include = ["src", "README.md", "LICENSE"]
+
+# On PyPI: the introduction and the quick start of the README, without what only works in the repository.
+[tool.hatch.metadata.hooks.fancy-pypi-readme]
+content-type = "text/markdown"
+
+[[tool.hatch.metadata.hooks.fancy-pypi-readme.fragments]]
+path = "README.md"
+start-at = "# PyMarten"
+end-before = "## Documentation"
+
+[[tool.hatch.metadata.hooks.fancy-pypi-readme.fragments]]
+text = """
+## License
+
+PyMarten has the MIT license, as has [.NET Marten](https://github.com/JasperFx/marten), of which it is a port.
+"""
+
+[[tool.hatch.metadata.hooks.fancy-pypi-readme.substitutions]]
+pattern = " It is not on PyPI yet, so install it from GitHub:"
+replacement = ""
+
+[[tool.hatch.metadata.hooks.fancy-pypi-readme.substitutions]]
+pattern = "uv add git\\S+ "
+replacement = "uv add pymarten "
 
 [dependency-groups]
 dev = [

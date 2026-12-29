@@ -1,0 +1,40 @@
+name: Release
+
+# Publishes to PyPI when a tag such as v0.1.0a1 is pushed. PyPI trusts this workflow, so there is no token to keep:
+# it is entered there as a trusted publisher, with the environment "pypi".
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v7
+      - name: The tag must be the version
+        run: test "$GITHUB_REF_NAME" = "v$(uv version --short)"
+      - run: uv build
+      - name: The package can be installed and imported
+        run: uv run --isolated --no-project --python 3.14 --with dist/*.whl --with "psycopg[binary]" python -c "import pymarten"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      id-token: write
+    steps:
+      - uses: astral-sh/setup-uv@v7
+      - uses: actions/download-artifact@v5
+        with:
+          name: dist
+          path: dist/
+      - run: uv publish --trusted-publishing always
