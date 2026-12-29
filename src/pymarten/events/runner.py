@@ -123,12 +123,16 @@ class ProjectionRunner:
         self._inline = inline
         """Whether the events were appended just now, by this transaction. Otherwise, they come from the daemon."""
         self._isolation = isolation or Isolation()
+        self._was_read = isolation is not None and not inline
+
+    def _as_stored(self, event: Event[Any]) -> Event[Any]:
+        return self._context.as_stored(event, was_read=self._was_read)
 
     async def run(self, projection: SingleProjection, events: Sequence[Event[Any]]) -> list[Change]:
         """Run one projection, and return the changes it asks for. An event projection makes them in the session."""
         serializer = self._reader.storage.serializer
         if isinstance(projection, EventProjection):
-            own = [self._context.as_stored(event) for event in events if projection.handles(event)]
+            own = [self._as_stored(event) for event in events if projection.handles(event)]
             if own:
                 await projection.enrich_events(self._session, own)
             for event in own:
@@ -139,7 +143,7 @@ class ProjectionRunner:
                     raise
             return []
         if isinstance(projection, TableProjection):
-            own = [self._context.as_stored(event) for event in events]
+            own = [self._as_stored(event) for event in events]
             schema = self._reader.storage.options.schema
             await projection.apply(self._session, self._connection, own, serializer, schema)
             return []
@@ -147,9 +151,9 @@ class ProjectionRunner:
             # A stream of a tenant can have the id of one that belongs to all.
             return []
         if projection.grouping is None:
-            own = [self._context.as_stored(event) for event in events if not isinstance(event.data, SyntheticEvent)]
+            own = [self._as_stored(event) for event in events if not isinstance(event.data, SyntheticEvent)]
             return await self._streams(projection, own)
-        own = [self._context.as_stored(event) for event in events]
+        own = [self._as_stored(event) for event in events]
         return await self._groups(projection, projection.grouping, own)
 
     async def _streams[T: BaseModel](self, source: AggregateSource[T], events: list[Event[Any]]) -> list[Change]:

@@ -5,8 +5,11 @@ import inspect
 import json
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field, replace
+from datetime import date, datetime, time, timedelta
 from decimal import Decimal
+from types import NoneType
 from typing import Any
+from uuid import UUID
 
 from psycopg import AsyncConnection, sql
 from psycopg.rows import DictRow
@@ -56,6 +59,18 @@ def find_tag_types(options: StoreOptions, registry: EventRegistry, projections: 
                 f" {options.stream_identity.name} stream ids"
             )
     return found
+
+
+_UNCHANGEABLE = frozenset({str, int, float, bool, NoneType, UUID, Decimal, datetime, date, time, timedelta, bytes})
+
+
+def _is_flat(data: BaseModel) -> bool:
+    """Whether a model has nothing but values that cannot change, so that a simple copy shares nothing with it."""
+    return (
+        not data.__pydantic_extra__
+        and not data.__pydantic_private__
+        and _UNCHANGEABLE.issuperset(map(type, data.__dict__.values()))
+    )
 
 
 @dataclass(slots=True)
@@ -200,10 +215,15 @@ class EventStoreContext:
         except Exception as error:
             raise SerializationError(f"cannot write a {type(data).__name__} as bytes: {error!r}") from error
 
-    def as_stored(self, event: Event[Any]) -> Event[Any]:
-        """The event as it will be read back. A copy, so that projections can keep and change parts of it."""
+    def as_stored(self, event: Event[Any], *, was_read: bool = False) -> Event[Any]:
+        """The event as it will be read back. A copy, so that projections can keep and change parts of it.
+
+        If it `was_read` from the database just now, only what can change needs to be read again.
+        """
         if isinstance(event.data, SyntheticEvent):
             return replace(event, data=event.data.model_copy(deep=True))
+        if was_read and _is_flat(event.data):
+            return replace(event, data=event.data.model_copy())
         return replace(event, data=self._load(type(event.data), *self.write_data(event.data)))
 
     def _load(self, event_type: type[BaseModel], text: str, binary: bytes | None) -> BaseModel:
@@ -260,7 +280,7 @@ class EventStoreContext:
             correlation_id=row["correlation_id"],
             causation_id=row["causation_id"],
             user_name=row["user_name"],
-            headers=row["headers"],
+            headers=json.loads(headers) if isinstance(headers := row["headers"], str) else headers,
             is_archived=row["is_archived"],
             is_skipped=bool(row["is_skipped"]),
             aggregate_type=row.get("stream_type"),

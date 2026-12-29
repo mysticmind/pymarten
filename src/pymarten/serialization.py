@@ -12,11 +12,12 @@ from collections.abc import Callable, Collection, Iterator, Mapping
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from enum import Enum
-from functools import cache
+from functools import cache, lru_cache
 from ipaddress import IPv4Address, IPv6Address
+from json.encoder import encode_basestring
 from pathlib import PurePath
-from types import UnionType
-from typing import Annotated, Any, Literal, NewType, TypeAliasType, Union, get_args, get_origin
+from types import NoneType, UnionType
+from typing import Annotated, Any, Literal, NamedTuple, NewType, TypeAliasType, Union, get_args, get_origin
 from uuid import UUID
 
 from pydantic import AnyUrl, BaseModel, PlainSerializer, RootModel, TypeAdapter, ValidationError, WrapSerializer
@@ -132,11 +133,42 @@ Like a cached property, it is in the instance's `__dict__`, so it follows copies
 comparing or printing it."""
 
 
+_parse = json.JSONDecoder(parse_float=Decimal).decode
+
+type _Reader = Callable[[Any], Any]
+"""Converts a value from JSON, which is not None, to what Pydantic recognises."""
+
+
+class _WritePlan(NamedTuple):
+    names: Mapping[str, str]
+    """The JSON names of the fields and computed fields."""
+    custom: Mapping[str, _Mode]
+    keys: tuple[tuple[str, str, str], ...] | None
+    """Each field with its JSON name and that as text, if all of them are written the usual way."""
+
+
+# What is written most, by its exact type.
+_WRITERS: Mapping[type, Callable[[Any], str]] = {
+    str: encode_basestring,
+    int: int.__repr__,
+    bool: lambda value: "true" if value else "false",
+    NoneType: lambda _: "null",
+    UUID: lambda value: f'"{value}"',
+}
+
+
 class JsonSerializer:
     """Reads and writes Pydantic models in the format of a .NET store with the same options."""
 
     def __init__(self, options: JsonOptions) -> None:
         self._options = options
+        # What is known about each model is found out once.
+        self._names: dict[type[BaseModel], Mapping[str, str]] = {}
+        self._computed: dict[type[BaseModel], Mapping[str, str]] = {}
+        self._known: dict[type[BaseModel], frozenset[str]] = {}
+        self._read_plans: dict[type[BaseModel], Mapping[str, tuple[str, _Reader | None] | None]] = {}
+        self._write_plans: dict[type[BaseModel], _WritePlan] = {}
+        self._aliases: dict[TypeAliasType, _Reader | None] = {}
 
     @property
     def enums(self) -> EnumStorage:
@@ -175,6 +207,8 @@ class JsonSerializer:
 
     def dumps(self, value: object) -> str:
         """Write a value as JSON text. Text, because Python's JSON encoder cannot write an exact decimal."""
+        if writer := _WRITERS.get(type(value)):
+            return writer(value)
         match value:
             case Enum():
                 return json.dumps(self.enum_value(value), ensure_ascii=False)
@@ -214,7 +248,9 @@ class JsonSerializer:
 
     def loads[M: BaseModel](self, model: type[M], text: str, given: Mapping[str, object] | None = None) -> M:
         """Read a model from JSON text, except for the fields whose values are given."""
-        data = json.loads(text, parse_float=Decimal)
+        return self._validate(model, _parse(text), given)
+
+    def _validate[M: BaseModel](self, model: type[M], data: Any, given: Mapping[str, object] | None) -> M:
         try:
             fields = {**self._to_python(model, data), **given} if given else self._to_python(model, data)
             return model.model_validate(fields, by_name=True, by_alias=False)
@@ -223,14 +259,15 @@ class JsonSerializer:
 
     def load_document[M: BaseModel](self, model: type[M], text: str, given: Mapping[str, object] | None = None) -> M:
         """Read a model, and remember stored properties it does not know so that saving it does not remove them."""
-        document = self.loads(model, text, given)
-        self._keep_unknown(document, json.loads(text, parse_float=Decimal))
+        data = _parse(text)
+        document = self._validate(model, data, given)
+        self._keep_unknown(document, data)
         return document
 
     def load_value(self, annotation: Any, text: str) -> Any:
         """Read a value of any type from JSON text."""
         try:
-            data = self._to_python(annotation, json.loads(text, parse_float=Decimal))
+            data = self._to_python(annotation, _parse(text))
             return TypeAdapter(annotation).validate_python(data, by_name=True, by_alias=False)
         except ValidationError as error:
             raise SerializationError(f"stored JSON is not a valid {annotation}: {error}") from error
@@ -250,12 +287,14 @@ class JsonSerializer:
             case BaseModel(), dict():
                 model = type(value)
                 names = self._field_names(model)
-                known = {*names, *names.values(), *self._computed_names(model).values()}
-                unknown = {key: item for key, item in stored.items() if key not in known}
-                if unknown and value.__pydantic_extra__ is None:
-                    value.__dict__[_UNKNOWN] = unknown
+                if (known := self._known.get(model)) is None:
+                    known = frozenset({*names, *names.values(), *self._computed_names(model).values()})
+                    self._known[model] = known
+                if not stored.keys() <= known and value.__pydantic_extra__ is None:
+                    value.__dict__[_UNKNOWN] = {key: item for key, item in stored.items() if key not in known}
                 for field, name in names.items():
-                    self._keep_unknown(getattr(value, field), stored.get(name))
+                    if type(item := getattr(value, field)) not in _WRITERS:
+                        self._keep_unknown(item, stored.get(name))
             case ((list() | tuple()), list()):
                 for item, stored_item in zip(value, stored, strict=False):
                     self._keep_unknown(item, stored_item)
@@ -264,27 +303,37 @@ class JsonSerializer:
                     self._keep_unknown(item, stored.get(self.key_text(key)))
 
     def _dump_object(self, items: Mapping[str, object]) -> str:
-        body = ",".join(f"{json.dumps(key, ensure_ascii=False)}:{self.dumps(item)}" for key, item in items.items())
+        body = ",".join([f"{encode_basestring(key)}:{self.dumps(item)}" for key, item in items.items()])
         return f"{{{body}}}"
 
     def _dump_model(self, model: BaseModel, without: str | None = None) -> str:
         cls = type(model)
-        names = {**self._field_names(cls), **self._computed_names(cls)}
-        custom = _own_serializers(cls)
+        names, custom, keys = self._write_plans.get(cls) or self._write_plan(cls)
+        unknown = {**model.__dict__.get(_UNKNOWN, {}), **(model.__pydantic_extra__ or {})}
+        if keys is not None and not unknown:
+            items = [f"{key}:{self.dumps(getattr(model, field))}" for field, _, key in keys if field != without]
+            return f"{{{','.join(items)}}}"
         if "*" in custom:
             written = model.model_dump(mode=custom["*"], exclude=None if without is None else {without})
             if not isinstance(written, dict):
                 raise SerializationError(f"the serializer of {cls.__name__} must return a dictionary")
             return self._dump_object({names.get(key, key): value for key, value in written.items()})
-        items = {
+        written = {
             names[field]: model.model_dump(mode=custom[field], include={field})[field]
             if field in custom
             else getattr(model, field)
             for field in names
             if field != without
         }
-        unknown = {**model.__dict__.get(_UNKNOWN, {}), **(model.__pydantic_extra__ or {})}
-        return self._dump_object({**items, **{key: item for key, item in unknown.items() if key not in items}})
+        return self._dump_object({**written, **{key: item for key, item in unknown.items() if key not in written}})
+
+    def _write_plan(self, cls: type[BaseModel]) -> _WritePlan:
+        names, custom = {**self._field_names(cls), **self._computed_names(cls)}, _own_serializers(cls)
+        # If two fields have one name, the last one counts.
+        is_usual = not custom and len(set(names.values())) == len(names)
+        keys = tuple((field, name, encode_basestring(name)) for field, name in names.items()) if is_usual else None
+        plan = self._write_plans[cls] = _WritePlan(names, custom, keys)
+        return plan
 
     def key_text(self, key: object) -> str:
         """The JSON form of a dictionary key."""
@@ -309,75 +358,119 @@ class JsonSerializer:
             raise SerializationError(f"{value} has no JSON form")
         return repr(value) if isinstance(value, float) else format(number, "f")
 
-    def _field_names(self, model: type[BaseModel]) -> dict[str, str]:
+    def _field_names(self, model: type[BaseModel]) -> Mapping[str, str]:
         """Each field's JSON name. An explicit alias wins over the configured casing."""
-        return {
-            name: field.serialization_alias or field.alias or json_name(name, self._options.casing)
-            for name, field in model.model_fields.items()
-        }
+        if (names := self._names.get(model)) is None:
+            names = self._names[model] = {
+                name: field.serialization_alias or field.alias or json_name(name, self._options.casing)
+                for name, field in model.model_fields.items()
+            }
+        return names
 
-    def _computed_names(self, model: type[BaseModel]) -> dict[str, str]:
+    def _computed_names(self, model: type[BaseModel]) -> Mapping[str, str]:
         """The JSON names of computed fields, which .NET stores too, so that queries can use them."""
-        return {
-            name: field.alias or json_name(name, self._options.casing)
-            for name, field in model.model_computed_fields.items()
-        }
+        if (names := self._computed.get(model)) is None:
+            names = self._computed[model] = {
+                name: field.alias or json_name(name, self._options.casing)
+                for name, field in model.model_computed_fields.items()
+            }
+        return names
 
     def _to_python(self, annotation: Any, value: Any) -> Any:
         """Rename fields, and convert the values whose .NET form Pydantic would not recognise."""
         if value is None:
             return None
-        if isinstance(annotation, TypeAliasType):
-            return self._to_python(annotation.__value__, value)
-        if isinstance(annotation, NewType):
-            return self._to_python(annotation.__supertype__, value)
+        if isinstance(annotation, type) and isinstance(value, dict) and annotation in self._read_plans:
+            return self._fields_to_python(annotation, value)
+        reader = self._reader(annotation)
+        return reader(value) if reader else value
 
+    def _reader(self, annotation: Any) -> _Reader | None:
+        """What converts the values of a type, or None if they can stay as they are."""
+        if isinstance(annotation, TypeAliasType):
+            return self._alias_reader(annotation)
+        if isinstance(annotation, NewType):
+            return self._reader(annotation.__supertype__)
         origin, args = get_origin(annotation), get_args(annotation)
         if origin is Annotated:
-            return self._to_python(args[0], value)
+            return self._reader(args[0])
         if origin in (Union, UnionType):
-            return self._union_to_python(args, value)
+            return self._union_reader(args)
         if isinstance(annotation, type) and issubclass(annotation, RootModel):
-            return self._to_python(annotation.model_fields["root"].annotation, value)
-        if isinstance(value, list) and args:
-            if origin is tuple and args[-1] is not Ellipsis:
-                return [self._to_python(a, v) for a, v in zip(args, value, strict=False)]
-            return [self._to_python(args[0], item) for item in value]
+            return self._reader(annotation.model_fields["root"].annotation)
 
         cls = origin or annotation
-        if not isinstance(cls, type):
-            return value
-        if isinstance(value, dict):
-            if issubclass(cls, BaseModel):
-                return self._fields_to_python(annotation, value)
-            if len(args) != 2:
-                return value
-            keys = args[0] if isinstance(args[0], type) and issubclass(args[0], Enum) else None
-            return {_member(keys, key) if keys else key: self._to_python(args[1], item) for key, item in value.items()}
-        if isinstance(value, str) and issubclass(cls, Enum):
-            return _member(cls, value)
-        if isinstance(value, str) and issubclass(cls, timedelta):
-            return parse_timespan(value) or value
-        return value
+        from_list = self._list_reader(origin, args) if args else None
+        from_dict = self._dict_reader(annotation, cls, args) if isinstance(cls, type) else None
+        from_text: _Reader | None = None
+        if isinstance(cls, type) and issubclass(cls, Enum):
+            from_text = lambda text: _member(cls, text)  # noqa: E731
+        elif isinstance(cls, type) and issubclass(cls, timedelta):
+            from_text = lambda text: parse_timespan(text) or text  # noqa: E731
+        readers = {kind: each for kind, each in ((list, from_list), (dict, from_dict), (str, from_text)) if each}
+        if not readers:
+            return None
+
+        def read(value: Any) -> Any:
+            reader = readers.get(type(value))
+            return reader(value) if reader else value
+
+        return read
+
+    def _alias_reader(self, alias: TypeAliasType) -> _Reader | None:
+        if alias not in self._aliases:
+            # A type can contain itself.
+            self._aliases[alias] = lambda value: self._to_python(alias.__value__, value)
+            self._aliases[alias] = self._reader(alias.__value__)
+        return self._aliases[alias]
+
+    def _list_reader(self, origin: Any, args: tuple[Any, ...]) -> _Reader | None:
+        if origin is tuple and args[-1] is not Ellipsis:
+            readers = [self._reader(each) for each in args]
+            return lambda items: [_read(reader, item) for reader, item in zip(readers, items, strict=False)]
+        reader = self._reader(args[0])
+        return (lambda items: [_read(reader, item) for item in items]) if reader else None
+
+    def _dict_reader(self, annotation: Any, cls: type, args: tuple[Any, ...]) -> _Reader | None:
+        if issubclass(cls, BaseModel):
+            return lambda items: self._fields_to_python(annotation, items)
+        if len(args) != 2:
+            return None
+        keys = args[0] if isinstance(args[0], type) and issubclass(args[0], Enum) else None
+        reader = self._reader(args[1])
+        if keys:
+            return lambda items: {_member(keys, key): _read(reader, item) for key, item in items.items()}
+        return (lambda items: {key: _read(reader, item) for key, item in items.items()}) if reader else None
 
     def _fields_to_python(self, model: type[BaseModel], value: dict[str, Any]) -> dict[str, Any]:
-        fields = {stored: name for name, stored in self._field_names(model).items()}
-        computed = self._computed_names(model).values()
-        return {
-            fields.get(key, key): self._to_python(model.model_fields[fields[key]].annotation, item)
-            if key in fields
-            else item
-            for key, item in value.items()
-            if key not in computed
-        }
+        plan = self._read_plans.get(model) or self._read_plan(model)
+        fields = {}
+        for key, item in value.items():
+            if key not in plan:
+                fields[key] = item
+            elif found := plan[key]:
+                name, reader = found
+                fields[name] = reader(item) if reader and item is not None else item
+        return fields
 
-    def _union_to_python(self, options: tuple[Any, ...], value: Any) -> Any:
-        candidates = [option for option in options if option is not type(None)]
+    def _read_plan(self, model: type[BaseModel]) -> Mapping[str, tuple[str, _Reader | None] | None]:
+        """The field for each JSON name, and how to read it. There is None for computed fields, which are not read."""
+        if not model.__pydantic_complete__:
+            model.model_rebuild(raise_errors=False)
+        plan: dict[str, tuple[str, _Reader | None] | None] = {
+            stored: (name, self._reader(model.model_fields[name].annotation))
+            for name, stored in self._field_names(model).items()
+        }
+        plan |= dict.fromkeys(self._computed_names(model).values())
+        if model.__pydantic_complete__:  # Otherwise, the types of its fields are not known yet.
+            self._read_plans[model] = plan
+        return plan
+
+    def _union_reader(self, options: tuple[Any, ...]) -> _Reader | None:
+        candidates = [option for option in options if option is not NoneType]
         if len(candidates) == 1:
-            return self._to_python(candidates[0], value)
-        if isinstance(value, dict | list):
-            return self._best_fit(candidates, value)
-        return value
+            return self._reader(candidates[0])
+        return lambda value: self._best_fit(candidates, value) if isinstance(value, dict | list) else value
 
     def _best_fit(self, candidates: list[Any], value: dict[str, Any] | list[Any]) -> Any:
         """The value as one of these types: the one that knows most of what is stored, and has most of it."""
@@ -399,6 +492,11 @@ class JsonSerializer:
         return min(fits, key=lambda fit: fit[0])[1] if fits else value
 
 
+def _read(reader: _Reader | None, value: Any) -> Any:
+    return reader(value) if reader and value is not None else value
+
+
+@lru_cache(maxsize=4096)
 def _member(enum: type[Enum], name: str) -> Enum | str:
     """The member with this name in the JSON or in a column, or the name itself if there is none."""
     text = name.casefold()

@@ -17,6 +17,7 @@ from uuid import UUID
 import psycopg
 from psycopg import AsyncConnection, AsyncCursor, sql
 from psycopg.rows import DictRow, dict_row, scalar_row
+from psycopg.types.string import TextLoader
 from pydantic import BaseModel, RootModel
 
 from pymarten.connection import SessionConnection
@@ -1670,6 +1671,7 @@ class ProjectionDaemon:
             events=self._context.table("mt_events"), stream_type=self._context.type_of_stream, filter=only, own=own
         )
         async with connection.cursor(row_factory=dict_row) as cursor:
+            cursor.adapters.register_loader("jsonb", TextLoader)  # The data is read from its text.
             up_to = await self._execute_within_limits(cursor, query, values, shard_name(projection, tenant))
             rows = await cursor.fetchall()
             events = await self._read(rows, failures)
