@@ -115,6 +115,8 @@ asyncio.run(main())
 
 ## Documentation
 
+Read it at [mysticmind.github.io/pymarten](https://mysticmind.github.io/pymarten/), with a search and the API reference.
+
 The guide is in [docs](docs/index.md). Its samples are tests in [tests/samples](tests/samples), so they work.
 
 | Part | What it is about |
@@ -127,7 +129,7 @@ The guide is in [docs](docs/index.md). Its samples are tests in [tests/samples](
 | [Schema](docs/schema/index.md) and [command line](docs/configuration/cli.md) | Deploying changes |
 | [Sharing a database with .NET](docs/sharing-with-dotnet.md) | What to look out for |
 
-To read it as a website, with a search and the API reference:
+To run the website yourself:
 
 ```sh
 cd docs

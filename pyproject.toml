@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "pymarten"
-version = "0.1.0a1"
+version = "0.1.0a2"
 description = "Marten for Python: a document database and event store on PostgreSQL"
 dynamic = ["readme"]
 license = "MIT"
@@ -32,6 +32,7 @@ classifiers = [
 pymarten = "pymarten.cli:main"
 
 [project.urls]
+Documentation = "https://mysticmind.github.io/pymarten/"
 Repository = "https://github.com/mysticmind/pymarten"
 
 [tool.hatch.build.targets.sdist]
@@ -42,12 +43,22 @@ only-include = ["src", "README.md", "LICENSE"]
 content-type = "text/markdown"
 
 [[tool.hatch.metadata.hooks.fancy-pypi-readme.fragments]]
+text = """
+<img src="https://raw.githubusercontent.com/mysticmind/pymarten/main/docs/public/icon-512.png" alt="Nilgiri Marten, the logo of PyMarten" width="140">
+
+"""
+
+[[tool.hatch.metadata.hooks.fancy-pypi-readme.fragments]]
 path = "README.md"
 start-at = "# PyMarten"
 end-before = "## Documentation"
 
 [[tool.hatch.metadata.hooks.fancy-pypi-readme.fragments]]
 text = """
+## Documentation
+
+The guide and the API reference are at [mysticmind.github.io/pymarten](https://mysticmind.github.io/pymarten/).
+
 ## License
 
 PyMarten has the MIT license, as has [.NET Marten](https://github.com/JasperFx/marten), of which it is a port.
