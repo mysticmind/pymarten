@@ -135,3 +135,7 @@ npm run dev
 [docs/design.md](docs/design.md), and what is done in [docs/progress.md](docs/progress.md).
 
 `npm run build` in `docs` fails if a sample is missing. A test fails if anything public is not explained in the guide.
+
+## License
+
+PyMarten has the [MIT license](LICENSE), as has .NET Marten, of which it is a port.
