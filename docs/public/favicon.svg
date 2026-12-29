@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-label="PyMarten">
+  <defs><linearGradient id="b" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#a5cdec"/><stop offset="1" stop-color="#6aa5d6"/></linearGradient><linearGradient id="sn" x1="0" y1="0" x2="0" y2="1"><stop offset=".15" stop-color="#3d404c" stop-opacity="0"/><stop offset="1" stop-color="#3d404c"/></linearGradient><clipPath id="r"><rect width="128" height="128" rx="30"/></clipPath></defs>
+  <g clip-path="url(#r)">
+    <rect width="128" height="128" fill="url(#b)"/>
+    
+    <path d="M64 70C84 70 94 84 98 102C100 112 101 122 101 134H27C27 122 28 112 30 102C34 84 44 70 64 70Z" fill="#1b1c22"/>
+    <path d="M64 58C82 58 90 66 90 80C90 96 88 106 80 115C74 121 68 122 64 130C60 122 54 121 48 115C40 106 38 96 38 80C38 66 46 58 64 58Z" fill="#ffc936"/>
+    <path d="M38.500 72C44 84 54 90 64 90C74 90 84 84 89.500 72L88 60H40Z" fill="#f0a424"/>
+    <path d="M31 43C21 38 18 25 26 20C34 15.500 44 19 48 27Z" fill="#1b1c22"/><path d="M31.500 35C25.500 31.500 25 25.500 29.500 23.800C34 22.500 38.500 25 40.500 28.500Z" fill="#c98f3c"/><g transform="matrix(-1 0 0 1 128 0)"><path d="M31 43C21 38 18 25 26 20C34 15.500 44 19 48 27Z" fill="#1b1c22"/><path d="M31.500 35C25.500 31.500 25 25.500 29.500 23.800C34 22.500 38.500 25 40.500 28.500Z" fill="#c98f3c"/></g>
+    <path d="M64 30C94 30 101 42 98 54C95 68 81 87 64 87C47 87 33 68 30 54C27 42 34 30 64 30Z" fill="#fff4d9"/>
+    <path d="M64 21C82 21 96 26 98 41C99 52 91 58 83.500 62.500C77 66.500 75.500 77 64 77C52.500 77 51 66.500 44.500 62.500C37 58 29 52 30 41C32 26 46 21 64 21Z" fill="#1b1c22"/>
+    <path d="M64 42C67.500 50 73 58 73 66C73 73 69 76 64 76C59 76 55 73 55 66C55 58 60.500 50 64 42Z" fill="url(#sn)"/>
+    <circle cx="47" cy="48.500" r="6.900" fill="#f6b426"/><circle cx="47" cy="48" r="5.700" fill="#0b0b0e"/><circle cx="45.1" cy="45.900" r="2" fill="#fff"/><circle cx="49" cy="50.300" r=".9" fill="#fff" opacity=".8"/><circle cx="81" cy="48.500" r="6.900" fill="#f6b426"/><circle cx="81" cy="48" r="5.700" fill="#0b0b0e"/><circle cx="79.1" cy="45.900" r="2" fill="#fff"/><circle cx="83" cy="50.300" r=".9" fill="#fff" opacity=".8"/>
+    <path d="M58.500 65.300C58.500 62.600 69.500 62.600 69.500 65.300C69.500 68 66.300 71 64 71C61.700 71 58.500 68 58.500 65.300Z" fill="#e3b27c"/>
+    <path d="M59 80C60.500 82.300 63 82.300 64 80.300C65 82.300 67.500 82.300 69 80" fill="none" stroke="#1b1c22" stroke-width="1.700" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+</svg>

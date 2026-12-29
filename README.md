@@ -1,3 +1,5 @@
+<img src="docs/public/logo.svg" alt="" width="120">
+
 # PyMarten
 
 [Marten](https://martendb.io) for Python: a document database and event store on PostgreSQL. It uses the same tables and

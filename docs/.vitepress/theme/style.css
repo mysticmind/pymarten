@@ -1,5 +1,10 @@
-/* Room for lines of code, which can have 120 characters. */
 :root {
+  /* The blues of the logo. */
+  --vp-c-brand-1: #2a6496;
+  --vp-c-brand-2: #3674a8;
+  --vp-c-brand-3: #2f6c9f;
+  --vp-c-brand-soft: rgba(54, 116, 168, 0.14);
+  /* Room for lines of code, which can have 120 characters. */
   --vp-code-font-size: 0.82em;
 }
 
@@ -7,4 +12,11 @@
   .VPDoc.has-aside .content-container.content-container {
     max-width: 800px;
   }
+}
+
+.dark {
+  --vp-c-brand-1: #8fc1ea;
+  --vp-c-brand-2: #5b9bd0;
+  --vp-c-brand-3: #2f6c9f;
+  --vp-c-brand-soft: rgba(91, 155, 208, 0.18);
 }

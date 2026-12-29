@@ -5,6 +5,9 @@ hero:
   name: PyMarten
   text: Document database and event store for Python
   tagline: Pydantic models in, PostgreSQL underneath. Shares its databases with .NET Marten.
+  image:
+    src: /logo.svg
+    alt: A Nilgiri marten, black with a golden throat
   actions:
     - theme: brand
       text: Get Started

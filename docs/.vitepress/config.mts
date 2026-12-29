@@ -4,9 +4,12 @@ import { defineConfig } from 'vitepress'
 
 const repository = 'https://github.com/mysticmind/pymarten'
 
+// GitHub Pages serves the site of a project in a folder. With a domain of its own, set DOCS_BASE to /.
+const base = process.env.DOCS_BASE ?? '/pymarten/'
+
 export default defineConfig({
-  // GitHub Pages serves the site of a project in a folder. With a domain of its own, set DOCS_BASE to /.
-  base: process.env.DOCS_BASE ?? '/pymarten/',
+  base,
+  head: [['link', { rel: 'icon', type: 'image/svg+xml', href: `${base}favicon.svg` }]],
   lang: 'en-US',
   title: 'PyMarten',
   titleTemplate: ':title | PyMarten',
@@ -28,6 +31,7 @@ export default defineConfig({
   },
 
   themeConfig: {
+    logo: { src: '/logo.svg', alt: '' },
     search: { provider: 'local' },
     outline: [2, 3],
     socialLinks: [{ icon: 'github', link: repository }],
