@@ -5,6 +5,8 @@
 [Marten](https://martendb.io) for Python: a document database and event store on PostgreSQL. It uses the same tables and
 JSON as .NET Marten 10.7, so both can work on one database.
 
+**Documentation:** [mysticmind.github.io/pymarten](https://mysticmind.github.io/pymarten/)
+
 **Status:** in development, and ready to try out. Do not use it on production data yet.
 
 Needs Python 3.14 and PostgreSQL.
