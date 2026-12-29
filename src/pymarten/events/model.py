@@ -43,7 +43,8 @@ class Event[T: BaseModel]:
     """Position in the whole event store."""
     version: int
     """Position in the stream, from 1."""
-    stream_id: StreamId
+    stream_id: Any
+    """A `UUID` or a `str`, as `StoreOptions.stream_identity` says. Type checkers accept it for either."""
     type_name: str
     data: T
     timestamp: datetime

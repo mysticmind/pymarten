@@ -95,7 +95,7 @@ class Order(BaseModel):
     @natural_key_source
     @classmethod
     def create(cls, event: Event[Placed]) -> Order:
-        return cls(id=event.stream_id, number=event.data.number, customer=event.data.customer)  # type: ignore[arg-type]
+        return cls(id=event.stream_id, number=event.data.number, customer=event.data.customer)
 
     @applies
     def on_item(self, event: ItemAdded) -> None:
@@ -135,7 +135,7 @@ class Invoice(BaseModel):
     @natural_key_source
     @classmethod
     def create(cls, event: Event[InvoiceRaised]) -> Invoice:
-        return cls(id=event.stream_id, code=event.data.code, amount=event.data.amount)  # type: ignore[arg-type]
+        return cls(id=event.stream_id, code=event.data.code, amount=event.data.amount)
 
 
 class Ticket(BaseModel):
@@ -145,7 +145,7 @@ class Ticket(BaseModel):
     @natural_key_source
     @classmethod
     def create(cls, event: Event[TicketOpened]) -> Ticket:
-        return cls(id=event.stream_id, code=event.data.code)  # type: ignore[arg-type]
+        return cls(id=event.stream_id, code=event.data.code)
 
     @natural_key_source
     @applies
@@ -943,7 +943,7 @@ async def test_keys_that_can_be_empty_are_the_same_keys(open_store: OpenStore) -
 
         @classmethod
         def create(cls, event: Event[Placed]) -> View:
-            return cls(id=event.stream_id, number=event.data.number)  # type: ignore[arg-type]
+            return cls(id=event.stream_id, number=event.data.number)
 
     def register(store: DocumentStore) -> None:
         store.projections.add(ShipmentProjection(), ProjectionLifecycle.INLINE)

@@ -88,7 +88,7 @@ class Stock(BaseModel):
 
     @classmethod
     def create(cls, event: Event[Listed]) -> Self:
-        return cls(id=event.stream_id, sku=event.data.sku)  # type: ignore[arg-type]
+        return cls(id=event.stream_id, sku=event.data.sku)
 
     @applies
     def on_changed(self, event: SkuChanged) -> None:

@@ -69,7 +69,7 @@ class _Notes:
 
 class ByMethods(_Notes, SingleStreamProjection[Item]):
     def create(self, event: Event[Started]) -> Item:
-        return Item(id=event.stream_id)  # type: ignore[arg-type]
+        return Item(id=event.stream_id)
 
     @applies
     def on_worked(self, _: Worked, item: Item) -> None:
@@ -85,7 +85,7 @@ class ByStream(_Notes, MultiStreamProjection[Item]):
         self.identity_from_stream(BaseModel)
 
     def create(self, event: Event[Started]) -> Item:
-        return Item(id=event.stream_id)  # type: ignore[arg-type]
+        return Item(id=event.stream_id)
 
     @applies
     def on_worked(self, _: Worked, item: Item) -> None:

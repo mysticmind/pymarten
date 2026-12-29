@@ -65,7 +65,7 @@ class GuidTally(Tally, frozen=True):
 
     @classmethod
     def evolve(cls, state: GuidTally | None, event: Event[Added]) -> GuidTally:
-        state = state or cls(id=event.stream_id)  # type: ignore[arg-type]
+        state = state or cls(id=event.stream_id)
         return state.model_copy(update={"counts": state.plus(event.data.letter)})
 
 
@@ -74,7 +74,7 @@ class StringTally(Tally, frozen=True):
 
     @classmethod
     def evolve(cls, state: StringTally | None, event: Event[Added]) -> StringTally:
-        state = state or cls(id=event.stream_id)  # type: ignore[arg-type]
+        state = state or cls(id=event.stream_id)
         return state.model_copy(update={"counts": state.plus(event.data.letter)})
 
 

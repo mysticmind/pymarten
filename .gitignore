@@ -6,6 +6,9 @@ __pycache__/
 .ruff_cache/
 dist/
 node_modules/
+docs/reference/
+docs/.vitepress/cache/
+docs/.vitepress/dist/
 .claude/settings.local.json
 # .NET test bridge
 bin/

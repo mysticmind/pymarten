@@ -1,0 +1,10 @@
+/* Room for lines of code, which can have 120 characters. */
+:root {
+  --vp-code-font-size: 0.82em;
+}
+
+@media (min-width: 960px) {
+  .VPDoc.has-aside .content-container.content-container {
+    max-width: 800px;
+  }
+}

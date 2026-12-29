@@ -1,0 +1,15 @@
+{
+  "name": "pymarten-docs",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "reference": "cd .. && uv run --group docs python tools/api_reference.py docs/reference",
+    "dev": "npm run reference && vitepress dev",
+    "build": "npm run reference && vitepress build",
+    "preview": "vitepress preview"
+  },
+  "devDependencies": {
+    "@radarleaf/markdown-it-region-snippets": "^1.2.0",
+    "vitepress": "^1.6.4"
+  }
+}

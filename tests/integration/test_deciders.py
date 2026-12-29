@@ -64,7 +64,7 @@ class Account(BaseModel, frozen=True):
     def evolve(cls, account: Account | None, event: Event[AccountEvent]) -> Account | None:
         match event.data:
             case Opened(number=number):
-                return cls(id=event.stream_id, number=number)  # type: ignore[arg-type]
+                return cls(id=event.stream_id, number=number)
             case Deposited(amount=amount) if account:
                 return account.model_copy(update={"balance": account.balance + amount})
             case Withdrawn(amount=amount) if account:
@@ -307,7 +307,7 @@ class Counter(BaseModel):
     @classmethod
     def evolve(cls, state: Counter | None, event: Event[Deposited]) -> Counter:
         before = state.count if state else 0
-        return cls(id=event.stream_id, count=before + event.data.amount)  # type: ignore[arg-type]
+        return cls(id=event.stream_id, count=before + event.data.amount)
 
 
 def meddle(amount: int, state: Counter | None) -> Deposited:

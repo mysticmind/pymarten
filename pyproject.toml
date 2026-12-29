@@ -28,6 +28,7 @@ pymarten = "pymarten.cli:main"
 
 [dependency-groups]
 dev = [
+    { include-group = "docs" },
     "mypy",
     "opentelemetry-sdk>=1.46.2",
     "psycopg[binary]>=3.3.11",
@@ -36,6 +37,9 @@ dev = [
     "pytest-xdist>=3.9.0",
     "ruff",
     "testcontainers>=4.16.0",
+]
+docs = [
+    "griffe>=2.5.0",
 ]
 
 [tool.pytest.ini_options]

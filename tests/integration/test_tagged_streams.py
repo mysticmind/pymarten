@@ -57,7 +57,7 @@ class GuidLedger(BaseModel, frozen=True):
 
     @classmethod
     def evolve(cls, state: GuidLedger | None, event: Event[Booked]) -> GuidLedger:
-        return cls(id=event.stream_id, total=(state.total if state else 0) + event.data.amount)  # type: ignore[arg-type]
+        return cls(id=event.stream_id, total=(state.total if state else 0) + event.data.amount)
 
 
 class StringLedger(BaseModel, frozen=True):
@@ -66,7 +66,7 @@ class StringLedger(BaseModel, frozen=True):
 
     @classmethod
     def evolve(cls, state: StringLedger | None, event: Event[Booked]) -> StringLedger:
-        return cls(id=event.stream_id, total=(state.total if state else 0) + event.data.amount)  # type: ignore[arg-type]
+        return cls(id=event.stream_id, total=(state.total if state else 0) + event.data.amount)
 
 
 class Total(BaseModel, frozen=True):

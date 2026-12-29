@@ -49,7 +49,7 @@ class Tally(BaseModel, frozen=True):
 
     @classmethod
     def evolve(cls, state: Tally | None, event: Event[A | B]) -> Tally:
-        state = state or cls(id=event.stream_id)  # type: ignore[arg-type]
+        state = state or cls(id=event.stream_id)
         if isinstance(event.data, A):
             return state.model_copy(update={"a": state.a + 1})
         return state.model_copy(update={"b": state.b + 1})

@@ -83,7 +83,7 @@ class Trip(BaseModel):
 
     @classmethod
     def create(cls, event: Event[Started]) -> Self:
-        return cls(id=event.stream_id, started=event.data.day)  # type: ignore[arg-type]
+        return cls(id=event.stream_id, started=event.data.day)
 
     @applies
     def on_traveled(self, event: Traveled) -> None:
@@ -135,7 +135,7 @@ class Notes(EventProjection):
 
     @projects
     def on_started(self, event: Event[Started]) -> Note:
-        return Note(id=event.id, trip=event.stream_id)  # type: ignore[arg-type]
+        return Note(id=event.id, trip=event.stream_id)
 
     @projects
     async def on_traveled(self, event: Event[Traveled], session: DocumentSession) -> None:
@@ -323,7 +323,7 @@ class Order(BaseModel):
 
     @classmethod
     def create(cls, event: Event[Started]) -> Self:
-        return cls(id=event.stream_id)  # type: ignore[arg-type]
+        return cls(id=event.stream_id)
 
 
 class Invoice(BaseModel):
@@ -331,7 +331,7 @@ class Invoice(BaseModel):
 
     @classmethod
     def create(cls, event: Event[Created]) -> Self:
-        return cls(id=event.stream_id)  # type: ignore[arg-type]
+        return cls(id=event.stream_id)
 
 
 @baseline("daemon_projection_regressions", "owning_child_archives_stream_non_owning_child_is_a_noop")
