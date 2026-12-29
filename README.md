@@ -2,6 +2,8 @@
 
 # PyMarten
 
+[![PyPI](https://img.shields.io/pypi/v/pymarten?color=3776ab)](https://pypi.org/project/pymarten/)
+
 [Marten](https://martendb.io) for Python: a document database and event store on PostgreSQL. It uses the same tables and
 JSON as .NET Marten 10.7, so both can work on one database.
 
