@@ -133,7 +133,7 @@ async def test_web_application(dsn: str, monkeypatch: pytest.MonkeyPatch) -> Non
     app: dict[str, DocumentStore] = {}
     async with lifespan(app):
         async for session in session_of(app):
-            session.store(Customer(name="Asha"))
+            session.store(Customer(name="Alice"))
             await session.save_changes()
 
 
@@ -181,7 +181,7 @@ async def test_json(dsn: str, options: StoreOptions) -> None:
     store = DocumentStore(dsn, replace(options, json=json))
     # endregion
     async with store, store.lightweight_session() as session:
-        parcel = Parcel(customer_name="Asha", delivery=Delivery.PICK_UP)
+        parcel = Parcel(customer_name="Alice", delivery=Delivery.PICK_UP)
         session.store(parcel)
         await session.save_changes()
         text = await session.load_json(Parcel, parcel.id)
@@ -228,7 +228,7 @@ async def test_cleaning(dsn: str, options: StoreOptions) -> None:
     store.events.register(InvoiceSent)
     async with store:
         async with store.lightweight_session() as session:
-            session.store(Customer(name="Asha"), Invoice(total=1))
+            session.store(Customer(name="Alice"), Invoice(total=1))
             stream_id = session.events.start_stream(None, InvoiceSent(total=1))
             await session.save_changes()
         # region sample_cleaning
@@ -660,7 +660,7 @@ async def test_listeners(dsn: str, options: StoreOptions) -> None:
     async with store:
         # region sample_listener_of_session
         async with store.lightweight_session(listeners=[Audit()]) as session:
-            session.store(Customer(name="Asha"))
+            session.store(Customer(name="Alice"))
             await session.save_changes()
         # endregion
         async with store.query_session() as session:
@@ -711,7 +711,7 @@ async def test_dotnet_names(dsn: str, options: StoreOptions) -> None:
     store.events.register_as("invoice_mailed", InvoiceSent, dotnet_type="Shop.InvoiceMailed, Shop")
     # endregion
     async with store, store.lightweight_session() as session:
-        session.store(Customer(name="Asha"))
+        session.store(Customer(name="Alice"))
         session.events.start_stream(None, InvoiceSent(total=1))
         await session.save_changes()
 

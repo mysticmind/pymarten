@@ -10,7 +10,7 @@ snippet: sample_patch_where
 
 | Method | What it does |
 |---|---|
-| `set(c.name, "Asha")` | Set a field |
+| `set(c.name, "Alice")` | Set a field |
 | `increment(c.visits, 2)` | Add to a number, by default 1 |
 | `append(c.tags, "vip")`, `insert(c.tags, "vip", 0)` | Add to a list, at the end or at a position |
 | `append_if_not_exists`, `insert_if_not_exists` | The same, unless it is there. With `where`, a condition says what counts as the same item |

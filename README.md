@@ -77,7 +77,7 @@ def ship(command: ShipOrder, order: Order | None) -> OrderShipped | None:
 async def main() -> None:
     options = StoreOptions(schema="shop", auto_create=AutoCreate.CREATE_OR_UPDATE)
     async with DocumentStore(os.environ["DATABASE_URL"], options) as store:
-        customer = Customer(name="Asha", city="Chennai", joined=datetime.now(UTC), tags=["vip"])
+        customer = Customer(name="Alice", city="Berlin", joined=datetime.now(UTC), tags=["vip"])
         order_id = uuid7()
 
         # Nothing is written until save_changes, which writes everything in one transaction.
@@ -91,7 +91,7 @@ async def main() -> None:
             print(await session.load(Customer, customer.id))
             print(
                 await session.query(Customer)
-                .where(c.city == "Chennai", col(c.tags).contains("vip"))
+                .where(c.city == "Berlin", col(c.tags).contains("vip"))
                 .order_by(desc(c.joined))
                 .limit(10)
                 .to_list()

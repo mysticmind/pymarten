@@ -17,17 +17,17 @@ class Customer(BaseModel):
 async def main() -> None:
     options = StoreOptions(auto_create=AutoCreate.CREATE_OR_UPDATE)
     async with DocumentStore(os.environ["DATABASE_URL"], options) as store:
-        asha = Customer(name="Asha", city="Chennai", visits=3)
+        alice = Customer(name="Alice", city="Berlin", visits=3)
 
         # Nothing is written until save_changes, which writes everything in one transaction.
         async with store.lightweight_session() as session:
-            session.store(asha, Customer(name="Ben", city="Leeds"))
+            session.store(alice, Customer(name="Bob", city="London"))
             await session.save_changes()
 
         c = fields(Customer)
         async with store.query_session() as session:
-            print(await session.load(Customer, asha.id))
-            print(await session.query(Customer).where(c.city == "Chennai").order_by(desc(c.visits)).to_list())
+            print(await session.load(Customer, alice.id))
+            print(await session.query(Customer).where(c.city == "Berlin").order_by(desc(c.visits)).to_list())
 
 
 if __name__ == "__main__":

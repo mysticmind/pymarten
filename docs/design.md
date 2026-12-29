@@ -579,7 +579,7 @@ o = fields(Order)
 
 orders = await (
     session.query(Order)
-    .where(o.total > 100, o.customer.city == "Chennai")
+    .where(o.total > 100, o.customer.city == "Berlin")
     .where(col(o.status).in_(["paid", "shipped"]))
     .order_by(desc(o.placed_at))
     .limit(20)

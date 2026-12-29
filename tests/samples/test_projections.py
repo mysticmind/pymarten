@@ -469,7 +469,7 @@ async def send_invoice(key: UUID, trip_id: UUID) -> None:
 
 async def _trip(store: DocumentStore, *more: BaseModel) -> UUID:
     async with store.lightweight_session() as session:
-        trip_id = session.events.start_stream(None, TripStarted(driver="asha", day=1), *more)
+        trip_id = session.events.start_stream(None, TripStarted(driver="alice", day=1), *more)
         await session.save_changes()
         assert isinstance(trip_id, UUID)
         return trip_id
@@ -489,7 +489,7 @@ async def test_inline_projections(dsn: str, options: StoreOptions) -> None:
         # region sample_read_snapshot
         async with store.lightweight_session() as session:
             trip_id = session.events.start_stream(
-                None, TripStarted(driver="asha", day=1), Travelled(state="TX", miles=9)
+                None, TripStarted(driver="alice", day=1), Travelled(state="TX", miles=9)
             )
             await session.save_changes()
 
@@ -510,7 +510,7 @@ async def test_inline_projections(dsn: str, options: StoreOptions) -> None:
             # region sample_query_rows
             rows = await session.query_rows((str, int), t"select driver, miles from trip_report where miles > {5}")
             # endregion
-            assert rows == [("asha", 9)]
+            assert rows == [("alice", 9)]
 
 
 async def test_live_aggregation(dsn: str, options: StoreOptions) -> None:
@@ -531,12 +531,12 @@ async def test_soft_deleted_aggregates(dsn: str, options: StoreOptions) -> None:
     store.documents.register(Membership, soft_deleted=True)
     # endregion
     async with store, ProjectionScenario(store) as scenario:
-        member = await scenario.start_stream(None, Joined(name="Asha"))
+        member = await scenario.start_stream(None, Joined(name="Alice"))
         await scenario.append(member, Left())
         async with scenario.query_session() as query:
             assert await query.query(Membership).count() == 0
-        await scenario.append(member, Joined(name="Asha K."))
-        assert await scenario.load(Membership, member) == Membership(id=UUID(str(member)), name="Asha K.")
+        await scenario.append(member, Joined(name="Alice K."))
+        assert await scenario.load(Membership, member) == Membership(id=UUID(str(member)), name="Alice K.")
 
 
 async def test_multi_stream_projections(dsn: str, options: StoreOptions) -> None:
@@ -552,11 +552,11 @@ async def test_multi_stream_projections(dsn: str, options: StoreOptions) -> None
 async def _scenario(store: DocumentStore) -> None:
     # region sample_projection_scenario
     async with ProjectionScenario(store) as scenario:
-        trip_id = await scenario.start_stream(None, TripStarted(driver="asha", day=1))
+        trip_id = await scenario.start_stream(None, TripStarted(driver="alice", day=1))
         await scenario.append(trip_id, Travelled(state="TX", miles=100))
 
-        assert await scenario.load(Driver, "asha") == Driver(id="asha", trips=1)
-        assert await scenario.load(DriverMiles, "asha") == DriverMiles(id="asha", miles=100)
+        assert await scenario.load(Driver, "alice") == Driver(id="alice", trips=1)
+        assert await scenario.load(DriverMiles, "alice") == DriverMiles(id="alice", miles=100)
         # endregion
 
         # region sample_projection_scenario_session
@@ -568,15 +568,15 @@ async def _scenario(store: DocumentStore) -> None:
 
     async with store.query_session() as session:
         # region sample_fetch_document_events
-        found = await session.events.fetch_document_events(DriverMiles, "asha")
+        found = await session.events.fetch_document_events(DriverMiles, "alice")
         steps = await session.events.step_through_all(DriverMiles, found.events)
-        for step in steps["asha"]:
+        for step in steps["alice"]:
             print(step.event.sequence, step.after)
         # endregion
         # region sample_aggregate_to_many
         drivers = await session.events.query_all_raw_events().aggregate_to_many(Driver)
         # endregion
-        assert drivers == [Driver(id="asha", trips=1)]
+        assert drivers == [Driver(id="alice", trips=1)]
 
 
 # region sample_stub_event_stream
@@ -586,7 +586,7 @@ def abort_if_empty(stream: StubEventStream[Trip]) -> None:
 
 
 def test_abort_if_empty() -> None:
-    stream = StubEventStream(Trip(id=uuid7(), driver="asha", started_on=1))
+    stream = StubEventStream(Trip(id=uuid7(), driver="alice", started_on=1))
     abort_if_empty(stream)
     assert stream.appended == [TripAborted()]
 
@@ -598,10 +598,10 @@ async def test_enrichment(dsn: str, options: StoreOptions) -> None:
     store = DocumentStore(dsn, options)
     store.projections.add(NamedTripProjection(), ProjectionLifecycle.INLINE)
     async with store, store.lightweight_session() as session:
-        session.store(Person(id="asha", full_name="Asha Rao"))
+        session.store(Person(id="alice", full_name="Alice Smith"))
         await session.save_changes()
         trip_id = await _trip(store)
-        assert await session.load(NamedTrip, trip_id) == NamedTrip(id=trip_id, driver_name="Asha Rao")
+        assert await session.load(NamedTrip, trip_id) == NamedTrip(id=trip_id, driver_name="Alice Smith")
 
 
 async def test_side_effects(dsn: str, options: StoreOptions, capsys: pytest.CaptureFixture[str]) -> None:
@@ -677,7 +677,7 @@ async def test_daemon(dsn: str, options: StoreOptions) -> None:
         # endregion
         async with store.projection_daemon() as daemon, store.lightweight_session() as session:
             # region sample_wait_for_projections
-            trip_id = session.events.start_stream(None, TripStarted(driver="asha", day=1))
+            trip_id = session.events.start_stream(None, TripStarted(driver="alice", day=1))
             await session.save_changes()
 
             position = session.last_appended_position
@@ -692,7 +692,7 @@ async def test_daemon(dsn: str, options: StoreOptions) -> None:
             # region sample_query_non_stale
             t = fields(Trip)
             query = session.query_for_non_stale_data(Trip, timeout=timedelta(seconds=5))
-            trips = await query.where(t.driver == "asha").to_list()
+            trips = await query.where(t.driver == "alice").to_list()
             await store.wait_for_non_stale_projection_data(timedelta(seconds=5))
             # endregion
             assert trips == [trip]
@@ -713,7 +713,7 @@ async def test_daemon(dsn: str, options: StoreOptions) -> None:
         await daemon.rebuild(Trip)
         await daemon.rebuild_all(at_once=2)
         await daemon.rebuild_identity(Trip, trip_id)
-        await daemon.rebuild_identity_by_scan(Driver, "asha")
+        await daemon.rebuild_identity_by_scan(Driver, "alice")
         # endregion
 
         # region sample_projection_progress

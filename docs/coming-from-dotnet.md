@@ -10,11 +10,11 @@ in `snake_case` and have no `Async` at the end.
 | `opts.Policies.AllDocumentsSoftDeleted()` | `StoreOptions(document_defaults=DocumentDefaults(soft_deleted=True))` |
 | `opts.Projections.Snapshot<Order>(SnapshotLifecycle.Inline)` | `store.projections.snapshot(Order, SnapshotLifecycle.INLINE)` |
 | `store.LightweightSession()` | `store.lightweight_session()` |
-| `session.Query<Customer>().Where(x => x.City == "Pune")` | `session.query(Customer).where(fields(Customer).city == "Pune")` |
+| `session.Query<Customer>().Where(x => x.City == "Paris")` | `session.query(Customer).where(fields(Customer).city == "Paris")` |
 | `.OrderByDescending(x => x.Name).Take(10).Skip(20)` | `.order_by(desc(c.name)).limit(10).offset(20)` |
 | `.Select(x => x.Name).Distinct()` | `.select(c.name).distinct()` |
 | `.Include(...)`, `.GroupJoin(...)` | [`include`](/documents/querying/include), [`join` and `outer_join`](/documents/querying/joins) |
-| `x.City.IsOneOf("Pune", "Leeds")` | `col(c.city).in_(["Pune", "Leeds"])` |
+| `x.City.IsOneOf("Paris", "London")` | `col(c.city).in_(["Paris", "London"])` |
 | `ToListAsync()`, `FirstOrDefaultAsync()`, `SingleAsync()` | `to_list()`, `first()`, `one()` |
 | `ToPagedListAsync(1, 20)` | `to_page(1, size=20)` |
 | `ToAsyncEnumerable()` | `stream()` |

@@ -1,7 +1,7 @@
 """Fields of documents as SQLAlchemy expressions, written the way Marten writes them so that its indexes are used::
 
     o = fields(Order)
-    session.query(Order).where(o.total > 100, o.customer.city == "Chennai").order_by(desc(o.placed_at))
+    session.query(Order).where(o.total > 100, o.customer.city == "Berlin").order_by(desc(o.placed_at))
 
 The JSON names depend on the store's settings, so they are only looked up when a query runs.
 """

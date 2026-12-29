@@ -49,9 +49,9 @@ class FreightShipment(BaseModel):
 async def test_documents(dsn: str) -> None:
     # region sample_tutorial_store_documents
     async with DocumentStore(dsn, StoreOptions(auto_create=AutoCreate.CREATE_OR_UPDATE)) as store:
-        shipment = FreightShipment(origin="Rotterdam", destination="Chennai")
+        shipment = FreightShipment(origin="Rotterdam", destination="Berlin")
         async with store.lightweight_session() as session:
-            session.store(Driver(name="Asha", license_number="TN-0420"), shipment)
+            session.store(Driver(name="Alice", license_number="TN-0420"), shipment)
             await session.save_changes()
 
         async with store.lightweight_session() as session:
@@ -156,15 +156,15 @@ MONDAY = datetime(2026, 5, 4, 8, tzinfo=UTC)
 
 
 # region sample_tutorial_decider_tests
-SHIPMENT = Shipment(id=uuid7(), origin="Rotterdam", destination="Chennai")
+SHIPMENT = Shipment(id=uuid7(), origin="Rotterdam", destination="Berlin")
 
 
 def test_only_picked_up_shipments_are_delivered() -> None:
     with pytest.raises(RefusedError):
-        deliver(Deliver(at=MONDAY, signed_by="Ben"), SHIPMENT)
+        deliver(Deliver(at=MONDAY, signed_by="Bob"), SHIPMENT)
 
     under_way = SHIPMENT.model_copy(update={"picked_up_at": MONDAY})
-    assert deliver(Deliver(at=MONDAY, signed_by="Ben"), under_way) == ShipmentDelivered(at=MONDAY, signed_by="Ben")
+    assert deliver(Deliver(at=MONDAY, signed_by="Bob"), under_way) == ShipmentDelivered(at=MONDAY, signed_by="Bob")
 
 
 # endregion
@@ -205,19 +205,19 @@ async def test_events(dsn: str) -> None:
         # region sample_tutorial_decide
         async with store.lightweight_session() as session:
             shipment_id = session.events.start_stream(
-                None, ShipmentScheduled(origin="Rotterdam", destination="Chennai"), aggregate=Shipment
+                None, ShipmentScheduled(origin="Rotterdam", destination="Berlin"), aggregate=Shipment
             )
             await session.save_changes()
 
         await store.decide(Shipment, shipment_id, pick_up, PickUp(at=MONDAY))
-        await store.decide(Shipment, shipment_id, deliver, Deliver(at=MONDAY, signed_by="Ben"))
+        await store.decide(Shipment, shipment_id, deliver, Deliver(at=MONDAY, signed_by="Bob"))
         # endregion
 
         # region sample_tutorial_read
         await store.projection_daemon().catch_up()
         async with store.query_session() as session:
             s = fields(Shipment)
-            print(await session.query(Shipment).where(s.destination == "Chennai").to_list())
+            print(await session.query(Shipment).where(s.destination == "Berlin").to_list())
             print(await session.load(DailyShipments, MONDAY.date()))
             # endregion
             assert await session.load(DailyShipments, MONDAY.date()) == DailyShipments(

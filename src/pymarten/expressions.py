@@ -5,7 +5,7 @@ Type checkers and editors take ``c = fields(Customer)`` for a `Customer`, so tha
 SQLAlchemy, and `col` for the rest, as in SQLModel::
 
     c = fields(Customer)
-    session.query(Customer).where(c.age >= 18, col(c.city).in_(["Pune", "Chennai"])).order_by(desc(c.name))
+    session.query(Customer).where(c.age >= 18, col(c.city).in_(["Paris", "Berlin"])).order_by(desc(c.name))
 """
 
 import re
@@ -80,8 +80,8 @@ def col(field: object) -> Any: ...  # noqa: ANN401
 def col(field: object) -> Any:
     """The same field, for editors and type checkers that should know what a query can do with it::
 
-    col(c.city).in_(["Pune", "Chennai"])
-    col(c.address).city == "Pune"  # when `address` can be `None`
+    col(c.city).in_(["Paris", "Berlin"])
+    col(c.address).city == "Paris"  # when `address` can be `None`
     col(c.payment).is_type(Card)
     """
     return field

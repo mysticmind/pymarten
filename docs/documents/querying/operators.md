@@ -32,7 +32,7 @@ snippet: sample_query_values
 
 snippet: sample_query_nulls
 
-Comparisons with null follow SQL, as in .NET: `c.city != "Pune"` does not find customers without a city.
+Comparisons with null follow SQL, as in .NET: `c.city != "Paris"` does not find customers without a city.
 
 ## Text
 

@@ -26,7 +26,7 @@ def test_the_quick_start_runs(marten_databases: MartenDatabases, tmp_path: Path)
     )
     assert result.returncode == 0, result.stderr
     loaded, found, order = result.stdout.splitlines()
-    assert "name='Asha'" in loaded
+    assert "name='Alice'" in loaded
     assert found.startswith("[Customer(id=UUID(")
     assert found.count("Customer(") == 1
     assert "total=Decimal('99.50') carrier='DHL'" in order

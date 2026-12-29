@@ -145,7 +145,7 @@ def pay_and_ship(command: PayAndShip, order: Order | None) -> list[OrderPaid | O
 
 
 # region sample_decider_tests
-ORDER = Order(id=uuid7(), customer="Asha", paid=20)
+ORDER = Order(id=uuid7(), customer="Alice", paid=20)
 
 
 def test_a_paid_order_is_shipped() -> None:
@@ -171,7 +171,7 @@ async def store(dsn: str, options: StoreOptions) -> AsyncIterator[DocumentStore]
 async def _place(store: DocumentStore, *more: BaseModel) -> UUID:
     order_id = uuid7()
     async with store.lightweight_session() as session:
-        session.events.start_stream(order_id, OrderPlaced(customer="Asha", lines={"tea": 2}), *more, aggregate=Order)
+        session.events.start_stream(order_id, OrderPlaced(customer="Alice", lines={"tea": 2}), *more, aggregate=Order)
         await session.save_changes()
     return order_id
 
@@ -179,7 +179,7 @@ async def _place(store: DocumentStore, *more: BaseModel) -> UUID:
 async def test_deciders(store: DocumentStore) -> None:
     # region sample_store_decide
     order_id = uuid7()
-    await store.decide(Order, order_id, place, PlaceOrder(customer="Asha", lines={"tea": 2}))
+    await store.decide(Order, order_id, place, PlaceOrder(customer="Alice", lines={"tea": 2}))
     stream = await store.decide(Order, order_id, pay_and_ship, PayAndShip(amount=20, carrier="DHL"))
     assert stream.current_version == 3
     # endregion
@@ -198,7 +198,7 @@ async def test_deciders(store: DocumentStore) -> None:
 
     order_id = uuid7()
     async with store.lightweight_session() as session:
-        await session.events.decide(Order, order_id, place, PlaceOrder(customer="Ben", lines={"tea": 1}))
+        await session.events.decide(Order, order_id, place, PlaceOrder(customer="Bob", lines={"tea": 1}))
         session.store(Receipt(id=order_id, carrier="DHL"))
         await session.save_changes()  # one transaction
     # endregion
@@ -208,8 +208,8 @@ async def test_appending(store: DocumentStore) -> None:
     # region sample_start_stream
     async with store.lightweight_session() as session:
         order_id = uuid7()
-        session.events.start_stream(order_id, OrderPlaced(customer="Asha", lines={"tea": 2}), aggregate=Order)
-        generated = session.events.start_stream(None, OrderPlaced(customer="Ben", lines={"cup": 1}))
+        session.events.start_stream(order_id, OrderPlaced(customer="Alice", lines={"tea": 2}), aggregate=Order)
+        generated = session.events.start_stream(None, OrderPlaced(customer="Bob", lines={"cup": 1}))
         await session.save_changes()
     # endregion
 
@@ -289,7 +289,7 @@ async def test_metadata(dsn: str, options: StoreOptions) -> None:
         session.metadata.causation_id = "command-4"
         session.metadata.last_modified_by = "alice"
         session.metadata.headers["source"] = "shop"
-        order_id = session.events.start_stream(None, OrderPlaced(customer="Asha", lines={}))
+        order_id = session.events.start_stream(None, OrderPlaced(customer="Alice", lines={}))
         await session.save_changes()
 
         [event] = await session.events.fetch_stream(order_id)
@@ -590,7 +590,7 @@ async def test_natural_keys(dsn: str, options: StoreOptions) -> None:
     store.projections.snapshot(NumberedOrder, SnapshotLifecycle.INLINE)
     store.projections.snapshot(OrderSummary, SnapshotLifecycle.INLINE)
     async with store, store.lightweight_session() as session:
-        session.events.start_stream(uuid7(), Placed(number=OrderNumber("A-17"), customer="Asha"))
+        session.events.start_stream(uuid7(), Placed(number=OrderNumber("A-17"), customer="Alice"))
         await session.save_changes()
 
         order = await session.events.fetch_latest(NumberedOrder, OrderNumber("A-17"))
@@ -599,7 +599,7 @@ async def test_natural_keys(dsn: str, options: StoreOptions) -> None:
         await session.save_changes()
         # endregion
         assert order is not None
-        session.events.start_stream(uuid7(), Placed(number=OrderNumber("B-17"), customer="Ben"))
+        session.events.start_stream(uuid7(), Placed(number=OrderNumber("B-17"), customer="Bob"))
         with pytest.raises(DuplicateNaturalKeyError):
             await session.save_changes()
 
@@ -752,7 +752,7 @@ async def test_write_cache(dsn: str, options: StoreOptions) -> None:
     # endregion
     async with store:
         order_id = uuid7()
-        await store.decide(Order, order_id, place, PlaceOrder(customer="Asha", lines={"tea": 2}))
+        await store.decide(Order, order_id, place, PlaceOrder(customer="Alice", lines={"tea": 2}))
         await store.decide(Order, order_id, pay_and_ship, PayAndShip(amount=20, carrier="DHL"))
 
 

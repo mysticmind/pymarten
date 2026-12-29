@@ -68,27 +68,27 @@ class Order(BaseModel):
 # endregion
 
 
-ASHA = Customer(name="Asha", city="Chennai")
-BEN = Customer(name="Ben", city="Leeds")
-CEM = Customer(name="Cem")
+ALICE = Customer(name="Alice", city="Berlin")
+BOB = Customer(name="Bob", city="London")
+CAROL = Customer(name="Carol")
 MAY = datetime(2026, 5, 1, tzinfo=UTC)
 ORDERS = [
     Order(
-        customer_id=ASHA.id,
+        customer_id=ALICE.id,
         placed_at=MAY,
         lines=[Line(product="tea", quantity=2, price=Decimal(5)), Line(product="cup", quantity=1, price=Decimal(9))],
         tags=["gift", "urgent"],
         notes={"door": "blue"},
     ),
-    Order(customer_id=ASHA.id, placed_at=MAY.replace(day=2), status="sent", tags=["gift"]),
-    Order(customer_id=BEN.id, placed_at=MAY.replace(day=3), lines=[Line(product="tea", quantity=30, price=Decimal(5))]),
+    Order(customer_id=ALICE.id, placed_at=MAY.replace(day=2), status="sent", tags=["gift"]),
+    Order(customer_id=BOB.id, placed_at=MAY.replace(day=3), lines=[Line(product="tea", quantity=30, price=Decimal(5))]),
 ]
 
 
 @pytest.fixture
 async def store(dsn: str, options: StoreOptions) -> AsyncIterator[DocumentStore]:
     async with DocumentStore(dsn, options) as store, store.lightweight_session() as session:
-        session.store(ASHA, BEN, CEM, *ORDERS)
+        session.store(ALICE, BOB, CAROL, *ORDERS)
         await session.save_changes()
         yield store
 
@@ -138,13 +138,13 @@ async def test_conditions(store: DocumentStore) -> None:
         unknown = await session.query(Customer).where(col(c.city).is_(None)).to_list()
         known = await session.query(Customer).where(col(c.city).is_not(None)).order_by(c.name).to_list()
         # endregion
-        assert (unknown, known) == ([CEM], [ASHA, BEN])
+        assert (unknown, known) == ([CAROL], [ALICE, BOB])
 
         # region sample_query_values
-        some = await session.query(Customer).where(col(c.city).in_(["Leeds", "Pune"])).to_list()
-        others = await session.query(Customer).where(col(c.city).not_in(["Leeds", "Pune"])).to_list()
+        some = await session.query(Customer).where(col(c.city).in_(["London", "Paris"])).to_list()
+        others = await session.query(Customer).where(col(c.city).not_in(["London", "Paris"])).to_list()
         # endregion
-        assert (some, others) == ([BEN], [ASHA])
+        assert (some, others) == ([BOB], [ALICE])
 
         # region sample_query_strings
         await session.query(Customer).where(c.name.startswith("As")).to_list()
@@ -152,7 +152,7 @@ async def test_conditions(store: DocumentStore) -> None:
         await session.query(Customer).where(col(c.name).contains("sh")).to_list()
 
         # These ignore the case.
-        await session.query(Customer).where(col(c.name).istartswith("as")).to_list()
+        await session.query(Customer).where(col(c.name).istartswith("al")).to_list()
         await session.query(Customer).where(col(c.name).iendswith("A")).to_list()
         await session.query(Customer).where(col(c.name).icontains("SH")).to_list()
         # endregion
@@ -223,8 +223,8 @@ async def test_select(store: DocumentStore) -> None:
         cities = await session.query(Customer).select(c.city).distinct().order_by(asc(c.city)).to_list()
         pairs = await session.query(Customer).select(c.name, c.city).order_by(c.name).to_list()
         # endregion
-        assert cities[:2] == ["Chennai", "Leeds"]
-        assert pairs[0] == ("Asha", "Chennai")
+        assert cities[:2] == ["Berlin", "London"]
+        assert pairs[0] == ("Alice", "Berlin")
 
         # region sample_select_as
         class Contact(BaseModel):
@@ -234,7 +234,7 @@ async def test_select(store: DocumentStore) -> None:
         contacts = (
             await session.query(Customer).order_by(c.name).select_as(Contact, name=c.name, place=c.city).to_list()
         )
-        assert contacts[0] == Contact(name="Asha", place="Chennai")
+        assert contacts[0] == Contact(name="Alice", place="Berlin")
         # endregion
 
         # region sample_group_by
@@ -271,7 +271,7 @@ async def test_related(store: DocumentStore) -> None:
             .select(c, o.total)
             .to_list()
         )
-        assert rows == [(BEN, 150)]
+        assert rows == [(BOB, 150)]
         # endregion
 
         # region sample_outer_join
@@ -283,7 +283,7 @@ async def test_related(store: DocumentStore) -> None:
             .select(c.name, func.count(col(o.id)))
             .to_list()
         )
-        assert counts == [("Asha", 2), ("Ben", 1), ("Cem", 0)]
+        assert counts == [("Alice", 2), ("Bob", 1), ("Carol", 0)]
         # endregion
 
         # region sample_include
@@ -292,12 +292,12 @@ async def test_related(store: DocumentStore) -> None:
         for order in orders:
             print(order.total, customers[order.customer_id].name)
         # endregion
-        assert customers[BEN.id] == BEN
+        assert customers[BOB.id] == BOB
 
         # region sample_include_many
         by_customer: defaultdict[UUID, list[Order]] = defaultdict(list)
         await session.query(Customer).include(Order, by_customer, on=c.id, key=o.customer_id).to_list()
-        assert len(by_customer[ASHA.id]) == 2
+        assert len(by_customer[ALICE.id]) == 2
         # endregion
 
 
@@ -365,26 +365,26 @@ async def test_sql(store: DocumentStore) -> None:
     async with store.query_session() as session:
         c, o = fields(Customer), fields(Order)
         # region sample_query_sql
-        city = "Leeds"  # What is in braces is sent as a parameter, not as SQL.
+        city = "London"  # What is in braces is sent as a parameter, not as SQL.
         found = await session.query_sql(Customer, t"where d.data ->> 'City' = {city}")
         # endregion
-        assert found == [BEN]
+        assert found == [BOB]
         # region sample_explain
-        plan = await session.query(Customer).where(c.city == "Leeds").explain(analyze=True)
-        sql, parameters = await session.query(Customer).where(c.city == "Leeds").to_command()
+        plan = await session.query(Customer).where(c.city == "London").explain(analyze=True)
+        sql, parameters = await session.query(Customer).where(c.city == "London").to_command()
         # endregion
         assert "Execution Time" in plan
         assert "mt_doc_customer" in str(sql)
         assert parameters
         # region sample_batch
         customer, open_orders = await session.batch(
-            session.load(Customer, BEN.id),
+            session.load(Customer, BOB.id),
             session.query(Order).where(o.status == "open").count(),
         )
         # endregion
-        assert (customer, open_orders) == (BEN, 2)
+        assert (customer, open_orders) == (BOB, 2)
         # region sample_with_id
-        await session.query(Customer).with_id(BEN.id).where(col(c.city).is_not(None)).to_list()
+        await session.query(Customer).with_id(BOB.id).where(col(c.city).is_not(None)).to_list()
         # endregion
 
 
@@ -402,7 +402,7 @@ async def orders_of(store: DocumentStore, customer_id: UUID, status: str | None 
 
 
 async def test_reusable_query(store: DocumentStore) -> None:
-    assert await orders_of(store, ASHA.id, "sent") == [ORDERS[1]]
+    assert await orders_of(store, ALICE.id, "sent") == [ORDERS[1]]
 
 
 # region sample_union_models
@@ -472,7 +472,7 @@ async def test_indexes(dsn: str, options: StoreOptions) -> None:
         session.store(order)
         await session.save_changes()  # stores the order first
         # endregion
-        session.store(ASHA)
+        session.store(ALICE)
         await session.save_changes()
         # region sample_index_usage
         usage = await store.describe_index_usage(Customer)

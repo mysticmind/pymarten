@@ -13,8 +13,8 @@ async def test_documents(dsn: str, monkeypatch: pytest.MonkeyPatch, capsys: pyte
     await quickstart_documents.main()
     lines = capsys.readouterr().out.splitlines()
     assert len(lines) == 2
-    assert lines[0].endswith("name='Asha' city='Chennai' visits=3")
-    assert lines[1].endswith("name='Asha', city='Chennai', visits=3)]")
+    assert lines[0].endswith("name='Alice' city='Berlin' visits=3")
+    assert lines[1].endswith("name='Alice', city='Berlin', visits=3)]")
 
 
 async def test_events(dsn: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:

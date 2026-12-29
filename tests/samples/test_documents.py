@@ -94,7 +94,7 @@ async def store(dsn: str, options: StoreOptions) -> AsyncIterator[DocumentStore]
 
 async def test_storing(store: DocumentStore) -> None:
     # region sample_store
-    customer = Customer(name="Asha", address=Address(street="1 Beach Road", city="Chennai"))
+    customer = Customer(name="Alice", address=Address(street="1 Beach Road", city="Berlin"))
     async with store.lightweight_session() as session:
         session.store(customer)  # new or not
         await session.save_changes()
@@ -102,15 +102,15 @@ async def test_storing(store: DocumentStore) -> None:
 
     # region sample_insert_and_update
     async with store.lightweight_session() as session:
-        session.insert(Country(id="in", name="India"))  # must be new
+        session.insert(Country(id="cz", name="Czech Republic"))  # must be new
         await session.save_changes()
 
-        session.update(Country(id="in", name="Bharat"))  # must exist
+        session.update(Country(id="cz", name="Czechia"))  # must exist
         await session.save_changes()
     # endregion
 
     async with store.lightweight_session() as session:
-        session.insert(Country(id="in", name="India"))
+        session.insert(Country(id="cz", name="Czech Republic"))
         with pytest.raises(DocumentAlreadyExistsError):
             await session.save_changes()
         session.eject_all_pending_changes()
@@ -121,15 +121,15 @@ async def test_storing(store: DocumentStore) -> None:
     # region sample_load
     async with store.query_session() as session:
         found = await session.load(Customer, customer.id)  # None if there is none
-        countries = await session.load_many(Country, ["in", "uk"])  # those that exist
+        countries = await session.load_many(Country, ["cz", "uk"])  # those that exist
         known = await session.check_exists(Country, "uk")
-        text = await session.load_json(Country, "in")
+        text = await session.load_json(Country, "cz")
     # endregion
     assert found == customer
-    assert countries == [Country(id="in", name="Bharat")]
+    assert countries == [Country(id="cz", name="Czechia")]
     assert not known
     assert text is not None
-    assert "Bharat" in text
+    assert "Czechia" in text
 
 
 async def test_identities(dsn: str, options: StoreOptions) -> None:
@@ -158,7 +158,7 @@ async def test_identities(dsn: str, options: StoreOptions) -> None:
 
 
 async def test_sessions(store: DocumentStore) -> None:
-    customer = Customer(name="Asha")
+    customer = Customer(name="Alice")
     async with store.lightweight_session() as session:
         session.store(customer)
         await session.save_changes()
@@ -199,7 +199,7 @@ async def test_sessions(store: DocumentStore) -> None:
 
 
 async def test_session_options(store: DocumentStore, dsn: str) -> None:
-    customer = Customer(name="Asha")
+    customer = Customer(name="Alice")
     # region sample_session_options
     limited = SessionOptions(timeout=timedelta(seconds=5), isolation=IsolationLevel.SERIALIZABLE)
     async with store.lightweight_session(options=limited) as session:
@@ -251,7 +251,7 @@ async def test_deletes(dsn: str, options: StoreOptions) -> None:
     store.documents.register(Comment, soft_deleted=True)
     # endregion
     async with store, store.lightweight_session() as session:
-        customers = [Customer(name="Asha"), Customer(name="Ben", visits=1), Customer(name="Cem")]
+        customers = [Customer(name="Alice"), Customer(name="Bob", visits=1), Customer(name="Carol")]
         session.store(*customers)
         await session.save_changes()
         customer, customer_id = customers[0], customers[1].id
@@ -396,13 +396,13 @@ async def test_metadata(dsn: str, options: StoreOptions) -> None:
         session.metadata.headers["source"] = "import"
 
         order = Order(item="tea")
-        session.store(order, Country(id="in", name="India"))
+        session.store(order, Country(id="cz", name="Czech Republic"))
         await session.save_changes()
         assert order.changed_by == "alice"
         # endregion
 
         # region sample_metadata_for
-        country = await session.load(Country, "in")
+        country = await session.load(Country, "cz")
         assert country is not None
         metadata = await session.metadata_for(country)
         assert metadata is not None
@@ -443,13 +443,13 @@ async def test_binary_documents(store: DocumentStore) -> None:
 
 
 async def test_patching(store: DocumentStore) -> None:
-    customer = Customer(name="Asha", address=Address(street="1 Beach Road", city="Chennai"), tags=["new"])
+    customer = Customer(name="Alice", address=Address(street="1 Beach Road", city="Berlin"), tags=["new"])
     async with store.lightweight_session() as session:
         session.store(customer)
         await session.save_changes()
         # region sample_patch
         c = fields(Customer)
-        session.patch(Customer, customer.id).set(c.name, "Asha K.").increment(c.visits).append(c.tags, "vip")
+        session.patch(Customer, customer.id).set(c.name, "Alice K.").increment(c.visits).append(c.tags, "vip")
         await session.save_changes()
         # endregion
         # region sample_patch_where
@@ -458,7 +458,7 @@ async def test_patching(store: DocumentStore) -> None:
         # endregion
         found = await session.load(Customer, customer.id)
         assert found is not None
-        assert (found.name, found.visits, found.tags) == ("Asha K.", 1, ["vip", "regular"])
+        assert (found.name, found.visits, found.tags) == ("Alice K.", 1, ["vip", "regular"])
         # region sample_patch_shape
         everyone = session.patch_where(Customer, sqlalchemy.true())
         everyone.rename("NickName", c.name)  # Name now has what was stored under NickName.
@@ -475,7 +475,7 @@ async def test_bulk_insert(store: DocumentStore) -> None:
     # endregion
     assert count == 10_000
     # region sample_bulk_insert_mode
-    await store.bulk_insert([Country(id="in", name="India")], BulkInsertMode.OVERWRITE_EXISTING)
+    await store.bulk_insert([Country(id="cz", name="Czech Republic")], BulkInsertMode.OVERWRITE_EXISTING)
     # endregion
 
 
@@ -507,7 +507,7 @@ async def test_initial_data(dsn: str, options: StoreOptions) -> None:
     # region sample_initial_data
     async def add_countries(store: DocumentStore) -> None:
         async with store.lightweight_session() as session:
-            session.store(Country(id="in", name="India"), Country(id="uk", name="United Kingdom"))
+            session.store(Country(id="cz", name="Czech Republic"), Country(id="uk", name="United Kingdom"))
             await session.save_changes()
 
     options = replace(options, initial_data=(add_countries,))
@@ -585,5 +585,5 @@ async def test_storage_settings(dsn: str, options: StoreOptions) -> None:
     [found] = [usage for usage in store.describe_documents() if usage.model is Customer]
     assert (found.schema, found.table) == ("crm", "mt_doc_client")
     async with store, store.lightweight_session() as session:
-        session.store(Customer(name="Asha"))
+        session.store(Customer(name="Alice"))
         await session.save_changes()
