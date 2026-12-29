@@ -1,11 +1,13 @@
 """Both sides find each other's events by tags, and notice each other's changes."""
 
+import asyncio
 from collections.abc import AsyncIterator
 from dataclasses import replace
 from datetime import date
 from typing import Any
 from uuid import UUID, uuid4
 
+import psycopg
 import pytest
 from pydantic import BaseModel, RootModel
 
@@ -109,6 +111,7 @@ class Dotnet:
         tags: dict[str, Any] | None = None,
         event_type: str = "room_booked",
         number: int = 0,
+        **settings: int,
     ) -> dict[str, Any]:
         data = {"name": "Ann", **(tags or {})} | ({"guest": str(guest.root)} if guest else {})
         return self._bridge(
@@ -123,6 +126,7 @@ class Dotnet:
             taken=str(guest.root) if guest else None,
             events=[(event_type, data)],
             number=number,
+            **settings,
         )
 
 
@@ -310,3 +314,47 @@ async def test_each_side_adds_partitions_to_what_the_other_has_made(
     async with open_store(schemas.conninfo, theirs) as store, store.query_session(tenant=tenant) as session:
         await store.storage.assert_database_matches_configuration()
         assert len(await session.events.query_by_tags(TagQuery(guest))) == 1
+
+
+async def test_decisions_at_the_same_moment(
+    schemas: Schemas, store: DocumentStore, dotnet: Dotnet, tenant: str | None
+) -> None:
+    """Workers on both sides book as long as there is room. If one missed what another does, there would be too many."""
+    guest, room, workers, start_lock = GuestId(uuid4()), 60, 5, 42
+
+    async def work() -> tuple[int, int]:
+        saved = refused = 0
+        while True:
+            async with store.lightweight_session(tenant=tenant) as session:
+                boundary = await session.events.fetch_for_writing_by_tags(Stay, TagQuery(guest))
+                if boundary.aggregate and boundary.aggregate.count >= room:
+                    return saved, refused
+                boundary.append(NewEvent(RoomBooked(name="Bob"), tags=[guest]))
+                try:
+                    await session.save_changes()
+                    saved += 1
+                except TagConcurrencyError:
+                    refused += 1
+
+    async with (
+        await psycopg.AsyncConnection.connect(schemas.conninfo, autocommit=True) as control,
+        asyncio.timeout(60),
+    ):
+        await control.execute("select pg_advisory_lock(%s)", (start_lock,))
+        theirs = asyncio.create_task(
+            asyncio.to_thread(dotnet, "race", guest, number=room, workers=workers, startLock=start_lock)
+        )
+        waiting = "select count(*) from pg_locks where locktype = 'advisory' and not granted and objid = %s"
+        while (await (await control.execute(waiting, (start_lock,))).fetchone()) == (0,):
+            assert not theirs.done(), theirs.exception()
+            await asyncio.sleep(0.01)
+        await control.execute("select pg_advisory_unlock(%s)", (start_lock,))
+        ours = await asyncio.gather(*(work() for _ in range(workers)))
+        result = await theirs
+
+    async with store.query_session(tenant=tenant) as session:
+        events = await session.events.query_by_tags(TagQuery(guest))
+    saved, refused = (sum(numbers) for numbers in zip(*ours, strict=True))
+    assert len(events) == saved + result["saved"] == room
+    # They really did get in each other's way.
+    assert min(refused, result["refused"]) > 0

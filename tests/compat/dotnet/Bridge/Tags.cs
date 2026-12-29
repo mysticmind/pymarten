@@ -9,6 +9,7 @@ using JasperFx.MultiTenancy;
 using Marten;
 using Marten.Events;
 using Marten.Storage;
+using Npgsql;
 
 public record GuestId(Guid Value);
 public record RoomCode(string Value);
@@ -81,6 +82,42 @@ public static class Tags
         return session.Events.BuildEvent(data).WithTag(values.All);
     }).ToArray();
 
+    // Several workers book until there are as many events as Number allows. Each decides on what it has read.
+    private static async Task<JsonNode> RaceAsync(DocumentStore store, Request request, EventTagQuery query)
+    {
+        await using (var warm = OpenSession(store, request)) await warm.Events.FetchForWritingByTags<Stay>(query);
+        await using (var connection = new NpgsqlConnection(request.Connection))
+        {
+            await connection.OpenAsync();
+            await using var command = new NpgsqlCommand(
+                $"select pg_advisory_lock_shared({request.StartLock}); select pg_advisory_unlock_shared({request.StartLock})",
+                connection);
+            await command.ExecuteNonQueryAsync();
+        }
+
+        var results = await Task.WhenAll(Enumerable.Range(0, request.Workers).Select(async _ =>
+        {
+            int saved = 0, refused = 0;
+            while (true)
+            {
+                await using var session = OpenSession(store, request);
+                var boundary = await session.Events.FetchForWritingByTags<Stay>(query);
+                if ((boundary.Aggregate?.Count ?? 0) >= request.Number) return (saved, refused);
+                boundary.AppendMany(Build(session, request));
+                try
+                {
+                    await session.SaveChangesAsync();
+                    saved++;
+                }
+                catch (DcbConcurrencyException)
+                {
+                    refused++;
+                }
+            }
+        }));
+        return new JsonObject { ["saved"] = results.Sum(x => x.saved), ["refused"] = results.Sum(x => x.refused) };
+    }
+
     // Start is what to do, and Taken is the guest that it is about.
     public static async Task<JsonNode> HandleAsync(Request request)
     {
@@ -106,6 +143,7 @@ public static class Tags
 
         await using var _ = store;
         await using var __ = session;
+        if (request.Start == "race") return await RaceAsync(store, request, query!);
         switch (request.Start)
         {
             case "setup":
