@@ -285,7 +285,7 @@ async def test_a_connection_that_breaks_while_saving(store: DocumentStore, conni
         async with asyncio.timeout(20):
             while not await (await killer.execute(kill, (holder.info.backend_pid,))).fetchall():
                 await asyncio.wait([saving], timeout=0.01)
-        with pytest.raises(psycopg.errors.AdminShutdown):
+        with pytest.raises(psycopg.OperationalError):
             await saving
     async with store.query_session() as session:
         assert await session.query(Light).count() == 1

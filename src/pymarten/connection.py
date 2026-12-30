@@ -154,7 +154,10 @@ class SessionConnection:
         return self._state.batching
 
     @asynccontextmanager
-    async def __call__(self, purpose: str = "marten.command.execution.started") -> AsyncGenerator[AsyncConnection[Any]]:
+    async def __call__(
+        self, purpose: str = "marten.command.execution.started", *, single: bool = False
+    ) -> AsyncGenerator[AsyncConnection[Any]]:
+        """A connection, in a transaction. For a `single` statement that only reads, that can be left out."""
         self._require_open()
         self.span.add(purpose)
         try:
@@ -169,7 +172,11 @@ class SessionConnection:
                 async with self._connect() as connection:
                     await apply_access(connection, self._access)
                     with self._counting(connection):
-                        yield connection
+                        if single:
+                            async with _without_transaction(connection):
+                                yield connection
+                        else:
+                            yield connection
         except Exception as error:
             self._remember(error)
             if error is not self._state.reported:  # by a use within this one
@@ -343,6 +350,22 @@ class SessionConnection:
                     raise
             finally:
                 await held.stack.aclose()
+
+
+@asynccontextmanager
+async def _without_transaction(connection: AsyncConnection[Any]) -> AsyncGenerator[None]:
+    """Save the trips to the database that begin and end a transaction, unless there is one already."""
+    if not isinstance(connection, WatchedConnection) or not connection.can_begin:
+        yield
+        return
+    await connection.set_autocommit(True)
+    try:
+        yield
+    finally:
+        if connection.info.transaction_status is TransactionStatus.IDLE:
+            await connection.set_autocommit(False)
+        else:  # It was interrupted. The pool replaces it.
+            await connection.close()
 
 
 def _cause(results: Sequence[object]) -> BaseException | None:

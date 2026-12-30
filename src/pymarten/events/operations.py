@@ -522,7 +522,7 @@ class QueryEventStore:
             lock=sql.SQL(" for update" if lock else ""),
         )
         await self._context.prepare()
-        async with self._connection() as connection, connection.cursor(row_factory=dict_row) as cursor:
+        async with self._connection(single=not lock) as connection, connection.cursor(row_factory=dict_row) as cursor:
             await cursor.execute(query, {"id": stream_id, "tenant": self._tenant_id})
             return await cursor.fetchone()
 
@@ -552,7 +552,7 @@ class QueryEventStore:
             order=sql.SQL(order),
         )
         await self._context.prepare()
-        async with self._connection() as connection, connection.cursor(row_factory=dict_row) as cursor:
+        async with self._connection(single=True) as connection, connection.cursor(row_factory=dict_row) as cursor:
             await cursor.execute(query, {**values, "limit": limit})
             return await cursor.fetchall()
 
@@ -1473,13 +1473,19 @@ class EventStore(QueryEventStore):
         }
         arguments |= self._tag_arguments(events)
         used = {name: value for name, value in arguments.items() if name in self._context.schema.append_parameters}
-        query = sql.SQL("select {function}({arguments})").format(
-            function=self._context.table(APPEND_FUNCTION),
-            arguments=sql.SQL(", ").join(
-                sql.SQL("{} => {}::{}").format(sql.Identifier(name), sql.Placeholder(name), sql.SQL(sql_type))
-                for name, (sql_type, _) in used.items()
-            ),
-        )
+        names = tuple(used)
+        if (query := self._context.append_queries.get(names)) is None:
+            query = self._context.append_queries[names] = (
+                sql.SQL("select {function}({arguments})")
+                .format(
+                    function=self._context.table(APPEND_FUNCTION),
+                    arguments=sql.SQL(", ").join(
+                        sql.SQL("{} => {}::{}").format(sql.Identifier(name), sql.Placeholder(name), sql.SQL(sql_type))
+                        for name, (sql_type, _) in used.items()
+                    ),
+                )
+                .as_bytes(cursor)
+            )
         await cursor.execute(query, {name: value for name, (_, value) in used.items()})
         [[result]] = await cursor.fetchall()
         version, *sequences = result

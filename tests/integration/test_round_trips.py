@@ -1,0 +1,184 @@
+"""How often a session waits for the database, and that its connections can be used again after anything."""
+
+import asyncio
+from collections.abc import AsyncGenerator, Awaitable, Callable
+from contextlib import asynccontextmanager
+from datetime import timedelta
+from typing import Any
+from uuid import UUID, uuid4
+
+import psycopg
+import pytest
+from psycopg import AsyncConnection, sql
+from psycopg.pq import TransactionStatus
+from psycopg.waiting import Wait
+from pydantic import BaseModel
+
+from pymarten import AutoCreate, DocumentStore, SessionOptions, StoreOptions, StreamAlreadyExistsError
+from pymarten.liveness import CheckedConnection
+from pymarten.statements import WatchedConnection
+from tests.database import MartenDatabases
+
+
+class Named(BaseModel):
+    name: str
+
+
+class Badge(BaseModel):
+    id: UUID
+    name: str = ""
+
+
+@asynccontextmanager
+async def opened(databases: MartenDatabases, **settings: Any) -> AsyncGenerator[DocumentStore]:  # noqa: ANN401
+    options = StoreOptions(
+        schema=f"trips_{uuid4().hex}", auto_create=AutoCreate.CREATE_OR_UPDATE, pool_size=1, **settings
+    )
+    async with DocumentStore(databases.empty(), options) as store:
+        store.documents.register(Badge)
+        yield store
+
+
+@pytest.fixture
+def waits(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    """Gets an item for every trip to the database."""
+    seen: list[int] = []
+    send = CheckedConnection.wait
+
+    async def wait(self: CheckedConnection, generator: Any, *args: Any, **settings: Any) -> Any:  # noqa: ANN401
+        def counted() -> Any:  # noqa: ANN401
+            waited = False
+            try:
+                state = next(generator)
+                while True:
+                    if state == Wait.R and not waited:  # Otherwise, it is still sending.
+                        seen.append(1)
+                        waited = True
+                    state = generator.send((yield state))
+            except StopIteration as end:
+                return end.value
+
+        return await send(self, counted(), *args, **settings)
+
+    monkeypatch.setattr(CheckedConnection, "wait", wait)
+    return seen
+
+
+async def test_simple_work_takes_few_trips(marten_databases: MartenDatabases, waits: list[int]) -> None:
+    async with opened(marten_databases) as store:
+        badge, stream = Badge(id=uuid4(), name="Alice"), uuid4()
+
+        async def store_it() -> None:
+            async with store.lightweight_session() as session:
+                session.store(badge)
+                await session.save_changes()
+
+        async def append() -> None:
+            async with store.lightweight_session() as session:
+                session.events.append(stream, Named(name="Alice"))
+                await session.save_changes()
+
+        async def load() -> None:
+            async with store.query_session() as session:
+                assert await session.load(Badge, badge.id) == badge
+
+        async def fetch() -> None:
+            async with store.query_session() as session:
+                assert await session.events.fetch_stream(stream)
+
+        async def count(work: Callable[[], Awaitable[None]]) -> int:
+            await work()
+            waits.clear()
+            await work()
+            return len(waits)
+
+        # The other trip is the commit.
+        assert [await count(work) for work in (store_it, append, load, fetch)] == [2, 2, 1, 1]
+
+
+async def test_a_connection_is_as_before_after_errors(marten_databases: MartenDatabases) -> None:
+    async with opened(marten_databases) as store:
+        stream = uuid4()
+
+        async def check() -> None:
+            async with store._pool.connection() as connection:
+                assert isinstance(connection, WatchedConnection)
+                assert not connection.autocommit
+                assert connection.info.transaction_status is TransactionStatus.IDLE
+
+        async with store.lightweight_session() as session:
+            session.events.start_stream(stream, Named(name="Alice"))
+            await session.save_changes()
+        await check()
+        async with store.lightweight_session() as session:
+            session.events.start_stream(stream, Named(name="Bob"))
+            with pytest.raises(StreamAlreadyExistsError):
+                await session.save_changes()
+        await check()
+        async with store.query_session() as reader:
+            with pytest.raises(psycopg.errors.DivisionByZero):
+                await reader.query_rows(int, t"select 1 / {0}::int")
+            assert len(await reader.events.fetch_stream(stream)) == 1
+        await check()
+
+
+async def test_what_fails_later_undoes_the_first_statement(marten_databases: MartenDatabases) -> None:
+    async with opened(marten_databases) as store:
+        badge = Badge(id=uuid4())
+
+        async def fail(connection: AsyncConnection[Any]) -> None:
+            await connection.execute("select 1 / 0")
+
+        async with store.lightweight_session() as session:
+            session.store(badge)
+            session.add_transaction_participant(fail)
+            with pytest.raises(psycopg.errors.DivisionByZero):
+                await session.save_changes()
+        async with store.query_session() as reader:
+            assert await reader.load(Badge, badge.id) is None
+
+
+@pytest.mark.parametrize("reading", [False, True])
+async def test_a_statement_that_is_interrupted(marten_databases: MartenDatabases, *, reading: bool) -> None:
+    async with opened(marten_databases) as store:
+        badge = Badge(id=uuid4())
+        async with store.lightweight_session() as session:
+            session.store(badge)
+            await session.save_changes()
+        table = sql.Identifier(store.options.schema, "mt_doc_badge")
+
+        async def work() -> None:
+            async with store.lightweight_session() as session:
+                if reading:
+                    await session.load(Badge, badge.id)
+                else:
+                    session.store(Badge(id=badge.id, name="Bob"))
+                    await session.save_changes()
+
+        async with await AsyncConnection.connect(store._conninfo) as blocker:
+            await blocker.execute(sql.SQL("lock table {}").format(table))
+            task = asyncio.create_task(work())
+            await asyncio.sleep(0.3)
+            assert not task.done()
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        # The pool has only one connection, so this is the same, or a new one in its place.
+        async with store.query_session() as reader:
+            assert await reader.load(Badge, badge.id) == badge
+        async with store._pool.connection() as connection:
+            assert not connection.autocommit
+
+
+async def test_a_timeout_still_holds_for_reads(marten_databases: MartenDatabases) -> None:
+    async with opened(marten_databases) as store:
+        badge = Badge(id=uuid4())
+        async with store.lightweight_session() as session:
+            session.store(badge)
+            await session.save_changes()
+        table = sql.Identifier(store.options.schema, "mt_doc_badge")
+        async with await AsyncConnection.connect(store._conninfo) as blocker:
+            await blocker.execute(sql.SQL("lock table {}").format(table))
+            async with store.query_session(options=SessionOptions(timeout=timedelta(milliseconds=100))) as session:
+                with pytest.raises(psycopg.errors.QueryCanceled):
+                    await session.load(Badge, badge.id)

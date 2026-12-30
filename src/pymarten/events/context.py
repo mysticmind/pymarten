@@ -93,6 +93,8 @@ class EventStoreContext:
     """The database and schema in traces and metrics."""
     _lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     _tables: set[str] = field(default_factory=set)
+    append_queries: dict[tuple[str, ...], bytes] = field(default_factory=dict, init=False)
+    """The statement that appends events, by the parameters it has."""
     _tag_types: tuple[object, TagTypes] | None = None
 
     async def prepare(self) -> None:

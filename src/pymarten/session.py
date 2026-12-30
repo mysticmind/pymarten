@@ -338,7 +338,7 @@ class QuerySession:
             sql.Identifier(table.schema, table.mapping.table),
             sql.SQL(" and tenant_id = %(tenant)s" if table.mapping.conjoined else ""),
         )
-        async with self._connection() as connection, connection.cursor(row_factory=dict_row) as cursor:
+        async with self._connection(single=True) as connection, connection.cursor(row_factory=dict_row) as cursor:
             await cursor.execute(query, {"id": table.mapping.id_of(document), "tenant": self._tenant_id})
             row = await cursor.fetchone()
         if row is None:

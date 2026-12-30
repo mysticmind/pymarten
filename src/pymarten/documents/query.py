@@ -179,14 +179,14 @@ class Reader:
         known, ids = self.tracker.find(table.mapping, ids) if self.tracker else ([], ids)
         if not ids:
             return known
-        async with self.connection() as connection, connection.cursor(row_factory=tuple_row) as cursor:
+        async with self.connection(single=True) as connection, connection.cursor(row_factory=tuple_row) as cursor:
             await cursor.execute(*self._loading(table, ids))
             return [*known, *(self.read(table, row) for row in await cursor.fetchall())]
 
     @repeatable
     async def load_json(self, model: type[BaseModel], document_id: DocumentId) -> str | None:
         table = await self.table(model)
-        async with self.connection() as connection, connection.cursor(row_factory=scalar_row) as cursor:
+        async with self.connection(single=True) as connection, connection.cursor(row_factory=scalar_row) as cursor:
             await cursor.execute(*self._loading(table, [document_id]))
             return only_one(await cursor.fetchall(), model.__name__, document_id)
 
@@ -205,14 +205,14 @@ class Reader:
             sql.Identifier(table.schema, table.mapping.table),
             sql.SQL(" and tenant_id = %(tenant)s" if table.mapping.conjoined else ""),
         )
-        async with self.connection() as connection, connection.cursor(row_factory=scalar_row) as cursor:
+        async with self.connection(single=True) as connection, connection.cursor(row_factory=scalar_row) as cursor:
             await cursor.execute(query, {"ids": list(ids), "tenant": self.tenant_id})
             return set(await cursor.fetchall())
 
     @repeatable
     async def exists(self, model: type[BaseModel], document_id: DocumentId) -> bool:
         load, values = self._loading(await self.table(model), [document_id])
-        async with self.connection() as connection, connection.cursor(row_factory=scalar_row) as cursor:
+        async with self.connection(single=True) as connection, connection.cursor(row_factory=scalar_row) as cursor:
             await cursor.execute(sql.SQL("select exists({})").format(load), values)
             return bool(await cursor.fetchone())
 
@@ -236,7 +236,10 @@ class Reader:
         self, statement: sa.ClauseElement, contents: Contents, settings: sa.ClauseElement | None = None
     ) -> list[tuple[Any, ...]]:
         query, values = self.compile(statement, contents)
-        async with self.connection() as connection, connection.cursor(row_factory=tuple_row) as cursor:
+        async with (
+            self.connection(single=settings is None) as connection,
+            connection.cursor(row_factory=tuple_row) as cursor,
+        ):
             if settings is not None:
                 await cursor.execute(*self.compile(settings, contents))
             await cursor.execute(query, values)
