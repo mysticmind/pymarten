@@ -1,6 +1,6 @@
 # Indexing Documents
 
-An index on fields makes conditions on them fast. PyMarten indexes the values inside the JSON:
+An index on fields makes conditions on them fast. PyMarten indexes the values inside the [`jsonb`](../jsonb):
 
 snippet: sample_indexes
 

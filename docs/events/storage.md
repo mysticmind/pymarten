@@ -4,7 +4,7 @@ All tables are those of .NET Marten. The most important ones:
 
 | Table | What it holds |
 |---|---|
-| `mt_events` | The events, with their data as JSON |
+| `mt_events` | The events, with their data as [`jsonb`](/documents/jsonb) |
 | `mt_streams` | One row for each stream, with its version |
 | `mt_event_progression` | How far each async projection and subscription is |
 | `mt_parked_identities` | Documents that a projection has [set aside](./projections/failures) |

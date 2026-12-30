@@ -30,7 +30,7 @@ export default defineConfig({
   lang: 'en-US',
   title: 'PyMarten',
   titleTemplate: ':title | PyMarten',
-  description: 'Document database and event store for Python, on PostgreSQL',
+  description: 'Document database and event store for Python, built on PostgreSQL JSONB',
   cleanUrls: true,
   srcExclude: ['design.md', 'progress.md'],
 
@@ -92,6 +92,7 @@ export default defineConfig({
         collapsed: true,
         items: [
           { text: 'PyMarten as Document DB', link: '/documents/' },
+          { text: 'Built on JSONB', link: '/documents/jsonb' },
           { text: 'Document Identity', link: '/documents/identity' },
           { text: 'Opening Sessions', link: '/documents/sessions' },
           { text: 'Storing Documents', link: '/documents/storing' },

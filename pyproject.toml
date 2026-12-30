@@ -5,12 +5,12 @@ build-backend = "hatchling.build"
 [project]
 name = "pymarten"
 version = "0.1.0a4"
-description = "Marten for Python: a document database and event store on PostgreSQL"
+description = "Marten for Python: a document database and event store on PostgreSQL JSONB"
 dynamic = ["readme"]
 license = "MIT"
 license-files = ["LICENSE"]
 authors = [{ name = "Babu Annamalai" }]
-keywords = ["postgresql", "document-database", "event-store", "event-sourcing", "pydantic", "marten"]
+keywords = ["postgresql", "jsonb", "document-database", "event-store", "event-sourcing", "pydantic", "marten"]
 requires-python = ">=3.14"
 dependencies = [
     "opentelemetry-api>=1.30",

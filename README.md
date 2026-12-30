@@ -5,8 +5,8 @@
 [![PyPI](https://img.shields.io/pypi/v/pymarten?color=3776ab)](https://pypi.org/project/pymarten/)
 [![Tests](https://github.com/mysticmind/pymarten/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/mysticmind/pymarten/actions/workflows/tests.yml)
 
-[Marten](https://martendb.io) for Python: a document database and event store on PostgreSQL. It uses the same tables and
-JSON as .NET Marten 10.7, so both can work on one database.
+[Marten](https://martendb.io) for Python: a document database and event store, built on PostgreSQL's `jsonb`. It uses the
+same tables and JSON as .NET Marten 10.7, so both can work on one database.
 
 **Documentation:** [mysticmind.github.io/pymarten](https://mysticmind.github.io/pymarten/)
 
@@ -19,6 +19,21 @@ Needs Python 3.14 and PostgreSQL.
 ```sh
 uv add pymarten "psycopg[binary]"
 ```
+
+## Built on JSONB
+
+Documents and events are stored as `jsonb`, the binary JSON of PostgreSQL. The database can look inside and index what it
+finds, so you get the freedom of documents with the transactions, joins and backups of PostgreSQL:
+
+| You write | PostgreSQL runs |
+|---|---|
+| `session.store(customer)` | One row, with the whole model as `jsonb` |
+| `c.city == "Berlin"` | `data ->> 'City' = 'Berlin'` |
+| `col(c.tags).contains("vip")` | `data @> '{"Tags": ["vip"]}'` |
+| `Index("city")`, `GinIndex("tags")` | Indexes on the values inside the JSON |
+
+There is no mapping to write, and a new field with a default needs no migration.
+[More about JSONB](https://mysticmind.github.io/pymarten/documents/jsonb)
 
 ## Quick start
 
@@ -130,7 +145,7 @@ The guide is in [docs](docs/index.md). Its samples are tests in [tests/samples](
 |---|---|
 | [Getting started](docs/getting-started.md) | The first steps |
 | [A web service with FastAPI](docs/tutorials/fastapi.md) | A complete [sample](examples/orders), with documents, events and tests |
-| [Document database](docs/documents/index.md) | Storing, [querying](docs/documents/querying/index.md) and indexing Pydantic models |
+| [Document database](docs/documents/index.md) | [JSONB](docs/documents/jsonb.md), storing, [querying](docs/documents/querying/index.md) and indexing Pydantic models |
 | [Event store](docs/events/index.md) | [Deciders](docs/events/deciders.md), streams, [several streams at once](docs/events/dcb.md) |
 | [Projections](docs/events/projections/index.md) | Documents and tables from events, and the [daemon](docs/events/projections/async-daemon.md) |
 | [Multi-tenancy](docs/configuration/multitenancy.md) | Shared tables, partitions or databases |

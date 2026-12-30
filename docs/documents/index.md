@@ -1,6 +1,6 @@
 # PyMarten as Document DB
 
-A document is a Pydantic model with an `id`. PyMarten stores it as JSON in a table for its type, and creates that when it is first
+A document is a Pydantic model with an `id`. PyMarten stores it as [`jsonb`](./jsonb) in a table for its type, and creates that when it is first
 needed.
 
 snippet: sample_document

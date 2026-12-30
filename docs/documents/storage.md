@@ -1,6 +1,6 @@
 # Database Storage
 
-Each document type has a table such as `mt_doc_customer`, with the id, the JSON in the column `data`, and columns for
+Each document type has a table such as `mt_doc_customer`, with the id, the document in the [`jsonb`](./jsonb) column `data`, and columns for
 [metadata](./metadata), [duplicated fields](./indexing/duplicated-fields) and the like. All of it
 is the same as in .NET.
 

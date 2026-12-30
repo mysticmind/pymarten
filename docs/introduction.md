@@ -1,8 +1,10 @@
 # What is PyMarten?
 
-PyMarten is a Python library that makes PostgreSQL a [document database](/documents/) and an [event store](/events/). It is a
-port of [Marten](https://martendb.io) for .NET, and reads and writes the same tables, so applications in both languages can
-[share a database](/sharing-with-dotnet).
+PyMarten is a Python library that makes PostgreSQL a [document database](/documents/) and an [event store](/events/). It
+stores both as [`jsonb`](/documents/jsonb), the binary JSON of PostgreSQL, which can be searched and indexed.
+
+It is a port of [Marten](https://martendb.io) for .NET, and reads and writes the same tables, so applications in both
+languages can [share a database](/sharing-with-dotnet).
 
 Your documents and events are plain [Pydantic](https://docs.pydantic.dev) models. There is no base class to derive from, no
 code to generate, and no mapping to write before you can start.
@@ -16,7 +18,7 @@ PyMarten is in development, and ready to try out. Do not use it on production da
 
 | Feature | What it does |
 |---|---|
-| [Document storage](/documents/) | Stores models as JSON. The tables are created and updated for you |
+| [Document storage](/documents/) | Stores models as [JSONB](/documents/jsonb). The tables are created and updated for you |
 | [Queries](/documents/querying/) | Conditions on the fields of your models, joins, grouping, paging, or your own SQL |
 | [Searching](/documents/full-text) | Full text, [vectors](/documents/pgvector) and [places](/documents/postgis) |
 | [Event store](/events/) | Appends events to streams, and checks that nobody else has changed them |

@@ -4,7 +4,7 @@ layout: home
 hero:
   name: PyMarten
   text: Document database and event store for Python
-  tagline: Pydantic models in, PostgreSQL underneath. Shares its databases with .NET Marten.
+  tagline: Pydantic models in, PostgreSQL JSONB underneath. Shares its databases with .NET Marten.
   image:
     src: /logo.svg
     alt: Nilgiri Marten, the logo of PyMarten
@@ -21,7 +21,7 @@ hero:
 
 features:
   - title: Document database
-    details: Store Pydantic models as JSON, and query them in the style of SQLAlchemy, with full text, vector and spatial search.
+    details: Store Pydantic models as JSONB, and query and index what is inside, in the style of SQLAlchemy, with full text, vector and spatial search.
     link: /documents/
   - title: Event store
     details: Write your rules as deciders, two pure functions that need no database to test. PyMarten does the rest.
