@@ -65,13 +65,20 @@ class ShardCountError(ConfigurationError):
 
 
 class RebuildIncompleteError(MartenError):
-    """A rebuild by .NET Marten has not finished, so some documents have events that others lack."""
+    """A rebuild by identity has not finished, here or in .NET, so some documents have events that others lack."""
 
     def __init__(self, name: str) -> None:
         super().__init__(
-            f"a rebuild of {name} was started by .NET Marten and has not finished, so its documents are incomplete."
-            " Let .NET resume it, or rebuild the projection here"
+            f"a rebuild of {name} was started and has not finished, so its documents are incomplete. Resume it,"
+            " or rebuild the projection anew"
         )
+
+
+class RebuildReplacedError(MartenError):
+    """Somebody else has started a rebuild anew, abandoned it, or brought it to its end."""
+
+    def __init__(self, name: str) -> None:
+        super().__init__(f"the rebuild of {name} was finished, abandoned or started anew by somebody else")
 
 
 class SchemaMismatchError(MartenError):

@@ -2,7 +2,7 @@
 
 from dataclasses import replace
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import psycopg
 import pytest
@@ -11,8 +11,11 @@ from pydantic import BaseModel
 
 from pymarten import (
     AutoCreate,
+    DaemonOptions,
     DocumentStore,
     RebuildIncompleteError,
+    RebuildState,
+    RebuildStrategy,
     ShardCountError,
     SnapshotLifecycle,
     StoreOptions,
@@ -25,6 +28,8 @@ from tests.compat.conftest import new_stream_id
 from tests.compat.test_inline_projections import OrderShipped
 from tests.database import MartenDatabases
 
+BROKEN: set[object] = set()
+
 
 class SlicedParcel(BaseModel):
     id: UUID
@@ -32,6 +37,8 @@ class SlicedParcel(BaseModel):
 
     @applies
     def on_shipped(self, event: OrderShipped) -> None:
+        if self.id in BROKEN:
+            raise ValueError("no such carrier")
         self.carriers.append(event.carrier)
 
 
@@ -137,7 +144,7 @@ async def test_neither_goes_on_with_another_number(
             assert (await session.load(SlicedParcel, stream)) == SlicedParcel(id=stream, carriers=["a", "b"])  # type: ignore[arg-type]
 
 
-@pytest.mark.parametrize("end", ["resume", "abandon", "python"])
+@pytest.mark.parametrize("end", ["resume", "abandon", "python", "python resumes", "python abandons"])
 async def test_an_interrupted_rebuild_of_dotnet_is_noticed(
     dotnet_marten: DotnetMarten, marten_databases: MartenDatabases, end: str
 ) -> None:
@@ -172,9 +179,16 @@ async def test_an_interrupted_rebuild_of_dotnet_is_noticed(
         if end == "python":
             await running.rebuild(SlicedParcel)
             assert fetch(conninfo, f"{left} union all select count(*) from mt_rebuild_plan") == [0, 0]  # noqa: S608
+        elif end == "python resumes":
+            await running.resume_rebuild(SlicedParcel)
+            [plan] = await running.rebuild_plans(SlicedParcel)
+            assert (plan.state, plan.total, plan.completed) == (RebuildState.COMPLETED, 150, 150)
+        elif end == "python abandons":
+            await running.abandon_rebuild(SlicedParcel)
+            assert fetch(conninfo, left) == [0]
         else:
             dotnet_marten("ranges", conninfo, options, start=end, **common)
-        if end == "abandon":
+        if end in ("abandon", "python abandons"):
             with pytest.raises(RebuildIncompleteError):
                 await running.catch_up()
             await running.rebuild(SlicedParcel)
@@ -184,3 +198,44 @@ async def test_an_interrupted_rebuild_of_dotnet_is_noticed(
         async with store.query_session() as reader:
             parcels = {parcel.id: parcel.carriers for parcel in await reader.query(SlicedParcel).to_list()}
         assert parcels == {streams[0]: ["poison", "a", "c"]} | {stream: ["a", "b", "c"] for stream in streams[1:]}
+
+
+@pytest.mark.parametrize("end", ["resume", "abandon"])
+async def test_dotnet_ends_an_interrupted_rebuild(
+    dotnet_marten: DotnetMarten, marten_databases: MartenDatabases, end: str
+) -> None:
+    options = StoreOptions(auto_create=AutoCreate.CREATE_OR_UPDATE)
+    conninfo = marten_databases.new(options)
+    common: dict[str, Any] = {"number": 1, "timeoutSeconds": 20}
+    async with DocumentStore(conninfo, options) as store:
+        store.projections.snapshot(SlicedParcel, SnapshotLifecycle.ASYNC, rebuild_strategy=RebuildStrategy.BY_IDENTITY)
+        streams = [uuid4() for _ in range(150)]
+
+        async def ship(carrier: str) -> None:
+            async with store.lightweight_session() as session:
+                for stream in streams:
+                    session.events.append(stream, OrderShipped(carrier=carrier))
+                await session.save_changes()
+
+        await ship("a")
+        daemon = store.projection_daemon(DaemonOptions(park_failures=False))
+        BROKEN.add(streams[0])  # The oldest one comes last.
+        try:
+            with pytest.raises(ValueError, match="no such carrier"):
+                await daemon.rebuild(SlicedParcel)
+        finally:
+            BROKEN.clear()
+        assert fetch(conninfo, "select count(*) from mt_rebuild_queue") == [50]
+        await ship("b")
+        dotnet_marten("ranges", conninfo, options, start=end, **common)
+        [plan] = await daemon.rebuild_plans(SlicedParcel)
+        if end == "resume":
+            assert (plan.state, plan.completed, plan.ceiling) == (RebuildState.COMPLETED, 150, 150)
+        else:
+            with pytest.raises(RebuildIncompleteError):
+                await daemon.catch_up()
+            await daemon.rebuild(SlicedParcel)
+        dotnet_marten("ranges", conninfo, options, start="run", **common)
+        async with store.query_session() as reader:
+            parcels = {parcel.id: parcel.carriers for parcel in await reader.query(SlicedParcel).to_list()}
+        assert parcels == {stream: ["a", "b"] for stream in streams}

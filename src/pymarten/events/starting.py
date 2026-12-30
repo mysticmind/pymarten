@@ -83,3 +83,16 @@ class StartFrom:
 
 
 FROM_BEGINNING = StartFrom.beginning()
+
+
+class RebuildStrategy(Enum):
+    """In which order `ProjectionDaemon.rebuild` goes through the events of a projection."""
+
+    BY_SEQUENCE = auto()
+    """As they were appended, in one transaction. Others see the old documents until it is done."""
+    BY_IDENTITY = auto()
+    """One document after the other, starting with those that changed last.
+
+    Each is written only once, which is faster for documents with many events. A rebuild that is interrupted can go
+    on later. But the old documents are deleted first, and until it is done, some are missing.
+    """

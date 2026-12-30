@@ -7,7 +7,7 @@ from typing import NamedTuple, Protocol
 import sqlalchemy as sa
 from pydantic import BaseModel
 
-from pymarten.events.starting import StartFrom
+from pymarten.events.starting import RebuildStrategy, StartFrom
 
 
 class Projection:
@@ -39,6 +39,11 @@ class Projection:
     Processes with `DaemonMode.HOT_COLD` can then share the work. This is for async projections whose documents have the
     ids of their streams. Rebuild the projection when you change this.
     """
+
+    rebuild_strategy: RebuildStrategy = RebuildStrategy.BY_SEQUENCE
+    """How to rebuild the projection. `BY_IDENTITY` needs an async one whose documents belong to streams or tags."""
+    rebuild_page_size: int = 100
+    """How many documents such a rebuild builds at once. All of their events are in memory."""
 
     schema_objects: Sequence[sa.Table | str] = ()
     """Tables and other things that this projection needs for SQL of its own, as in `StoreOptions.schema_objects`."""

@@ -35,6 +35,8 @@ from pymarten import (
     ProjectionDeleted,
     ProjectionLifecycle,
     QuerySession,
+    RebuildState,
+    RebuildStrategy,
     References,
     SingleStreamProjection,
     SnapshotLifecycle,
@@ -49,6 +51,7 @@ from pymarten import (
     fields,
     projects,
 )
+from pymarten.events.identity_rebuild import RebuildQueue
 from pymarten.testing import ProjectionScenario, StubEventStream
 from tests.database import MartenDatabases
 
@@ -746,6 +749,49 @@ async def test_daemon(dsn: str, options: StoreOptions) -> None:
         if preview.would_advance:
             await store.advance_high_water_mark_to_latest(expected=preview.mark)
         # endregion
+
+
+class TripTotals(BaseModel):
+    id: UUID
+    miles: int = 0
+
+
+# region sample_rebuild_by_identity
+class TripTotalsProjection(SingleStreamProjection[TripTotals]):
+    rebuild_strategy = RebuildStrategy.BY_IDENTITY
+    rebuild_page_size = 500
+
+    @applies
+    def on_travelled(self, event: Travelled, totals: TripTotals) -> None:
+        totals.miles += event.miles
+
+
+# endregion
+
+
+async def test_rebuilding_by_identity(dsn: str, options: StoreOptions, monkeypatch: pytest.MonkeyPatch) -> None:
+    store = DocumentStore(dsn, options)
+    store.projections.add(TripTotalsProjection(), ProjectionLifecycle.ASYNC)
+    async with store, store.lightweight_session() as session:
+        trip_id = session.events.start_stream(None, Travelled(state="Texas", miles=100))
+        await session.save_changes()
+        daemon = store.projection_daemon(DaemonOptions(park_failures=False))
+        with monkeypatch.context() as patch:
+            patch.setattr(RebuildQueue, "complete", None)
+            with pytest.raises(TypeError):
+                await daemon.rebuild(TripTotalsProjection)
+        # region sample_resume_rebuild
+        for plan in await daemon.rebuild_plans(TripTotalsProjection):
+            print(plan.state, plan.completed, plan.failed, plan.total)
+
+        await daemon.resume_rebuild(TripTotalsProjection)  # the rest, up to the last event at its start
+        await daemon.abandon_rebuild(TripTotalsProjection)  # or delete what it has built
+        await daemon.rebuild(TripTotalsProjection)  # or start anew
+        # endregion
+        assert plan.state is RebuildState.REBUILDING
+        totals = await session.load(TripTotals, trip_id)
+        assert totals is not None
+        assert totals.miles == 100
 
 
 def test_shard_count(options: StoreOptions) -> None:

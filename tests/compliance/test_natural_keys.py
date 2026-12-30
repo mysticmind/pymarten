@@ -905,7 +905,7 @@ class WithoutKey(BaseModel):
         (TwoSources, "two sources"),
         (WrongResult, "must return a OrderNumber"),
         (CannotBeEmpty, "customer of the aggregate have no default"),
-        (Unfinished, "must be marked with an object"),
+        (Unfinished, r"write NaturalKey\(\) instead"),
         (Plain, "has no natural key"),
     ],
 )

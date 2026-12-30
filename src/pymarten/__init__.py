@@ -57,6 +57,7 @@ from pymarten.errors import (
     ProjectionRunningElsewhereError,
     ProjectionsBehindError,
     RebuildIncompleteError,
+    RebuildReplacedError,
     SchemaMigrationError,
     SchemaMismatchError,
     SerializationError,
@@ -83,6 +84,7 @@ from pymarten.events.explicit import ActionType
 from pymarten.events.expressions import has_tag
 from pymarten.events.flat_tables import FlatTableProjection, RowChanges
 from pymarten.events.high_water import AdvanceOutcome, HighWaterAdvance, HighWaterPreview
+from pymarten.events.identity_rebuild import RebuildPlan, RebuildState
 from pymarten.events.insight import AggregateStreamStats, EventStoreUsage, ProjectionUsage, StreamLength
 from pymarten.events.model import (
     Archived,
@@ -122,7 +124,7 @@ from pymarten.events.projections import (
 from pymarten.events.query import EventQuery, StreamQuery
 from pymarten.events.rewriting import RewriteCursor, RewriteProgress
 from pymarten.events.side_effects import EventSlice, MessageBatch, MessageMetadata, MessageOutbox
-from pymarten.events.starting import StartFrom
+from pymarten.events.starting import RebuildStrategy, StartFrom
 from pymarten.events.stepping import AggregateStep
 from pymarten.events.subscriptions import DeadLetterEvent, EventRange, Subscription, SubscriptionController
 from pymarten.events.tags import EventTag, TagQuery, TagType
@@ -307,6 +309,10 @@ __all__ = [
     "QuerySession",
     "RangePartitions",
     "RebuildIncompleteError",
+    "RebuildPlan",
+    "RebuildReplacedError",
+    "RebuildState",
+    "RebuildStrategy",
     "RecentlyUsedAggregates",
     "References",
     "RewriteCursor",

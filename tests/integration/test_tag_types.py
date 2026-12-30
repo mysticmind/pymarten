@@ -228,3 +228,12 @@ async def test_cleaning_deletes_tags(database: Database) -> None:
         await store.clean.completely_remove_all()
         await pack(store, parcel)
         assert await exists(store, parcel)
+
+
+async def test_a_marker_needs_brackets(database: Database) -> None:
+    class Labelled(BaseModel):
+        depot: Annotated[DepotCode, EventTag]
+
+    async with database.store() as store, store.lightweight_session() as session:
+        with pytest.raises(ConfigurationError, match=r"write EventTag\(\) instead"):
+            session.events.append(uuid4(), Labelled(depot=DepotCode("north")))

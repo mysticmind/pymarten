@@ -30,7 +30,7 @@ from pymarten.events.registry import EventRegistry
 from pymarten.events.shards import check_shard_count
 from pymarten.events.side_effects import EventSlice
 from pymarten.events.signatures import event_option, signature_of
-from pymarten.events.starting import FROM_BEGINNING, StartFrom, StartKind
+from pymarten.events.starting import FROM_BEGINNING, RebuildStrategy, StartFrom, StartKind
 from pymarten.events.subscriptions import Subscription
 from pymarten.naming import aggregate_alias
 from pymarten.options import StoreOptions, StreamIdentity
@@ -689,6 +689,8 @@ class AggregateSource[T: BaseModel]:
     batch_size: int | None = None
     schema_objects: Sequence[sa.Table | str] = ()
     shard_count: int = 1
+    rebuild_strategy: RebuildStrategy = RebuildStrategy.BY_SEQUENCE
+    rebuild_page_size: int = 100
 
     @property
     def event_types(self) -> list[type]:
@@ -823,6 +825,7 @@ class ProjectionRegistry:
         include_archived_events: bool = False,
         batch_size: int | None = None,
         shard_count: int = 1,
+        rebuild_strategy: RebuildStrategy = RebuildStrategy.BY_SEQUENCE,
         is_global: bool = False,
     ) -> None:
         """Keep an aggregate as a document, which can be loaded and queried like any other.
@@ -840,7 +843,7 @@ class ProjectionRegistry:
         If it is async, `start_from` says which events are the first, and `include_archived_events` whether it also
         handles those of streams that have been archived in the meantime. `batch_size` is the most events in one
         transaction, if not as many as `DaemonOptions.batch_size` says. `shard_count` lets several processes share the
-        work; see `Projection.shard_count`.
+        work; see `Projection.shard_count`. `rebuild_strategy` says how `ProjectionDaemon.rebuild` works.
 
         In a multi-tenant store, `is_global` lets all tenants share the streams and documents of this aggregate. See
         `add`.
@@ -854,6 +857,7 @@ class ProjectionRegistry:
             archived=include_archived_events,
             batch_size=batch_size,
             shard_count=shard_count,
+            rebuild_strategy=rebuild_strategy,
             is_global=is_global,
         )
         self._schedule(source, lifecycle)
@@ -911,6 +915,7 @@ class ProjectionRegistry:
         archived: bool = False,
         batch_size: int | None = None,
         shard_count: int = 1,
+        rebuild_strategy: RebuildStrategy = RebuildStrategy.BY_SEQUENCE,
         is_global: bool = False,
     ) -> AggregateSource[Any]:
         """Register an aggregate, without deciding what runs it."""
@@ -932,6 +937,7 @@ class ProjectionRegistry:
             is_global=is_global,
             batch_size=check_batch_size(aggregate.__name__, batch_size),
             shard_count=shard_count,
+            rebuild_strategy=rebuild_strategy,
         )
         self._check_shard_count(source, lifecycle)
         return self._add_aggregate(source, None, synthetic=False)
@@ -948,6 +954,8 @@ class ProjectionRegistry:
         """Register a projection, without deciding what runs it. Only some can receive synthetic events."""
         _check_version(projection.name, version)
         check_batch_size(projection.name, projection.batch_size)
+        if projection.rebuild_page_size < 1:
+            raise ConfigurationError(f"the rebuild_page_size of {projection.name} must be at least 1")
         if is_global and not isinstance(projection, SingleStreamProjection):
             raise ConfigurationError(f"{projection.name} cannot be global; only a SingleStreamProjection can")
         if not isinstance(projection, SingleStreamProjection | MultiStreamProjection) and projection.shard_count != 1:
@@ -1003,6 +1011,8 @@ class ProjectionRegistry:
                     schema_objects=projection.schema_objects,
                     batch_size=projection.batch_size,
                     shard_count=projection.shard_count,
+                    rebuild_strategy=projection.rebuild_strategy,
+                    rebuild_page_size=projection.rebuild_page_size,
                 )
                 self._check_shard_count(source, lifecycle)
                 return self._add_aggregate(source, projection, synthetic=synthetic and grouping is not None)

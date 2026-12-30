@@ -39,8 +39,8 @@ The daemons of both record progress and take locks in the same way, so either ca
 under the same `name`. Run it in mode `HOT_COLD` on both sides.
 
 .NET Marten 10.8 can rebuild a projection by identity, and go on later if that was interrupted. Until then, its documents are
-incomplete, so daemons in Python refuse to run it with `RebuildIncompleteError`. Let .NET resume the rebuild, or rebuild the
-projection with Python.
+incomplete, so daemons in Python refuse to run it with `RebuildIncompleteError`. Either side can
+[resume the rebuild](/events/projections/rebuilding#by-identity), or start it anew.
 
 A position from `session.last_appended_position` can go to a .NET service in a header, which can then
 [wait for its projections](/events/projections/waiting), and back.

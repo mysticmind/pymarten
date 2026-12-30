@@ -17,7 +17,7 @@ So until there is a `1.0`, stay within one minor version:
 dependencies = ["pymarten>=0.1.0,<0.2"]
 ```
 
-With an alpha, name the exact version, such as `pymarten==0.1.0a5`.
+With an alpha, name the exact version, such as `pymarten==0.1.0a6`.
 
 ## The public API
 
@@ -36,4 +36,7 @@ After an update, the database can need a [migration](/schema/migrations). `pymar
 
 ## Python, PostgreSQL and .NET Marten
 
-PyMarten needs Python 3.14 or later. It is tested with Marten 10.8. A new minor version can need a later Python.
+PyMarten needs Python 3.14 or later. A new minor version can need a later Python.
+
+It follows .NET Marten 10.8, which is not final yet, and is tested with `10.8.0-alpha.3`. If you share a database with
+.NET Marten 10.7, stay with `pymarten==0.1.0a5`.

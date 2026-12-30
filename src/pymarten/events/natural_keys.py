@@ -182,8 +182,6 @@ def read_natural_keys(
     methods = list(_marked_methods(model, projection))
     for name, info in model.model_fields.items():
         for marker in markers(info.annotation, info.metadata):
-            if marker is NaturalKey or marker is MappedNaturalKey:
-                raise ConfigurationError(f"{model.__name__}.{name} must be marked with an object: {marker.__name__}(…)")
             if not isinstance(marker, NaturalKey | MappedNaturalKey):
                 continue
             key_type = _key_type(model, name)

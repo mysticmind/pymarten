@@ -133,7 +133,6 @@ ported = [
 
 # Tests that Marten 10.8 added to ported suites. Remove each one once it has a counterpart.
 pending = [
-    "ShardCountCompliance.a_rebuild_by_identity_falls_back_to_by_sequence_and_says_why",
     "AggregateWriteCacheCompliance.each_hop_of_a_chain_starts_from_the_hop_before",
     "AggregateWriteCacheCompliance.a_cache_hit_is_folded_onto_the_cached_aggregate",
     "AggregateWriteCacheCompliance.a_cache_ahead_of_the_stream_is_not_used",
@@ -678,6 +677,7 @@ ordering_by_a_time_span_total_is_refused = "SQLAlchemy has a translation for eve
 
 events_appended_without_registration_read_back_in_a_store_that_never_saw_them = "Python has no type names to look up; every event type is registered"
 string_keyed_events_appended_without_registration_read_back_in_a_store_that_never_saw_them = "Python has no type names to look up; every event type is registered"
+a_failing_event_is_skipped_when_the_rebuild_skips = "Events that fail are not skipped, but their documents are parked"
 an_unreadable_event_under_the_skip_policy_is_dead_lettered_and_the_shard_carries_on = "Skipping is how Marten 9 did it; Marten 10 parks the document"
 
 the_document_only_form_is_the_scored_form_in_the_same_order = "vector_search always returns matches with their distance"

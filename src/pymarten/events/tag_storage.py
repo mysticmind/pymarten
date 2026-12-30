@@ -218,7 +218,7 @@ class TagStore:
                 sql.SQL("select {}, seq_id, {}, {} from {} where {}").format(
                     sql.SQL(tenant),
                     sql.Literal(tag_type.suffix),
-                    _text("value", tag_type),
+                    text_in_sql("value", tag_type),
                     self._context.table(tag_type.table),
                     sql.SQL(own),
                 )
@@ -258,7 +258,7 @@ class TagStore:
         source = sql.SQL("{} t join {} e on e.seq_id = t.seq_id{}").format(
             self._context.table(tag_type.table), events, self._joined("e", "t")
         )
-        text = _text("t.value", tag_type)
+        text = text_in_sql("t.value", tag_type)
         if self._hstore:
             source = sql.SQL("{} e cross join lateral (select e.tags -> {} as value) t").format(events, name)
             text, kind = sql.SQL("t.value"), sql.SQL("text")
@@ -543,7 +543,7 @@ class TagStore:
                     " where e.stream_id = %(stream)s{}"
                 ).format(
                     sql.Literal(tag_type.suffix),
-                    _text("t.value", tag_type),
+                    text_in_sql("t.value", tag_type),
                     self._context.table(tag_type.table),
                     self._context.table("mt_events"),
                     self._joined("e", "t"),
@@ -645,7 +645,7 @@ def is_refusal(error: BaseException) -> bool:
     return isinstance(error, InvalidTextRepresentation) and _REFUSED in str(error)
 
 
-def _text(column: str, tag_type: TagType) -> sql.SQL:
+def text_in_sql(column: str, tag_type: TagType) -> sql.SQL:
     """The value of a tag in the form of `text_of`, whatever date format the connection has."""
     return sql.SQL(f"to_char({column}, 'YYYY-MM-DD')" if tag_type.column_type == "date" else f"{column}::text")
 

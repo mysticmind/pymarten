@@ -19,11 +19,13 @@ from pydantic import BaseModel, RootModel
 
 from pymarten import (
     AutoCreate,
+    DaemonOptions,
     DatabaseTable,
     DocumentStore,
     Event,
     MultiDatabaseStore,
     NewEvent,
+    RebuildStrategy,
     SingleServer,
     SnapshotLifecycle,
     StaticDatabases,
@@ -320,6 +322,45 @@ async def test_rebuilding(filled: Commands) -> None:
     code, _, error = await filled("projections", "rebuild", "-p", "Nope")
     assert code == 1
     assert "Nope" in error
+
+
+async def test_a_rebuild_that_was_interrupted(filled: Commands) -> None:
+    broken = {"yes"}
+
+    class Checked(BaseModel):
+        id: UUID
+        count: int = 0
+
+        @applies
+        def on_loaded(self, _: Loaded) -> None:
+            if broken:
+                raise ValueError("broken")
+            self.count += 1
+
+    def store() -> DocumentStore:
+        opened = filled.store()
+        opened.projections.snapshot(Checked, SnapshotLifecycle.ASYNC, rebuild_strategy=RebuildStrategy.BY_IDENTITY)
+        return opened
+
+    async def execute(*arguments: str) -> tuple[int, str, str]:
+        return await filled("projections", "rebuild", *arguments, store=store)
+
+    assert (await filled("db-apply", store=store))[0] == 0
+    assert "need --projection" in (await execute("--resume"))[2]
+    assert "no rebuild of Checked that could go on" in (await execute("-p", "Checked", "--resume"))[2]
+    async with store() as opened:
+        await opened.advance_high_water_mark_to_latest()
+        with pytest.raises(ValueError, match="broken"):
+            await opened.projection_daemon(DaemonOptions(park_failures=False)).rebuild(Checked)
+    broken.clear()
+    code, output, _ = await execute("-p", "Checked", "--resume")
+    assert (code, output.startswith("Main: finished the rebuild of Checked in ")) == (0, True)
+    async with store() as opened, opened.query_session() as session:
+        assert await session.query(Checked).count() == 2
+    code, output, _ = await execute("-p", "Checked", "--abandon")
+    assert (code, output.startswith("Main: abandoned the rebuild of Checked in ")) == (0, True)
+    async with store() as opened, opened.query_session() as session:
+        assert await session.query(Checked).count() == 2  # It was complete, so there was nothing to give up.
 
 
 async def test_floors(filled: Commands) -> None:

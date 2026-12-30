@@ -77,7 +77,8 @@ PAGES = {
     "daemon": Page(
         "Daemon and subscriptions",
         "Running projections in the background, and following how far they are.",
-        "ProjectionDaemon DaemonOptions DaemonMode StartFrom Subscription SubscriptionController SubscriptionSession"
+        "ProjectionDaemon DaemonOptions DaemonMode StartFrom RebuildStrategy RebuildPlan RebuildState"
+        " Subscription SubscriptionController SubscriptionSession"
         " EventRange DeadLetterEvent ParkedIdentity ParkedResult ParkedOutcome ShardState ProjectionStatus"
         " ProjectionProgress ProjectionFailure ProjectionWait WaitOutcome EventPosition EventSpan ScanProgress"
         " HighWaterPreview HighWaterAdvance AdvanceOutcome LateEventDetection",

@@ -3,14 +3,30 @@
 What has changed for users of PyMarten. [Versions and Changes](https://mysticmind.github.io/pymarten/versions) says what
 can change from one version to the next.
 
-## Unreleased
+## 0.1.0a6 (2026-12-30)
+
+### Added
+
+- A projection can be rebuilt one document after the other with `RebuildStrategy.BY_IDENTITY`. In our
+  benchmark, that takes half as long for streams of 200 events, and as long as before for streams of 10. A rebuild that was interrupted can go on with `resume_rebuild`, here or in .NET.
+  `rebuild_plans` tells how far it is, and `abandon_rebuild` gives it up. The command line has `--resume` and
+  `--abandon` for `projections rebuild`.
+- `shard_count` lets several processes share the work of one async projection. Each shard has its share of the streams,
+  and the processes divide the shards evenly. Daemons of .NET Marten 10.8 can take part. See [Several shards](https://mysticmind.github.io/pymarten/events/projections/async-daemon#several-shards).
+- A daemon refuses to run a projection while a rebuild by identity of .NET Marten 10.8 is unfinished, with
+  `RebuildIncompleteError`. Otherwise it would apply events twice.
+- Patches can change what is under a dictionary key that contains a dot, such as `"north.east"`.
 
 ### Changed
 
-- PyMarten follows .NET Marten 10.8. **Update the schema** of a database that PyMarten or Marten 10.7 has made, with
-  `pymarten db-apply`, or let the store do it with `AutoCreate.CREATE_OR_UPDATE`. Three of the functions for patches are
+- A field that is marked with a class, such as `Annotated[StudentId, EventTag]`, is refused. Before, a marker without
+  brackets had no effect, and the event did not get its tag. Write `EventTag()`.
+
+- PyMarten follows .NET Marten 10.8, which is not final yet; this version is tested with `10.8.0-alpha.3`. If you share
+  a database with .NET Marten 10.7, stay with `0.1.0a5`.
+- **Update the schema** of a database that PyMarten or Marten 10.7 has made, with `pymarten db-apply`, or let the store do it with `AutoCreate.CREATE_OR_UPDATE`. Three of the functions for patches are
   newer. With `TagStorage.HSTORE`, the index of the tags gets another setting, which makes finding new events faster.
-  Nothing is built again. .NET Marten 10.7 would put both back if it updates the schema, so update both sides together.
+  Nothing is built again. .NET Marten 10.7 would put both back if it updates the schema.
 
 ### Faster
 
@@ -22,20 +38,11 @@ can change from one version to the next.
 ### Fixed
 
 - Appending to one stream from several places at once failed with `ConcurrencyError` if the database has
-  `default_transaction_isolation` set to more than `read committed`. Transactions of
-  sessions and projections no longer depend on that setting.
+  `default_transaction_isolation` set to more than `read committed`. Transactions of sessions and projections no longer
+  depend on that setting.
 
 - When a daemon in mode `HOT_COLD` has stopped, others can take over at once. Before, that could take a moment longer,
   until PostgreSQL noticed that its connection was closed.
-
-### New
-
-- `shard_count` lets several processes share the work of one async projection. Each shard has its share of the streams,
-  and the processes divide the shards evenly.
-  Daemons of .NET Marten 10.8 can take part. See [Several shards](https://mysticmind.github.io/pymarten/events/projections/async-daemon#several-shards).
-- A daemon refuses to run a projection while a rebuild by identity of .NET Marten 10.8 is unfinished, with
-  `RebuildIncompleteError`. Otherwise it would apply events twice.
-- Patches can change what is under a dictionary key that contains a dot, such as `"north.east"`.
 
 ## 0.1.0a5 (2026-12-30)
 

@@ -217,6 +217,9 @@ def markers(annotation: Any, metadata: Iterable[Any] = ()) -> list[Any]:  # noqa
     if get_origin(annotation) in (Union, UnionType, Annotated):
         for part in get_args(annotation)[: 1 if get_origin(annotation) is Annotated else None]:
             found += markers(part)
+    for marker in found:
+        if isinstance(marker, type) and marker.__module__.partition(".")[0] == "pymarten":
+            raise ConfigurationError(f"a field is marked with {marker.__name__}; write {marker.__name__}() instead")
     return found
 
 

@@ -6,7 +6,7 @@
 [![Tests](https://github.com/mysticmind/pymarten/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/mysticmind/pymarten/actions/workflows/tests.yml)
 
 [Marten](https://martendb.io) for Python: a document database and event store, built on PostgreSQL's `jsonb`. It uses the
-same tables and JSON as .NET Marten 10.8, so both can work on one database.
+same tables and JSON as .NET Marten 10.8 (tested with its preview `10.8.0-alpha.3`), so both can work on one database.
 
 **Documentation:** [mysticmind.github.io/pymarten](https://mysticmind.github.io/pymarten/)
 

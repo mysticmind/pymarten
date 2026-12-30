@@ -5,7 +5,7 @@ import logging
 import random
 from collections import defaultdict
 from collections.abc import AsyncGenerator, Awaitable, Callable, Coroutine, Sequence
-from contextlib import asynccontextmanager, suppress
+from contextlib import AsyncExitStack, asynccontextmanager, suppress
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from enum import Enum, auto
@@ -39,9 +39,10 @@ from pymarten.events.context import EventStoreContext
 from pymarten.events.document_events import find_events, slice_index_of
 from pymarten.events.flat_tables import TableProjection
 from pymarten.events.high_water import HighWaterDetector, TenantMarks
+from pymarten.events.identity_rebuild import RebuildPage, RebuildPlan, RebuildQueue, RebuildState, why_by_sequence
 from pymarten.events.key_lookup import KeyLookup, open_lookups, with_natural_keys
 from pymarten.events.late_events import LateEventLog, OwedRepair
-from pymarten.events.model import Event
+from pymarten.events.model import Event, blamed_event
 from pymarten.events.natural_keys import LookupKey
 from pymarten.events.notifications import listen
 from pymarten.events.parking import (
@@ -77,7 +78,7 @@ from pymarten.events.shard_layout import ShardLayout, check_no_rebuild, forget_r
 from pymarten.events.shards import SliceRange, name_of_shard, range_of, ranges_of, shard_names
 from pymarten.events.side_effects import SideEffects
 from pymarten.events.slice_index import SliceIndex
-from pymarten.events.starting import StartFrom, StartKind
+from pymarten.events.starting import RebuildStrategy, StartFrom, StartKind
 from pymarten.events.subscriptions import (
     DeadLetterEvent,
     EventRange,
@@ -632,12 +633,25 @@ class ProjectionDaemon:
 
         With `StoreOptions.partition_events_by_tenant`, this can be limited to the documents of one tenant. Nothing
         happens if there is no such tenant.
+
+        A projection with `RebuildStrategy.BY_IDENTITY` is rebuilt in many small transactions instead, which delete the
+        old documents first. If that is interrupted, or an event fails that cannot be parked, nothing runs the
+        projection until `resume_rebuild` or another rebuild.
         """
         runnable = self._context.projections.find(projection)
         if tenant is not None:
             self._check_can_rebuild_one(runnable)
         inline = runnable in self._context.projections.inline
         await self._prepare(runnable)
+        if runnable.rebuild_strategy is RebuildStrategy.BY_IDENTITY:
+            reason = await self._why_by_sequence(runnable)
+            if isinstance(runnable, AggregateSource) and reason is None:
+                async with self._rebuild_of(runnable), self._halting(runnable, tenant), self._connections() as connect:
+                    await self._go_on_by_identity(
+                        connect, runnable, await self._start_by_identity(connect, runnable, tenant)
+                    )
+                return
+            logger.warning("%s is rebuilt by sequence and not by identity, because %s", runnable.name, reason)
         async with (
             self._rebuild_of(runnable),
             self._connections() as connect,
@@ -682,6 +696,158 @@ class ProjectionDaemon:
             if isinstance(runnable, AggregateSource) and runnable.natural_keys.own:
                 await self._rebuild_keys(connection, runnable, runnable.natural_keys.own, tenants)
         self._context.options.aggregate_write_cache.clear()
+
+    async def resume_rebuild(self, projection: str | type, *, tenant: str | None = None) -> None:
+        """Do the rest of a rebuild by identity that was interrupted, here or in .NET, up to where it was to go."""
+        source = self._source_by_identity(projection, tenant)
+        await self._prepare(source)
+        async with self._rebuild_of(source), self._halting(source, tenant), self._connections() as connect:
+            queues = []
+            async with self._transaction(connect) as (_, connection):
+                for each in await self._partitions(connection, tenant):
+                    queue = RebuildQueue(self._context, source, each)
+                    plans = await queue.plans(connection)
+                    if plans and all(plan.state is RebuildState.REBUILDING for plan in plans):
+                        queues.append((queue, plans[0], each))
+            if not queues:
+                raise ConfigurationError(f"there is no rebuild of {source.name} that could go on")
+            await self._go_on_by_identity(connect, source, queues)
+
+    async def abandon_rebuild(self, projection: str | type, *, tenant: str | None = None) -> None:
+        """Give up a rebuild by identity that was interrupted, and delete what it has built.
+
+        The projection stays empty, and nothing runs it, until it is rebuilt.
+        """
+        source = self._source_by_identity(projection, tenant)
+        await self._prepare(source)
+        async with (
+            self._halting(source, tenant),
+            self._connections() as connect,
+            self._transaction(connect) as (_, connection),
+        ):
+            for each in await self._partitions(connection, tenant):
+                queue = RebuildQueue(self._context, source, each)
+                if any(plan.state is not RebuildState.COMPLETED for plan in await queue.plans(connection, lock=True)):
+                    await self._claim(connection, source, each, rebuilds=True)
+                    await self._tear_down(connection, source, each)
+                    await self._parking.clear(connection, source, each)
+                    await self._record(connection, source, 0, each)
+                    await queue.abandon(connection)
+        self._context.options.aggregate_write_cache.clear()
+
+    async def rebuild_plans(self, projection: str | type, *, tenant: str | None = None) -> list[RebuildPlan]:
+        """How far the last rebuild by identity is or was, one for each tenant that has documents.
+
+        Any process can ask, also after the one that did it is gone.
+        """
+        source = self._source_by_identity(projection, tenant)
+        await self._context.prepare()
+        async with self._context.connect() as connection:
+            return [
+                plan
+                for each in await self._partitions(connection, tenant)
+                for plan in await RebuildQueue(self._context, source, each).plans(connection)
+            ]
+
+    def _source_by_identity(self, projection: str | type, tenant: str | None) -> AggregateSource[Any]:
+        source = self._context.projections.find(projection)
+        if tenant is not None:
+            self._check_can_rebuild_one(source)
+        if not isinstance(source, AggregateSource) or why_by_sequence(source) is not None:
+            raise ConfigurationError(f"{source.name} cannot be rebuilt by identity")
+        return source
+
+    async def _partitions(self, connection: AsyncConnection[Any], tenant: str | None) -> list[str | None]:
+        return [each for each in await partitions(self._context, connection) if tenant in (None, each)]
+
+    async def _why_by_sequence(self, source: Runnable) -> str | None:
+        if source in self._context.projections.inline:
+            return "it is inline"
+        async with self._context.connect() as connection:
+            for each in await partitions(self._context, connection):
+                if await read_floor(self._context, connection, source.name, each):
+                    return "it has a floor"
+        return why_by_sequence(source)
+
+    @asynccontextmanager
+    async def _halting(self, source: AggregateSource[Any], tenant: str | None) -> AsyncGenerator[None]:
+        """Let the shards of this process wait. Those of others notice that their progress is gone."""
+        async with AsyncExitStack[None]() as stack:
+            for shard in list(self._shards):
+                if shard.projection is source and tenant in (None, shard.tenant):
+                    await stack.enter_async_context(shard.busy)
+            yield
+
+    async def _start_by_identity(
+        self, connect: _Connections, source: AggregateSource[Any], tenant: str | None
+    ) -> list[tuple[RebuildQueue, RebuildPlan, str | None]]:
+        """Delete everything, and list what is to be built."""
+        queues = []
+        async with self._transaction(connect) as (_, connection):
+            tenants = await self._partitions(connection, tenant)
+            positions = {each: await self._claim(connection, source, each, rebuilds=True) for each in tenants}
+            async with self._watching() as watcher:
+                marks = await self._detect(watcher)
+            if tenants == [None]:
+                await ShardLayout(self._context, source).forget_others(connection)
+            if tenant is None or tenants:
+                await self._tear_down(connection, source, tenant)
+            for each in tenants:
+                await self._parking.clear(connection, source, each)
+                await self._record(connection, source, 0, each)
+                queue = RebuildQueue(self._context, source, each)
+                await queue.fill(connection, max(positions[each], marks.get(each, 0)))
+                queues.append((queue, (await queue.plans(connection))[0], each))
+        return queues
+
+    async def _go_on_by_identity(
+        self,
+        connect: _Connections,
+        source: AggregateSource[Any],
+        queues: list[tuple[RebuildQueue, RebuildPlan, str | None]],
+    ) -> None:
+        for queue, plan, tenant in queues:
+            while await self._build_page(connect, source, queue, plan, tenant):
+                pass
+        self._context.options.aggregate_write_cache.clear()
+
+    async def _build_page(
+        self,
+        connect: _Connections,
+        source: AggregateSource[Any],
+        queue: RebuildQueue,
+        plan: RebuildPlan,
+        tenant: str | None,
+    ) -> bool:
+        """Build the next documents, or note that there are none. Returns whether there were some."""
+        page: RebuildPage | None = None
+        try:
+            async with self._transaction(connect) as (held, connection):
+                if tenant is not None:
+                    await hold_tenant(connection, self._context.options, tenant)
+                page = await queue.next_page(connection, plan.started_at, source.rebuild_page_size)
+                if page is None:
+                    await self._claim(connection, source, tenant, rebuilds=True)
+                    await self._record(connection, source, plan.ceiling, tenant)
+                    if source.natural_keys.own:
+                        await self._rebuild_keys(connection, source, source.natural_keys.own, [tenant])
+                    await queue.finish(connection)
+                    return False
+                events = await queue.load(connection, page)
+                parks = self._parks(source) and self._options.park_failures
+                isolation = Isolation(failures=[] if parks else None, parked=queue.others(page))
+                await self._project(
+                    held, connection, source, EventRange(0, plan.ceiling, events), isolation, tenant=tenant
+                )
+                await queue.complete(connection, page, len(isolation.failures or ()))
+        except Exception as error:
+            failed = blamed_event(error)
+            if page is not None and failed is not None and not source.grouping:
+                with suppress(psycopg.Error):
+                    async with self._transaction(connect) as (_, connection):
+                        await queue.note_failure(connection, page, str(failed.stream_id), error)
+            raise
+        return True
 
     def _check_can_rebuild_one(self, projection: Runnable) -> None:
         if not self._context.options.partition_events_by_tenant:

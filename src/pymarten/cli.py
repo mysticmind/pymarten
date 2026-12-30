@@ -23,6 +23,7 @@ from argparse import ArgumentParser, ArgumentTypeError, BooleanOptionalAction, N
 from collections.abc import AsyncGenerator, Awaitable, Callable, Iterable, Mapping, Sequence
 from contextlib import asynccontextmanager, suppress
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from pathlib import Path
 from typing import Any
 from uuid import UUID
@@ -366,6 +367,8 @@ async def _rebuild(store: Store, options: Namespace) -> bool:
     names = [each.name for _, each in projections.stored]
     if options.projection:
         names = [projections.find(options.projection).name]
+    elif options.resume or options.abandon:
+        raise CommandError("--resume and --abandon need --projection")
     succeeded = True
     async with _open(store, options) as stores:
         if options.advance:
@@ -373,31 +376,39 @@ async def _rebuild(store: Store, options: Namespace) -> bool:
         for database, each in stores:
             daemon, limit = each.projection_daemon(), asyncio.Semaphore(options.max_concurrent)
             tenant = options.tenant if each.options.partition_events_by_tenant else None
-            rebuilds = (_rebuild_one(daemon, database, name, limit, options.shard_timeout, tenant) for name in names)
+            action, done = daemon.rebuild, "rebuilt"
+            if options.resume:
+                action, done = daemon.resume_rebuild, "finished the rebuild of"
+            elif options.abandon:
+                action, done = daemon.abandon_rebuild, "abandoned the rebuild of"
+            rebuilds = (
+                _rebuild_one(partial(action, name, tenant=tenant), done, database, name, limit, options.shard_timeout)
+                for name in names
+            )
             succeeded &= all(await asyncio.gather(*rebuilds))
     return succeeded
 
 
 async def _rebuild_one(
-    daemon: ProjectionDaemon,
+    action: Callable[[], Awaitable[None]],
+    done: str,
     database: str,
     name: str,
     limit: asyncio.Semaphore,
     longest: timedelta,
-    tenant: str | None,
 ) -> bool:
     async with limit:
         start = time.perf_counter()
         try:
             async with asyncio.timeout(longest.total_seconds()):
-                await daemon.rebuild(name, tenant=tenant)
+                await action()
         except TimeoutError:
             print(f"{database}: {name} took longer than {longest}", file=sys.stderr)
         except Exception as error:
             # The others can still succeed.
             print(f"{database}: {name} failed: {type(error).__name__}: {error}", file=sys.stderr)
         else:
-            print(f"{database}: rebuilt {name} in {time.perf_counter() - start:.1f} s")
+            print(f"{database}: {done} {name} in {time.perf_counter() - start:.1f} s")
             return True
         return False
 
@@ -990,6 +1001,11 @@ def _parser(*, finds_store: bool) -> ArgumentParser:
     rebuild = add("rebuild", _rebuild, "build the documents of projections again", within=actions)
     rebuild.add_argument("--shard-timeout", type=_duration, default=timedelta(minutes=5), help="such as 10m, for each")
     rebuild.add_argument("--max-concurrent", type=_positive, default=4, help="how many at once in a database")
+    change = rebuild.add_mutually_exclusive_group()
+    change.add_argument(
+        "--resume", action="store_true", help="do the rest of a rebuild by identity that was interrupted"
+    )
+    change.add_argument("--abandon", action="store_true", help="give it up, and delete what it has built")
     floor = add("floor", _floor, "show or change after which event projections start", within=actions)
     change = floor.add_mutually_exclusive_group()
     change.add_argument("--show", action="store_true", help="the default")
