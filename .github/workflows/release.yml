@@ -51,7 +51,11 @@ jobs:
           path: dist/
       - name: The release on GitHub, with the changes since the last one
         run: |
-          case "$GITHUB_REF_NAME" in *a*|*b*|*rc*) kind=--prerelease ;; esac
+          # GitHub never shows a pre-release as the latest, so alphas are normal releases until there is a final version.
+          case "$GITHUB_REF_NAME" in *a*|*b*|*rc*)
+            if gh release list --limit 1000 --json tagName --jq '.[].tagName' | grep -qE '^v[0-9.]+$'
+            then kind=--prerelease; else kind=--latest; fi ;;
+          esac
           gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --generate-notes --title "PyMarten ${GITHUB_REF_NAME#v}" $kind
         env:
           GH_TOKEN: ${{ github.token }}
