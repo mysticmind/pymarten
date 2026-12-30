@@ -2,7 +2,7 @@
 
 import re
 from collections.abc import AsyncGenerator, Awaitable, Callable, Iterable, Sequence
-from contextlib import asynccontextmanager
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from contextvars import ContextVar
 from copy import deepcopy
 from dataclasses import replace
@@ -20,6 +20,7 @@ from psycopg.errors import (
     UniqueViolation,
 )
 from psycopg.rows import DictRow, dict_row
+from psycopg.types.string import TextLoader
 from pydantic import BaseModel, RootModel
 
 from pymarten.connection import SessionConnection
@@ -65,6 +66,7 @@ from pymarten.options import DEFAULT_TENANT, StreamIdentity, TagStorage
 from pymarten.retries import repeatable
 from pymarten.schema.tags import HSTORE_PARAMETER
 from pymarten.schema.validation import APPEND_FUNCTION
+from pymarten.statements import WatchedConnection
 from pymarten.telemetry import measure_fetch
 
 # Raised by the append function itself.
@@ -199,7 +201,7 @@ class QueryEventStore:
     async def events_exist(self, query: TagQuery) -> bool:
         """Whether any event has one of these tags."""
         await self._context.prepare()
-        async with self._connection() as connection, connection.cursor() as cursor:
+        async with self._connection(single=True) as connection, connection.cursor() as cursor:
             return await self._tags.exists(cursor, query)
 
     def _relevant(self, aggregator: Aggregator[Any]) -> list[str]:
@@ -214,7 +216,10 @@ class QueryEventStore:
         self, query: TagQuery, event_types: Sequence[str], *, include_tags: bool = False
     ) -> list[Event[Any]]:
         await self._context.prepare()
-        async with self._connection() as connection, connection.cursor(row_factory=dict_row) as cursor:
+        async with (
+            self._connection(single=not include_tags) as connection,
+            connection.cursor(row_factory=dict_row) as cursor,
+        ):
             events = [await self._context.read_event(row) for row in await self._tags.fetch(cursor, query, event_types)]
             return await self._tags.read_tags(cursor, events) if include_tags else events
 
@@ -555,6 +560,7 @@ class QueryEventStore:
         ):
             async with connection.pipeline():
                 await stream.execute(*self._selecting_stream(stream_id))
+                events.adapters.register_loader("jsonb", TextLoader)  # The data is read from its text.
                 await events.execute(*self._selecting_events([_OF_STREAM], {"id": stream_id}, across=True))
             return await stream.fetchone(), await events.fetchall()
 
@@ -571,6 +577,7 @@ class QueryEventStore:
         """The rows of events. With `across`, a session for several tenants finds those of each."""
         await self._context.prepare()
         async with self._connection(single=True) as connection, connection.cursor(row_factory=dict_row) as cursor:
+            cursor.adapters.register_loader("jsonb", TextLoader)  # The data is read from its text.
             await cursor.execute(*self._selecting_events(conditions, values, order=order, limit=limit, across=across))
             return await cursor.fetchall()
 
@@ -1182,10 +1189,10 @@ class EventStore(QueryEventStore):
         aggregator = self._context.projections.aggregator_of(aggregate_type)
         relevant = tuple(self._relevant(aggregator))
         await self._context.prepare()
-        async with self._connection() as connection, connection.cursor(row_factory=dict_row) as cursor:
-            # The versions first: if events arrive in between, the save is refused rather than based on old events.
-            versions = await self._tags.capture(cursor, self._tags.keys(query))
-            events = [await self._context.read_event(row) for row in await self._tags.fetch(cursor, query, relevant)]
+        at_once = not self._connection.is_batching  # A batch does not wait anyway.
+        async with self._connection(single=at_once) as connection:
+            versions, rows = await self._tags.read_boundary(connection, query, relevant, at_once=at_once)
+            events = [await self._context.read_event(row) for row in rows]
         boundary = EventBoundary(
             query, await aggregator.fold_query(self._session, events), events, self._append_to_boundary
         )
@@ -1299,8 +1306,11 @@ class EventStore(QueryEventStore):
             await self._lock_all(cursor)
             await self._write_changes(cursor)
             await self._write_archiving(cursor)
-            appended = await self._append_all(cursor, drawn)
-            await self._write_tags(cursor, appended)
+            if self._can_check_at_once():
+                appended = await self._append_and_check(cursor, drawn)
+            else:
+                appended = await self._append_all(cursor, drawn)
+                await self._write_tags(cursor, appended)
             return self._with_origins(appended)
 
     async def _write_changes(self, cursor: AsyncCursor[Any]) -> None:
@@ -1361,17 +1371,7 @@ class EventStore(QueryEventStore):
         """Send all appends before waiting for the first answer."""
         # What cannot be written has to fail before any sequence number is taken.
         statements = [self._append_statement(cursor, stream) for stream in streams]
-        cursors = [cursor.connection.cursor() for _ in streams]
-        failure: BaseException | None = None
-        try:
-            async with cursor.connection.pipeline():
-                try:
-                    for each, statement in zip(cursors, statements, strict=True):
-                        await each.execute(*statement)
-                except DatabaseError as error:
-                    failure = error  # The end of the pipeline still brings the answers from before.
-        except BaseException as error:
-            failure = failure if failure is not None and isinstance(error, DatabaseError) else error
+        cursors, failure = await _send_together(cursor.connection, statements)
         for stream, each in zip(streams, cursors, strict=True):
             if failure is not None and each.pgresult is None:  # The first without an answer is the one that failed.
                 if isinstance(failure, DatabaseError) and (translated := _translate(failure, stream, self._tenant_id)):
@@ -1381,6 +1381,41 @@ class EventStore(QueryEventStore):
             self._take(stream, result, appended, drawn)
         if failure is not None:
             raise failure
+
+    def _can_check_at_once(self) -> bool:
+        """Whether the checks of tags can be sent together with the append, because nothing has to happen in between."""
+        if len(self._pending) != 1 or not (events := self._pending[0].events):
+            return False
+        return (
+            bool(self._captured or any(event.tags for event in events))
+            and not any(self._tags.has_surplus(event.tags) for event in events)
+            and not self._context.projections.natural_keys
+            and (not self._context.schema.partitioned or self._context.options.has_strict_stream_ids)
+        )
+
+    async def _append_and_check(self, cursor: AsyncCursor[Any], drawn: list[int]) -> list[Event[Any]]:
+        """Append to one stream and check the tags, in the same order as otherwise, but without waiting in between."""
+        self._context.check_can_append()
+        [stream] = self._pending
+        name_of = self._context.registry.alias_for
+        moves = self._tags.moves_for((name_of(type(event.data)), event.tags) for event in stream.events)
+        keys, checks = self._tags.checks(self._captured, moves)
+        [append, *answers], failure = await _send_together(
+            cursor.connection, [self._append_statement(cursor, stream), *checks]
+        )
+        if failure is not None and append.pgresult is None:
+            if isinstance(failure, DatabaseError) and (translated := _translate(failure, stream, self._tenant_id)):
+                raise translated from failure
+            raise failure
+        appended: list[Event[Any]] = []
+        [[result]] = await append.fetchall()
+        self._take(stream, result, appended, drawn)
+        if failure is not None:
+            raise failure
+        if self._context.options.notify_daemons:
+            await notify_appended(cursor)
+        await self._finish_tags(cursor, appended, await self._tags.lost(keys, answers))
+        return appended
 
     def _take(self, stream: PendingStream, result: list[int], appended: list[Event[Any]], drawn: list[int]) -> None:
         """Note what the append function has returned: the new version, and the sequence number of each event."""
@@ -1401,12 +1436,16 @@ class EventStore(QueryEventStore):
     async def _write_tags(self, cursor: AsyncCursor[Any], appended: list[Event[Any]]) -> None:
         """Write what the append function does not, and make sure that nothing has changed that boundaries have read."""
         await self._tags.add_surplus(cursor, appended)
-        moves = self._tags.moves_for(appended)
+        moves = self._tags.moves_for((event.type_name, event.tags or ()) for event in appended)
+        captured = self._captured if appended or self._has_handed_over else {}
+        await self._finish_tags(cursor, appended, await self._tags.check_and_move(cursor, captured, moves))
+
+    async def _finish_tags(self, cursor: AsyncCursor[Any], appended: list[Event[Any]], lost: list[VersionKey]) -> None:
+        """Refuse the save if versions were lost, and otherwise do what comes after checking them."""
         own = [event.sequence for event in appended]
         saves_events = bool(appended) or self._has_handed_over
-        captured = self._captured if saves_events else {}
-        if lost := await self._tags.check_and_move(cursor, captured, moves):
-            known = captured[lost[0]]
+        if lost:
+            known = self._captured[lost[0]]
             # Whoever changed this has committed it, so it can be seen here.
             found = await self._tags.find_conflict(cursor, known, lost, own)
             raise TagConcurrencyError(known.query, known.last_sequence, *found)
@@ -1620,6 +1659,34 @@ class EventStore(QueryEventStore):
     def _headers(self, event: NewEvent[Any]) -> str | None:
         headers = {**self._metadata.headers, **event.headers}
         return self._context.serializer.dumps(headers) if headers else None
+
+
+def _pipeline_of(connection: AsyncConnection[Any]) -> AbstractAsyncContextManager[object]:
+    """A pipeline that also begins the transaction if there is none. psycopg would wait for that."""
+    if isinstance(connection, WatchedConnection) and connection.can_begin:
+        return connection.beginning()
+    return connection.pipeline()
+
+
+async def _send_together(
+    connection: AsyncConnection[Any], statements: Sequence[tuple[bytes, dict[str, Any]]]
+) -> tuple[list[AsyncCursor[Any]], BaseException | None]:
+    """Send statements before waiting for the first answer. Returns a cursor for each, and what went wrong.
+
+    The first cursor without a result is then the one that failed, and those before it have their answers.
+    """
+    cursors = [connection.cursor() for _ in statements]
+    failure: BaseException | None = None
+    try:
+        async with _pipeline_of(connection):
+            try:
+                for each, statement in zip(cursors, statements, strict=True):
+                    await each.execute(*statement)
+            except DatabaseError as error:
+                failure = error  # The end of the pipeline still brings the answers from before.
+    except BaseException as error:
+        failure = failure if failure is not None and isinstance(error, DatabaseError) else error
+    return cursors, failure
 
 
 def _translate(error: DatabaseError, stream: PendingStream, tenant: str) -> Exception | None:

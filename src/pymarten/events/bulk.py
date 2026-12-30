@@ -275,7 +275,7 @@ class BulkEvents:
             tags = TagStore(self.context, self.tenant)
             async with self.connection.cursor() as cursor:
                 await tags.add_all(cursor, events)
-                await tags.move(cursor, tags.moves_for(events))
+                await tags.move(cursor, tags.moves_for((event.type_name, event.tags or ()) for event in events))
 
     async def _go_on_after(self, last: int) -> None:
         """Number new events after those that kept their numbers, and do not wait for those that are missing."""

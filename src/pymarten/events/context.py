@@ -95,6 +95,8 @@ class EventStoreContext:
     _tables: set[str] = field(default_factory=set)
     append_queries: dict[tuple[str, ...], bytes] = field(default_factory=dict, init=False)
     """The statement that appends events, by the parameters it has."""
+    tag_queries: dict[str, bytes] = field(default_factory=dict, init=False)
+    """Statements for the versions of tags, by their text before the names of this store were filled in."""
     _tag_types: tuple[object, TagTypes] | None = None
 
     async def prepare(self) -> None:

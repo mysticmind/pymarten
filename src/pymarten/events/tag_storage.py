@@ -6,10 +6,13 @@ read, and a save of new events fails if one of them is no longer the same.
 """
 
 from collections.abc import Iterable, Mapping, Sequence
+from contextlib import nullcontext
 from dataclasses import dataclass, replace
 from typing import Any, LiteralString
 
-from psycopg import AsyncCursor, sql
+from psycopg import AsyncConnection, AsyncCursor, sql
+from psycopg.rows import dict_row
+from psycopg.types.string import TextLoader
 from pydantic import BaseModel
 
 from pymarten.documents.mapping import plain
@@ -158,6 +161,18 @@ class TagStore:
         stream_type: type[BaseModel] | None = None,
     ) -> list[Any]:
         """The rows of all events that the query finds, in order."""
+        await cursor.execute(*self._selecting(query, event_types, up_to, archived=archived, stream_type=stream_type))
+        return await cursor.fetchall()
+
+    def _selecting(
+        self,
+        query: TagQuery,
+        event_types: Sequence[str],
+        up_to: int | None = None,
+        *,
+        archived: bool = False,
+        stream_type: type[BaseModel] | None = None,
+    ) -> tuple[sql.Composed, Values]:
         values: Values = {}
         only, parameters = self._context.only_streams_of(stream_type)
         select = sql.SQL("select e.*, e.data::text as json from {} e where {}{}{} order by e.seq_id").format(
@@ -166,8 +181,7 @@ class TagStore:
             sql.SQL("" if up_to is None else " and e.seq_id <= %(up_to)s"),
             only,
         )
-        await cursor.execute(select, {**values, **parameters, "up_to": up_to})
-        return await cursor.fetchall()
+        return select, {**values, **parameters, "up_to": up_to}
 
     async def exists(self, cursor: AsyncCursor[Any], query: TagQuery) -> bool:
         values: Values = {}
@@ -272,16 +286,29 @@ class TagStore:
                 found[suffix, text] = None
         return list(found)
 
-    async def capture(self, cursor: AsyncCursor[Any], keys: Sequence[VersionKey]) -> dict[VersionKey, int]:
-        """The current versions of these tags. Do this before reading their events, so that no change goes unseen."""
-        select = sql.SQL(
-            "select tag_table, tag_value, version from {} where tenant_id = %(tenant)s and (tag_table, tag_value) in"
-            " (select * from unnest(%(tables)s::text[], %(values)s::text[]))"
-        ).format(self._versions)
-        await cursor.execute(select, self._key_values(keys))
-        rows = [tuple(row.values() if isinstance(row, dict) else row) for row in await cursor.fetchall()]
-        found = {(table, value): version for table, value, version in rows}
-        return {key: found.get(key, 0) for key in keys}
+    async def read_boundary(
+        self, connection: AsyncConnection[Any], query: TagQuery, event_types: Sequence[str], *, at_once: bool
+    ) -> tuple[dict[VersionKey, int], list[Any]]:
+        """The current versions of the tags, and then the rows of the events that the query finds.
+
+        The versions come first: if events arrive in between, the save is refused rather than based on old events. That
+        order is the same `at_once`, which only does not wait for the versions before it asks for the events.
+        """
+        keys = self.keys(query)
+        async with connection.cursor() as versions, connection.cursor(row_factory=dict_row) as events:
+            events.adapters.register_loader("jsonb", TextLoader)  # The data is read from its text.
+            async with connection.pipeline() if at_once else nullcontext():
+                await versions.execute(*self._selecting_versions(keys))
+                await events.execute(*self._selecting(query, event_types))
+            found = {(table, value): version for table, value, version in await versions.fetchall()}
+            return {key: found.get(key, 0) for key in keys}, await events.fetchall()
+
+    def _selecting_versions(self, keys: Sequence[VersionKey]) -> tuple[bytes, Values]:
+        query = self._once(
+            "select tag_table, tag_value, version from {versions} where tenant_id = %(tenant)s"
+            " and (tag_table, tag_value) in (select * from unnest(%(tables)s::text[], %(values)s::text[]))"
+        )
+        return query, self._key_values(keys)
 
     async def check_and_move(
         self, cursor: AsyncCursor[Any], captured: Mapping[VersionKey, Captured], moves: Iterable[VersionKey]
@@ -291,48 +318,72 @@ class TagStore:
         This locks everything that a save concerns, in the same order as .NET, so that two saves never wait for
         each other. What is only checked keeps its version, but stays locked until the save is done.
         """
+        keys, statements = self.checks(captured, moves)
+        answers = [cursor.connection.cursor() for _ in statements]
+        async with cursor.connection.pipeline() if len(statements) > 1 else nullcontext():
+            for answer, statement in zip(answers, statements, strict=True):
+                await answer.execute(*statement)
+        return await self.lost(keys, answers)
+
+    def checks(
+        self, captured: Mapping[VersionKey, Captured], moves: Iterable[VersionKey]
+    ) -> tuple[list[VersionKey], list[tuple[bytes, Values]]]:
+        """The statements of `check_and_move`, in their order, and which version each of them is about.
+
+        If there is nothing to check, a single statement gives all tags new versions.
+        """
         moved = set(moves)
         if not captured:
-            await self.move(cursor, moved)
+            return [], [self._moving(sorted(moved))] if moved else []
+        keys = sorted(captured.keys() | moved)
+        return keys, [self._checking(key, captured.get(key), moves=key in moved) for key in keys]
+
+    async def lost(self, keys: Sequence[VersionKey], answers: Sequence[AsyncCursor[Any]]) -> list[VersionKey]:
+        """Those whose version is no longer as it was captured, by the answers to `checks`."""
+        if not keys:
             return []
-        lost = []
-        for key in sorted(captured.keys() | moved):
-            values = {"table": key[0], "value": key[1], "tenant": self._tenant}
-            known = captured.get(key)
-            if known is not None and known.version != 0:
-                query = sql.SQL(
-                    "update {} set version = {} where tag_table = %(table)s and tag_value = %(value)s"
-                    " and tenant_id = %(tenant)s and version = %(version)s returning 1"
-                ).format(self._versions, self._next if key in moved else sql.SQL("version"))
-                values["version"] = known.version  # type: ignore[assignment]
-            else:
-                # Only a save that saw no row may create one. If it carries no such event, the version is 0, which
-                # is what other boundaries that saw none expect.
-                query = sql.SQL(
-                    "insert into {} as v (tag_table, tag_value, tenant_id, version)"
-                    " values (%(table)s, %(value)s, %(tenant)s, {})"
-                    " on conflict (tag_table, tag_value, tenant_id) do update set version = {}{} returning 1"
-                ).format(
-                    self._versions,
-                    self._next if key in moved else sql.SQL("0"),
-                    sql.SQL("excluded.version" if key in moved else "v.version"),
-                    sql.SQL(" where v.version = 0" if known is not None else ""),
-                )
-            await cursor.execute(query, values)
-            if await cursor.fetchone() is None:
-                lost.append(key)
-        return lost
+        return [key for key, answer in zip(keys, answers, strict=True) if await answer.fetchone() is None]
+
+    def _checking(self, key: VersionKey, known: Captured | None, *, moves: bool) -> tuple[bytes, Values]:
+        values: Values = {"table": key[0], "value": key[1], "tenant": self._tenant}
+        if known is not None and known.version != 0:
+            update: LiteralString = "update {versions} set version = "
+            update += "{next}" if moves else "version"
+            update += " where tag_table = %(table)s and tag_value = %(value)s and tenant_id = %(tenant)s"
+            return self._once(update + " and version = %(version)s returning 1"), {**values, "version": known.version}
+        # Only a save that saw no row may create one. If it carries no such event, the version is 0, which is what
+        # other boundaries that saw none expect.
+        insert: LiteralString = (
+            "insert into {versions} as v (tag_table, tag_value, tenant_id, version)"
+            " values (%(table)s, %(value)s, %(tenant)s, "
+        )
+        insert += "{next})" if moves else "0)"
+        insert += " on conflict (tag_table, tag_value, tenant_id) do update set version = "
+        insert += "excluded.version" if moves else "v.version"
+        insert += " where v.version = 0" if known is not None else ""
+        return self._once(insert + " returning 1"), values
+
+    def _once(self, query: LiteralString) -> bytes:
+        """A statement in which only the names of this store are filled in. They never change, so this is kept."""
+        if (known := self._context.tag_queries.get(query)) is None:
+            composed = sql.SQL(query).format(versions=self._versions, next=self._next)
+            known = self._context.tag_queries[query] = composed.as_bytes()
+        return known
 
     async def move(self, cursor: AsyncCursor[Any], keys: Iterable[VersionKey]) -> None:
         """Give tags new versions, also those that have none yet."""
         if not (ordered := sorted(set(keys))):
             return
-        query = sql.SQL(
-            "insert into {} (tag_table, tag_value, tenant_id, version) select tag_table, tag_value, %(tenant)s, {}"
+        await cursor.execute(*self._moving(ordered))
+
+    def _moving(self, ordered: Sequence[VersionKey]) -> tuple[bytes, Values]:
+        query = self._once(
+            "insert into {versions} (tag_table, tag_value, tenant_id, version)"
+            " select tag_table, tag_value, %(tenant)s, {next}"
             " from unnest(%(tables)s::text[], %(values)s::text[]) with ordinality as k (tag_table, tag_value, position)"
             " order by position on conflict (tag_table, tag_value, tenant_id) do update set version = excluded.version"
-        ).format(self._versions, self._next)
-        await cursor.execute(query, self._key_values(ordered))
+        )
+        return query, self._key_values(ordered)
 
     async def has_lost_events(self, cursor: AsyncCursor[Any], read: BoundaryRead, own: Sequence[int]) -> bool:
         """Whether there are fewer events than a boundary has read, apart from those that the save has added."""
@@ -370,15 +421,19 @@ class TagStore:
 
     # Writing
 
-    def moves_for(self, events: Iterable[Event[Any]]) -> set[VersionKey]:
-        """The versions that change because these events are appended."""
+    def moves_for(self, events: Iterable[tuple[str, Iterable[Tag]]]) -> set[VersionKey]:
+        """The versions that change because events with these names and tags are appended."""
         return {
-            (f"{suffix}:{event.type_name}" if by_type else suffix, text_of(tag))
-            for event in events
-            for tag in event.tags or ()
+            (f"{suffix}:{name}" if by_type else suffix, text_of(tag))
+            for name, tags in events
+            for tag in tags
             for suffix in [self._context.tag_types.of(tag).suffix]
             for by_type in (False, True)
         }
+
+    def has_surplus(self, tags: Sequence[Tag]) -> bool:
+        """Whether an event has more tags than the append function has places for: it takes one of each type."""
+        return not self._hstore and len({type(tag) for tag in tags}) < len(tags)
 
     async def add_surplus(self, cursor: AsyncCursor[Any], events: Iterable[Event[Any]]) -> None:
         """Write the tags that the append function has no place for: it takes one of each type."""

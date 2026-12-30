@@ -12,16 +12,18 @@ import pytest
 from psycopg import AsyncConnection, AsyncPipeline, sql
 from psycopg.pq import TransactionStatus
 from psycopg.waiting import Wait
-from pydantic import BaseModel
+from pydantic import BaseModel, RootModel
 
 from pymarten import (
     AutoCreate,
     DocumentStore,
     Event,
+    NewEvent,
     SessionOptions,
     StoreOptions,
     StreamAlreadyExistsError,
     StreamVersionError,
+    TagQuery,
 )
 from pymarten.liveness import CheckedConnection
 from pymarten.statements import WatchedConnection
@@ -308,6 +310,47 @@ async def test_a_command_takes_three_trips(marten_databases: MartenDatabases, wa
         result = await store.decide(Person, stream, rename, "Carol")
         assert len(waits) == 3  # What it is based on, the new event, and the commit.
         assert result.current_version == 3
+
+
+class Room(RootModel[UUID], frozen=True):
+    pass
+
+
+def add_one(room: Room, counter: Counter | None) -> NewEvent[Named]:
+    return NewEvent(number(None, counter), tags=[room])
+
+
+async def test_a_command_by_tags_takes_few_trips(marten_databases: MartenDatabases, waits: list[int]) -> None:
+    async with opened(marten_databases) as store:
+        store.events.register_tag(Room, "room")
+        room = Room(uuid4())
+        for _ in range(2):
+            await store.decide_by_tags(Counter, TagQuery(room), add_one, room)
+        waits.clear()
+        await store.decide_by_tags(Counter, TagQuery(room), add_one, room)
+        assert len(waits) == 3  # What it is based on, the new event with the checks of its tags, and the commit.
+        waits.clear()
+        async with store.query_session() as session:
+            events = await session.events.query_by_tags(TagQuery(room))
+        assert len(waits) == 1
+        assert [event.data.name for event in events] == ["0", "1", "2"]
+
+
+async def test_a_command_by_tags_is_refused_if_the_events_change(marten_databases: MartenDatabases) -> None:
+    """As for streams, nobody's event is lost or decided on twice, whichever of the tags it has."""
+    async with opened(marten_databases, pool_size=10) as store:
+        store.events.register_tag(Room, "room")
+        rooms = [Room(uuid4()) for _ in range(3)]
+
+        async def count_up(room: Room) -> None:
+            for _ in range(10):
+                await store.decide_by_tags(Counter, TagQuery(*rooms), add_one, room, retries=200)
+
+        await asyncio.gather(*(count_up(rooms[i % 3]) for i in range(6)))
+        async with store.query_session() as session:
+            events = await session.events.query_by_tags(TagQuery(*rooms))
+        # Each event tells how many there were when it was decided.
+        assert [event.data.name for event in events] == [str(i) for i in range(60)]
 
 
 async def test_a_command_is_refused_if_the_stream_changes(marten_databases: MartenDatabases) -> None:
