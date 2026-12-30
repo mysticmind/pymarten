@@ -56,6 +56,21 @@ The processor time in microseconds for one operation, or for one event in the la
 | Load, decide, append, 10 at once | **443 + 740** | 924 + 431 |
 | Read all events (events) | **4.5 + 0.7** | 8.1 + 1.2 |
 
+## Several processes
+
+One Python process uses one core. If many tasks run at once, start a second process, for example with `uvicorn --workers 2`. The same ten tasks, divided among the processes:
+
+| In a second | PyMarten, 1 process | PyMarten, 2 processes | .NET Marten |
+|---|---:|---:|---:|
+| Append 1 event | 2,250 | 2,910 | **3,580** |
+| Read a stream of 20 events | 4,150 | 7,400 | **11,100** |
+| Load, decide, append | 1,100 | 1,770 | **2,280** |
+| Append 1 event with a tag | 1,880 | 2,420 | **2,870** |
+| Find 20 events by tag | 3,230 | 6,010 | **6,540** |
+| Load, decide, append by tag | 917 | 1,370 | **1,660** |
+
+More than two processes were no faster here, because the database shares the 4 cores.
+
 ## Rebuilding projections
 
 How many events the [daemon](/events/projections/async-daemon) applies in a rebuild, in one process and with the database in memory:
@@ -69,7 +84,7 @@ How many events the [daemon](/events/projections/async-daemon) applies in a rebu
 
 - **By stream, .NET Marten is ahead of PyMarten in every row for speed**, by about 5% when one event is appended at a time.
 - **By tag, both are level with one task at a time**, except for appending 20 events, where .NET Marten is ahead.
-- **With ten tasks at once, .NET Marten is 1.5 to 2.7 times as fast.** One Python process uses one core, while .NET uses all of them. Several processes of PyMarten get further.
+- **With ten tasks at once, .NET Marten is 1.5 to 2.7 times as fast.** One Python process uses one core, while .NET uses all of them. With [two processes](#several-processes), PyMarten gets to between 67% and 92% of .NET Marten.
 - **By stream, PyMarten needs less time in the database** for each operation than .NET Marten, about half of it for most. Its limit is Python.
 - **By stream, commands are faster than by tag** in both. Decide by stream where one stream is enough.
 - **UmaDB needs the least processor time for appends**, and is the fastest for commands by tag if ten run at once. One at a time, it appends fewer events in a second than the others.
@@ -83,7 +98,7 @@ How many events the [daemon](/events/projections/async-daemon) applies in a rebu
 - **Time:** two seconds for each number after a warm-up, in three rounds. The tables show the medians. The rounds were within about a tenth of each other, except for reading all events with .NET Marten, which varied by half. Rebuilds were repeated three times in one run.
 - **Commands:** load 20 or more events, build the state, decide, and append one event, unless somebody else was faster.
 - **Appends** create a new stream. With `eventsourcing`, they use a new tag, which must not exist yet.
-- **At once:** ten tasks in one process, or ten threads with `eventsourcing`.
+- **At once:** ten tasks in one process, or ten threads with `eventsourcing`. The numbers for .NET Marten next to several processes are those of the tables above.
 - **Settings:** the defaults, except for a pool of ten connections for `eventsourcing` on PostgreSQL, where it ran with its event store for tags, `eventsourcing.postgres.dcb`.
 
 ## What cannot be compared
