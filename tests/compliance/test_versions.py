@@ -172,7 +172,7 @@ async def test_an_interrupted_start_stays_silent(world: World) -> None:
         async def fail_later(*args: object, **settings: object) -> object:
             nonlocal pages
             pages += 1
-            if pages == 3:
+            if pages >= 3:  # What was to be loaded in advance is loaded again.
                 raise ConnectionError("interrupted")
             return await load(*args, **settings)  # type: ignore[arg-type]
 

@@ -4,8 +4,8 @@ import asyncio
 import logging
 import random
 from collections import defaultdict
-from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
-from contextlib import AbstractAsyncContextManager, asynccontextmanager, suppress
+from collections.abc import AsyncGenerator, Awaitable, Callable, Coroutine, Sequence
+from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from enum import Enum, auto
@@ -18,9 +18,10 @@ import psycopg
 from psycopg import AsyncConnection, AsyncCursor, sql
 from psycopg.rows import DictRow, dict_row, scalar_row
 from psycopg.types.string import TextLoader
+from psycopg_pool import AsyncConnectionPool
 from pydantic import BaseModel, RootModel
 
-from pymarten.connection import SessionConnection
+from pymarten.connection import Connect, SessionConnection
 from pymarten.documents.mapping import DocumentMapping, plain
 from pymarten.documents.storage import DocumentId, DocumentStorage
 from pymarten.errors import (
@@ -90,7 +91,7 @@ from pymarten.row_security import access_of, apply_access, is_restricted
 from pymarten.schema.tenants import hold_tenant
 from pymarten.session import DocumentSession, ProjectionSession, SubscriptionSession
 from pymarten.statements import WatchedConnection
-from pymarten.telemetry import SessionSpan, ShardTelemetry
+from pymarten.telemetry import SessionSpan, ShardTelemetry, TrackLevel
 
 logger = logging.getLogger(__name__)
 
@@ -247,6 +248,7 @@ class _Shard:
     must_prune: bool = False
     error: Exception | None = None
     telemetry: ShardTelemetry = field(kw_only=True)
+    coming: _NextPage = field(default_factory=lambda: _NextPage())  # It is defined below.
     wake: asyncio.Event = field(default_factory=asyncio.Event)
     halt: asyncio.Event = field(default_factory=asyncio.Event)
     """Set if only this one was told to stop."""
@@ -607,7 +609,7 @@ class ProjectionDaemon:
                 for each in tenants:
                     await self._parking.clear(connection, _Part(member.name, runnable.version), each)
             for each in tenants:
-                await self._apply_again(held, connection, runnable, each, targets[each], inline=inline)
+                await self._apply_again(connect, held, connection, runnable, each, targets[each], inline=inline)
             if isinstance(runnable, AggregateSource) and runnable.natural_keys.own:
                 await self._rebuild_keys(connection, runnable, runnable.natural_keys.own, tenants)
         self._context.options.aggregate_write_cache.clear()
@@ -627,6 +629,7 @@ class ProjectionDaemon:
 
     async def _apply_again(
         self,
+        connect: _Connections,
         held: SessionConnection,
         connection: AsyncConnection[Any],
         projection: Runnable,
@@ -642,10 +645,18 @@ class ProjectionDaemon:
         position = await read_floor(self._context, connection, projection.name, tenant)
         if position is None:
             position = await self._configured_floor(connection, projection.start_from, target, tenant)
-        while position < target:
-            page = await self._load(connection, projection, position, target, tenant=tenant)
-            await self._project(held, connection, projection, page, isolation, tenant=tenant)
-            position = page.sequence_ceiling
+        coming = _NextPage()
+        try:
+            while position < target:
+                if (ready := await coming.take(position, target)) is not None:
+                    page, _ = ready
+                else:
+                    page = await self._load(connection, projection, position, target, tenant=tenant)
+                await self._load_next(coming, connect, projection, page, target, tenant)
+                await self._project(held, connection, projection, page, isolation, tenant=tenant)
+                position = page.sequence_ceiling
+        finally:
+            await coming.drop()
         if not inline:
             await self._record(connection, projection, position, tenant)
 
@@ -1340,7 +1351,13 @@ class ProjectionDaemon:
         except Exception:
             logger.warning("The daemon cannot note that %s is %s", shard.name, state.value, exc_info=True)
 
-    async def _work(self, connect: _Connect, shard: _Shard) -> None:
+    async def _work(self, connect: _Connections, shard: _Shard) -> None:
+        try:
+            await self._keep_applying(connect, shard)
+        finally:
+            await shard.coming.drop()
+
+    async def _keep_applying(self, connect: _Connections, shard: _Shard) -> None:
         """Apply events to one projection whenever there are any."""
         failures = 0
         while not self._stopping.is_set() and not shard.is_gone:
@@ -1383,6 +1400,7 @@ class ProjectionDaemon:
                         await self._note(connect, shard, ShardState.RUNNING)
                 if delay:
                     await self._pause(delay, shard.halt)
+            await shard.coming.drop()
 
     async def _prune(self, connect: _Connect, shard: _Shard) -> None:
         """Forget old rows of a slice index, but none that a parked document needs."""
@@ -1409,8 +1427,15 @@ class ProjectionDaemon:
 
     # Applying events
 
-    async def _advance(self, connect: _Connect, shard: _Shard, up_to: int, *, in_background: bool = False) -> int:
+    async def _advance(self, connect: _Connections, shard: _Shard, up_to: int, *, in_background: bool = False) -> int:
         """Apply the next events, and return how far the projection is now."""
+        try:
+            return await self._apply_next(connect, shard, up_to, in_background=in_background)
+        except BaseException:
+            await shard.coming.drop()  # When it is tried again, the events may be others.
+            raise
+
+    async def _apply_next(self, connect: _Connections, shard: _Shard, up_to: int, *, in_background: bool) -> int:
         projection, tenant = shard.projection, shard.tenant or DEFAULT_TENANT
         await self._prepare(projection)
         delivery: _Delivery | None = None
@@ -1433,9 +1458,16 @@ class ProjectionDaemon:
                 up_to = min(up_to, shard.gate)
             # Nobody knows to which documents of many streams an event belongs that cannot be read.
             with telemetry.span("loading", event_floor=position):
-                page = await self._load(
-                    connection, projection, position, up_to, failures if by_stream else None, tenant=shard.tenant
-                )
+                own_failures = failures if by_stream else None
+                if (ready := await shard.coming.take(position, up_to)) is not None:
+                    page, found = ready
+                    if own_failures is not None:
+                        own_failures += found or ()
+                else:
+                    page = await self._load(connection, projection, position, up_to, own_failures, tenant=shard.tenant)
+            await self._load_next(
+                shard.coming, connect, projection, page, up_to, shard.tenant, parks=own_failures is not None
+            )
             position = page.sequence_ceiling
             session = self._session(held, tenant, effects, log)
             tags = {
@@ -1681,6 +1713,29 @@ class ProjectionDaemon:
                 events = await TagStore(self._context, DEFAULT_TENANT).read_tags(cursor, events)
         return EventRange(after, rows[-1]["seq_id"] if len(rows) == limit else up_to, events)
 
+    async def _load_next(
+        self,
+        coming: _NextPage,
+        connect: _Connections,
+        projection: Runnable | Subscription,
+        page: EventRange,
+        up_to: int,
+        tenant: str | None,
+        *,
+        parks: bool = False,
+    ) -> None:
+        """Begin to load what comes after a page, unless that was all or everybody is busy."""
+        after = page.sequence_ceiling
+        if after >= up_to:
+            return
+
+        async def load(connect: _Connect) -> tuple[EventRange, list[Failure] | None]:
+            failures: list[Failure] | None = [] if parks else None
+            async with self._transaction(connect) as (_, connection):
+                return await self._load(connection, projection, after, up_to, failures, tenant=tenant), failures
+
+        coming.after, coming.task = after, await connect.use_spare(load)
+
     async def _execute_within_limits(
         self, cursor: AsyncCursor[DictRow], query: sql.Composed, values: dict[str, Any], name: str
     ) -> int:
@@ -1849,22 +1904,15 @@ class ProjectionDaemon:
     # Connections. The daemon has its own, so that it never keeps sessions of the application waiting.
 
     @asynccontextmanager
-    async def _connections(self) -> AsyncGenerator[_Connect]:
+    async def _connections(self) -> AsyncGenerator[_Connections]:
         """A few connections, for which everything takes turns.
 
-        That also limits how many events are in memory at once, because they are only loaded with a connection. Waiting
-        for a turn can take long if there are many tenants, which the pool would see as a failure.
+        That also limits how many events are in memory at once, because they are only loaded with a connection. Each
+        projection has at most one more page that was loaded in advance. Waiting for a turn can take long if there are
+        many tenants, which the pool would see as a failure.
         """
-        turns = asyncio.Semaphore(_AT_ONCE)
-
-        @asynccontextmanager
-        async def take_turn() -> AsyncGenerator[AsyncConnection[Any]]:
-            async with turns, pool.connection() as connection:
-                yield connection
-
         async with self._lifeline.make_pool(WatchedConnection, min_size=0, max_size=_AT_ONCE) as pool:
-            level = self._context.options.telemetry.track_connections
-            yield lambda: _enter_transaction(take_turn, SessionSpan(level, DEFAULT_TENANT))
+            yield _Connections(pool, self._context.options.telemetry.track_connections)
 
     @asynccontextmanager
     async def _transaction(
@@ -1958,9 +2006,70 @@ def _document(event: Event[Any]) -> tuple[str, str]:
 type _Connect = Callable[[], Awaitable[SessionConnection]]
 
 
-async def _enter_transaction(
-    connect: Callable[[], AbstractAsyncContextManager[AsyncConnection[Any]]], span: SessionSpan
-) -> SessionConnection:
-    held = SessionConnection(connect, span)
-    await held.begin()
-    return held
+class _Connections:
+    """Calling this waits for a turn, and begins a transaction on a connection."""
+
+    def __init__(self, pool: AsyncConnectionPool[AsyncConnection[Any]], level: TrackLevel) -> None:
+        self._pool = pool
+        self._level = level
+        self._turns = asyncio.Semaphore(_AT_ONCE)
+
+    async def __call__(self) -> SessionConnection:
+        return await self._enter(self._take_turn)
+
+    async def use_spare[T](self, use: Callable[[_Connect], Coroutine[Any, Any, T]]) -> asyncio.Task[T] | None:
+        """Do something in the background if there is a turn right now.
+
+        Its user has a turn already. If it waited for another one, several could wait for each other forever.
+        """
+        if self._turns.locked():
+            return None
+        await self._turns.acquire()  # At once, because one is free.
+        task = asyncio.create_task(use(lambda: self._enter(self._pool.connection)))
+        task.add_done_callback(lambda _: self._turns.release())  # Also if it is cancelled before it begins.
+        return task
+
+    @asynccontextmanager
+    async def _take_turn(self) -> AsyncGenerator[AsyncConnection[Any]]:
+        async with self._turns, self._pool.connection() as connection:
+            yield connection
+
+    async def _enter(self, connect: Connect) -> SessionConnection:
+        held = SessionConnection(connect, SessionSpan(self._level, DEFAULT_TENANT))
+        await held.begin()
+        return held
+
+
+@dataclass(slots=True)
+class _NextPage:
+    """The events after those that are being applied, loaded in the meantime."""
+
+    after: int = 0
+    task: asyncio.Task[tuple[EventRange, list[Failure] | None]] | None = None
+
+    async def take(self, after: int, up_to: int) -> tuple[EventRange, list[Failure] | None] | None:
+        """The page, if it begins where it should. Whoever gets none has to load it, and sees what is wrong."""
+        task, self.task = self.task, None
+        if task is None:
+            return None
+        if self.after != after:
+            await _cancel(task)
+            return None
+        try:
+            page, failures = await task
+        except Exception:
+            logger.debug("Loading events after %s in advance has failed", after, exc_info=True)
+            return None
+        return (page, failures) if page.sequence_ceiling <= up_to else None
+
+    async def drop(self) -> None:
+        task, self.task = self.task, None
+        if task is not None:
+            await _cancel(task)
+
+
+async def _cancel(task: asyncio.Task[Any]) -> None:
+    task.cancel()
+    await asyncio.wait([task])
+    if not task.cancelled():
+        task.exception()  # Nobody else asks for it.
