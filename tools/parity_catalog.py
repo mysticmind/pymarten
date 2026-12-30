@@ -11,8 +11,8 @@ The files are generated: never edit them by hand. Decisions about them belong in
 
 Usage::
 
-    python tools/parity_catalog.py compliance --source <unpacked package> --version 3.38.1
-    python tools/parity_catalog.py baseline --source ../marten --version 10.7.0
+    python tools/parity_catalog.py compliance --source <unpacked package> --version 3.44.0-alpha.3
+    python tools/parity_catalog.py baseline --source ../marten --version 10.8.0-alpha.3
 """
 
 import argparse
@@ -130,7 +130,8 @@ def build_compliance(source: Path, version: str) -> dict[str, Any]:
         current: str | None = name
         while current is not None and current in merged:
             chain.append(merged[current])
-            current = merged[current].base
+            base = merged[current].base
+            current = None if base == current else base  # A generic class can have the name of its base.
         return chain
 
     def family(name: str) -> str | None:
@@ -182,6 +183,30 @@ def build_baseline(source: Path, version: str) -> dict[str, Any]:
     return {"source": "Marten", "version": version, "declared_tests": total, "projects": projects}
 
 
+def _tests(projects: dict[str, Any]) -> set[tuple[str, str, str]]:
+    return {
+        (project, name, test)
+        for project, files in projects.items()
+        for classes in files.values()
+        for name, tests in classes.items()
+        for test in tests
+    }
+
+
+def removed_tests(before: dict[str, Any], now: dict[str, Any]) -> dict[str, dict[str, dict[str, list[str]]]]:
+    """Tests of earlier versions. Most of them have moved to the shared suites, and Python's tests still name them."""
+    known = _tests(now["projects"])
+    removed: dict[str, dict[str, dict[str, list[str]]]] = {}
+    for projects in (before.get("removed", {}), before["projects"]):
+        for project, files in projects.items():
+            for file, classes in files.items():
+                for name, tests in classes.items():
+                    if gone := [test for test in tests if (project, name, test) not in known]:
+                        found = removed.setdefault(project, {}).setdefault(file, {}).setdefault(name, [])
+                        found += [test for test in gone if test not in found]
+    return removed
+
+
 def main(argv: Sequence[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="Generate the parity catalogues from Marten's C# test sources.")
     parser.add_argument("catalog", choices=("compliance", "baseline"))
@@ -197,6 +222,8 @@ def main(argv: Sequence[str] | None = None) -> None:
 
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
     output = OUTPUT_DIR / f"{args.catalog}.json"
+    if args.catalog == "baseline" and output.exists():
+        catalog["removed"] = removed_tests(json.loads(output.read_text(encoding="utf-8")), catalog)
     output.write_text(json.dumps(catalog, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
     print(f"{output}: {catalog['declared_tests']} tests")
 

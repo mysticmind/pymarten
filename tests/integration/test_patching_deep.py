@@ -7,7 +7,16 @@ from uuid import uuid4
 import pytest
 from pydantic import BaseModel
 
-from pymarten import AutoCreate, Casing, DocumentSession, DocumentStore, Int64, JsonOptions, StoreOptions
+from pymarten import (
+    AutoCreate,
+    Casing,
+    ConfigurationError,
+    DocumentSession,
+    DocumentStore,
+    Int64,
+    JsonOptions,
+    StoreOptions,
+)
 from tests.database import MartenDatabases
 from tests.loose import fields
 
@@ -35,7 +44,13 @@ class Tree(Leaf):
     last_name: str | None = None
 
 
-t = fields(Tree)
+class Shelf(BaseModel):
+    id: int
+    by_place: dict[str, Leaf] = {}
+    total: int = 0
+
+
+t, s = fields(Tree), fields(Shelf)
 
 
 @pytest.fixture(params=Casing)
@@ -125,3 +140,21 @@ async def test_many_patches_with_empty_ones(session: DocumentSession) -> None:
     await session.save_changes()
     trees = await session.query(Tree).order_by(t.id).to_list()
     assert [tree.numbers for tree in trees] == [[1] if n % 7 == 0 else [1, 2, 3] for n in range(1, 801)]
+
+
+@pytest.mark.baseline(f"{REGRESSIONS}.increment_a_dotted_key", f"{REGRESSIONS}.set_and_delete_a_dotted_key")
+async def test_a_key_with_a_dot(session: DocumentSession) -> None:
+    session.store(Shelf(id=1, by_place={"north.east": Leaf(whole=1), "north": Leaf(whole=2)}))
+    await session.save_changes()
+    place = s.by_place["north.east"]
+    session.patch(Shelf, 1).set(place.whole, 5).increment(place.whole, 2).append(place.numbers, 3).duplicate(
+        place.whole, s.total
+    )
+    await session.save_changes()
+    changed = Shelf(id=1, by_place={"north.east": Leaf(whole=7, numbers=[3]), "north": Leaf(whole=2)}, total=7)
+    assert await session.load(Shelf, 1) == changed
+    with pytest.raises(ConfigurationError, match="has a dot in a key"):
+        session.patch(Shelf, 1).duplicate(s.total, place.whole)
+    session.patch(Shelf, 1).delete(place)
+    await session.save_changes()
+    assert await session.load(Shelf, 1) == Shelf(id=1, by_place={"north": Leaf(whole=2)}, total=7)

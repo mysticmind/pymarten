@@ -1,7 +1,7 @@
 {
  "source": "JasperFx.Events.ComplianceTests",
- "version": "3.38.1",
- "declared_tests": 1713,
+ "version": "3.44.0-alpha.3",
+ "declared_tests": 1989,
  "suites": {
   "ActivityCorrelationCompliance": {
    "family": "events",
@@ -53,10 +53,25 @@
   "AggregateWriteCacheCompliance": {
    "family": "events",
    "tests": {
+    "each_hop_of_a_chain_starts_from_the_hop_before": "theory",
+    "a_cache_hit_is_folded_onto_the_cached_aggregate": "theory",
+    "a_cache_ahead_of_the_stream_is_not_used": "theory",
+    "a_stale_entry_still_yields_the_correct_aggregate": "theory",
+    "the_expected_version_is_checked_against_the_stream_not_the_cache": "theory",
+    "an_archived_live_stream_is_not_served_from_the_cache": "theory",
+    "a_tombstoned_stream_is_not_served_from_the_cache": "theory",
+    "fetch_many_for_writing_uses_each_streams_own_baseline": "theory",
+    "cached_aggregates_do_not_cross_tenants": "theory",
+    "a_fetch_that_never_commits_writes_nothing_to_the_cache": "theory",
+    "a_failed_commit_writes_nothing_back": "theory",
+    "a_commit_between_the_reads_is_not_folded_twice": "theory",
+    "reading_back_after_an_append_does_not_double_count_the_next_fetch_for_writing": "theory",
     "the_cache_is_actually_consulted_when_a_type_opts_in": "fact",
     "a_type_that_did_not_opt_in_is_never_cached": "fact",
     "the_stored_key_identifies_the_aggregate_it_came_from": "fact",
     "two_streams_of_the_same_type_get_their_own_entries": "fact",
+    "an_append_the_inline_projection_ignores_keeps_the_cached_aggregate": "fact",
+    "an_inline_projection_that_deletes_the_aggregate_is_not_served_from_the_cache": "fact",
     "a_cache_hit_returns_the_state_a_cold_fetch_would_have": "fact",
     "a_cached_baseline_still_sees_events_appended_by_someone_else": "fact",
     "a_cached_baseline_ahead_of_the_stream_heals_itself": "fact",
@@ -159,6 +174,16 @@
   "AsyncFetchLatestCompliance": {
    "family": "events",
    "tests": {
+    "project_latest_for_commit_returns_the_aggregate_the_commit_writes": "theory",
+    "project_latest_for_commit_keeps_the_values_the_call_assigned": "fact",
+    "project_latest_for_commit_leaves_session_metadata_unset_at_the_call_to_the_commit": "fact",
+    "project_latest_for_commit_called_again_after_another_append_covers_the_new_event": "fact",
+    "project_latest_for_commit_without_pending_events_is_fetch_latest": "fact",
+    "project_latest_for_commit_refuses_a_stream_whose_version_is_not_known": "fact",
+    "project_latest_for_commit_refuses_a_commit_whose_expected_version_changed_after_the_call": "fact",
+    "project_latest_for_commit_called_again_after_the_expected_version_changed_lets_the_commit_through": "fact",
+    "project_latest_for_commit_then_appending_without_moving_the_expected_version_still_commits": "fact",
+    "project_latest_for_commit_is_forgotten_when_the_pending_changes_are_ejected": "fact",
     "fetch_latest_returns_the_current_aggregate": "theory",
     "fetch_latest_for_an_unknown_stream_is_null": "theory",
     "fetch_latest_after_fetch_for_writing_and_save_is_not_stale": "theory",
@@ -171,11 +196,22 @@
     "project_latest_merges_committed_and_pending_events": "fact",
     "project_latest_with_no_pending_events_behaves_like_fetch_latest": "fact",
     "project_latest_for_an_unknown_stream_with_nothing_pending_is_null": "fact",
+    "project_latest_applies_the_appended_event_once": "theory",
+    "project_latest_answers_the_same_when_called_twice": "theory",
+    "project_latest_after_fetch_latest_applies_the_appended_event_once": "theory",
+    "committing_after_project_latest_leaves_the_aggregate_counted_once": "theory",
+    "reads_after_the_commit_include_the_committed_event": "theory",
+    "fetch_latest_answers_the_same_twice_when_an_event_replaces_the_aggregate": "theory",
+    "project_latest_applies_an_event_appended_after_the_commit": "theory",
+    "project_latest_in_an_identity_session_folds_onto_the_tracked_document_once": "theory",
+    "a_pending_store_of_the_inline_document_does_not_survive_project_latest_and_the_commit": "theory",
+    "project_latest_for_commit_equals_the_snapshot_the_daemon_builds": "fact",
     "fetch_latest_an_async_aggregate_the_daemon_has_caught_up": "theory",
     "fetch_latest_an_async_aggregate_the_daemon_has_not_caught_up": "theory",
     "a_batched_fetch_latest_on_an_async_aggregate_first_in_its_batch": "fact",
     "a_batched_fetch_latest_on_an_async_aggregate_after_other_items_in_its_batch": "fact",
-    "project_latest_on_an_async_aggregate_the_daemon_has_not_caught_up": "fact"
+    "project_latest_on_an_async_aggregate_the_daemon_has_not_caught_up": "fact",
+    "project_latest_on_an_async_aggregate_leaves_the_snapshot_to_the_daemon": "fact"
    }
   },
   "AutoDiscoveredAggregateCompliance": {
@@ -208,7 +244,24 @@
     "a_large_payload_round_trips": "fact",
     "load_many_carries_each_payload": "fact",
     "a_linq_query_for_the_document_carries_the_payload": "fact",
-    "a_projection_of_the_metadata_still_reads": "fact"
+    "a_projection_of_the_metadata_still_reads": "fact",
+    "insert_update_and_store_all_write_the_payload": "fact",
+    "bulk_insert_writes_the_payload": "fact",
+    "patching_leaves_the_payload_alone": "fact",
+    "a_paged_query_carries_the_payload": "fact",
+    "linq_can_filter_on_whether_there_is_a_payload": "fact",
+    "linq_refuses_to_compare_the_payload_to_anything_but_null": "fact",
+    "batched_queries_carry_the_payload": "fact",
+    "include_carries_the_payload_of_the_included_document": "fact",
+    "works_with_a_string_identity": "fact",
+    "identity_map_returns_the_same_instance_with_the_payload": "fact",
+    "dirty_tracking_saves_a_change_to_the_payload_alone": "fact",
+    "dirty_tracking_writes_nothing_when_nothing_changed": "fact",
+    "dirty_tracking_follows_the_payload_after_a_save": "fact",
+    "soft_deleted_binary_documents_keep_their_payload": "fact",
+    "conjoined_tenancy_keeps_each_tenants_payload": "fact",
+    "works_with_numeric_revisions": "fact",
+    "works_with_optimistic_concurrency": "fact"
    }
   },
   "BinaryEventSerializationCompliance": {
@@ -334,7 +387,10 @@
     "decisions_crossed_by_event_type_lose_with_a_dcb_conflict_not_a_deadlock": "fact",
     "a_raced_username_is_claimed_exactly_once": "fact",
     "concurrently_allocated_invoice_numbers_are_gapless_and_unique": "fact",
-    "raced_course_subscriptions_respect_both_limits": "fact"
+    "raced_course_subscriptions_respect_both_limits": "fact",
+    "under_the_tag_value_scope_an_event_of_a_type_the_condition_does_not_name_still_conflicts": "fact",
+    "under_the_tag_value_scope_an_unselected_type_with_another_tag_value_does_not_conflict": "fact",
+    "under_the_tag_value_scope_decisions_appending_types_the_others_do_not_select_elect_one_winner": "fact"
    }
   },
   "DcbConjoinedTenancyCompliance": {
@@ -348,9 +404,11 @@
     "another_tenants_append_under_the_same_tag_is_not_a_conflict": "fact",
     "the_same_tenants_append_under_the_tag_is_a_conflict": "fact",
     "a_tombstone_erases_a_tag_from_its_own_tenant_only": "fact",
+    "a_tag_goes_from_a_tenant_with_its_own_last_carrier_and_stays_in_another_tenant": "fact",
     "archiving_one_tenants_stream_conflicts_with_that_tenants_boundary_only": "fact",
     "assign_tag_where_tags_only_the_session_tenants_events": "fact",
-    "assign_tag_where_can_tag_an_archived_event": "fact"
+    "assign_tag_where_can_tag_an_archived_event": "fact",
+    "over_archived_partitioning_assign_tag_where_can_tag_an_archived_event": "fact"
    }
   },
   "DcbDateOnlyTagCompliance": {
@@ -442,6 +500,9 @@
     "every_kind_of_tag_value_is_erased": "fact",
     "a_string_keyed_stream_is_erased_the_same_way": "fact",
     "a_tombstoned_value_is_no_longer_listed": "fact",
+    "a_tombstone_behind_an_append_in_flight_leaves_the_tag_with_the_append": "fact",
+    "an_append_behind_a_tombstone_carries_the_tag_again": "fact",
+    "a_boundary_behind_a_tombstone_loses": "fact",
     "a_boundary_that_read_a_stream_conflicts_when_it_is_archived": "theory",
     "a_boundary_that_read_while_the_stream_was_archived_conflicts_with_the_un_archive": "theory",
     "archiving_reaches_a_boundary_over_any_tag_type_on_the_stream": "fact",
@@ -450,13 +511,23 @@
     "a_boundary_conflicts_with_a_tag_assigned_to_events_it_did_not_read": "theory",
     "a_boundary_over_a_tag_nothing_carried_conflicts_with_its_first_assignment": "fact",
     "an_assignment_that_matches_nothing_leaves_a_boundary_alone": "fact",
+    "over_archived_partitioning_tag_reads_leave_out_an_archived_streams_events": "fact",
+    "over_archived_partitioning_un_archiving_a_tagged_stream_brings_it_back_to_the_tag_reads": "fact",
     "compacting_a_tagged_stream_leaves_its_survivor_and_its_neighbour_in_the_tag_reads": "fact",
-    "tags_queries_and_the_boundary_work_from_an_explicit_registration": "fact"
+    "tombstoning_a_compacted_stream_leaves_nothing_in_the_tag_reads": "fact",
+    "tags_queries_and_the_boundary_work_from_an_explicit_registration": "fact",
+    "a_date_time_tag_is_refused_by_each_registration_overload_and_leaves_nothing_registered": "fact",
+    "each_supported_inner_type_registers_date_only_included": "fact",
+    "a_store_configured_with_a_tag_type_it_cannot_store_is_refused_when_it_is_built": "fact",
+    "discovery_passes_over_an_identity_wrapping_an_unsupported_type_and_says_why": "fact",
+    "discovery_keeps_an_identity_it_can_store": "fact"
    }
   },
   "DcbTagQueryAndConsistencyCompliance": {
    "family": "events",
    "tests": {
+    "negative_numeric_tags_written_under_another_culture_are_found_under_the_invariant_culture": "fact",
+    "negative_numeric_tags_written_under_the_invariant_culture_are_found_under_another_culture": "fact",
     "can_query_events_by_single_tag": "fact",
     "can_query_events_by_multiple_tags_with_or": "fact",
     "can_query_events_across_distinct_tag_types_with_or": "fact",
@@ -482,6 +553,7 @@
     "events_exist_via_batch_query_positive": "fact",
     "events_exist_via_batch_query_negative": "fact",
     "query_and_aggregate_by_tags_in_a_query_session_batch": "fact",
+    "a_query_session_batch_loads_a_document_beside_its_tag_reads": "fact",
     "a_batched_aggregate_by_tags_adds_no_boundary_check_to_the_save": "fact",
     "a_batched_tag_query_needs_a_condition": "fact",
     "fetch_for_writing_by_tags_throws_on_empty_query": "fact",
@@ -546,6 +618,13 @@
    "tests": {
     "the_tenant_filter_wraps_an_or_predicate": "fact",
     "the_tenant_filter_wraps_an_or_predicate_in_a_count": "fact",
+    "reads_through_a_tenant_scope_answer_that_tenants_documents": "fact",
+    "version_tracking_is_per_tenant_across_the_views_of_one_session": "fact",
+    "each_tenant_view_keeps_its_own_identity_map": "fact",
+    "storing_a_different_instance_through_a_tenant_view_leaves_other_views_alone": "fact",
+    "storing_a_new_instance_through_a_tenant_view_leaves_another_views_cached_copy_alone": "theory",
+    "a_pending_write_is_visible_only_through_its_own_tenant_view": "fact",
+    "a_tenant_view_of_the_sessions_own_tenant_shares_its_identity_map": "fact",
     "every_read_shape_with_no_where_is_scoped_to_the_session_tenant": "fact",
     "a_tenant_holding_nothing_reads_nothing_through_every_shape": "fact",
     "load_of_a_shared_id_returns_the_session_tenants_document": "fact",
@@ -553,6 +632,7 @@
     "the_same_document_id_lives_independently_in_two_tenants": "fact",
     "updating_in_one_tenant_leaves_the_other_tenants_document_alone": "fact",
     "writes_through_a_tenant_scope_land_in_that_tenant_and_commit_with_the_session": "fact",
+    "writes_through_several_tenant_scopes_of_one_session_land_in_each_tenant": "fact",
     "update_and_store_objects_through_a_tenant_scope_target_that_tenant": "fact",
     "a_tenant_scope_writes_nothing_unless_the_session_saves": "fact",
     "deletes_are_scoped_to_the_session_tenant_for_a_shared_id": "fact",
@@ -611,9 +691,14 @@
     "persist_and_delete_subclass_by_document": "fact",
     "persist_and_delete_subclass_by_id": "fact",
     "persist_and_delete_top_level": "fact",
+    "an_identity_session_hands_back_the_stored_instance_through_the_root_and_the_subclass": "fact",
+    "an_identity_session_forgets_a_deleted_subclass": "theory",
+    "an_identity_session_forgets_a_deleted_root_type_document": "theory",
     "can_delete_all_of_a_subclass": "fact",
     "can_delete_by_subclass": "fact",
-    "can_delete_by_the_hierarchy": "fact"
+    "can_delete_by_the_hierarchy": "fact",
+    "a_binary_hierarchy_carries_the_payload_through_the_root_and_the_sub_class": "fact",
+    "a_sub_class_cannot_be_binary_under_a_root_that_is_not": "fact"
    }
   },
   "DocumentIdentityAssignmentCompliance": {
@@ -859,6 +944,11 @@
   "EventAppendCompliance": {
    "family": "events",
    "tests": {
+    "an_appended_union_is_stored_as_its_active_case": "fact",
+    "appending_a_union_to_an_existing_stream_unwraps_it_too": "fact",
+    "an_apply_over_the_union_folds_live_and_inline": "fact",
+    "registering_a_union_registers_its_cases": "fact",
+    "a_default_union_is_refused_on_append": "fact",
     "starting_a_stream_that_already_exists_is_refused": "fact",
     "starting_the_same_stream_again_on_the_session_that_started_it_is_refused": "fact",
     "a_stream_cannot_be_started_without_events": "fact",
@@ -869,6 +959,8 @@
     "an_optimistic_append_fails_when_another_write_commits_first": "fact",
     "an_optimistic_append_to_a_string_key_fails_when_another_write_commits_first": "fact",
     "several_string_keyed_streams_commit_in_one_unit_of_work": "fact",
+    "a_refused_append_at_an_expected_version_leaves_nothing_to_save": "fact",
+    "a_refused_append_at_an_expected_version_to_a_string_key_leaves_nothing_to_save": "fact",
     "several_streams_commit_in_one_unit_of_work": "fact"
    }
   },
@@ -887,7 +979,15 @@
     "added_headers_land_on_the_masked_events_only": "fact",
     "a_string_identified_stream_masks_the_same_way": "fact",
     "an_included_stream_is_masked_after_it_is_archived": "fact",
-    "an_event_filter_reaches_archived_events": "fact"
+    "an_event_filter_reaches_archived_events": "fact",
+    "an_included_stream_with_a_filter_reaches_archived_events": "fact",
+    "an_included_string_stream_is_masked_after_it_is_archived": "fact",
+    "an_event_filter_can_name_the_archived_events_on_their_own": "fact",
+    "an_event_filter_can_name_one_subjects_archived_events": "fact",
+    "an_event_filter_can_still_rule_the_archived_events_out": "fact",
+    "a_live_stream_is_still_masked_by_a_store_that_reads_archived_events": "fact",
+    "the_mask_survives_unarchiving_the_stream": "fact",
+    "only_the_named_tenants_archived_stream_is_masked": "fact"
    }
   },
   "EventDataQueryCompliance": {
@@ -1193,6 +1293,16 @@
   "FetchLatestCompliance": {
    "family": "events",
    "tests": {
+    "project_latest_for_commit_returns_the_aggregate_the_commit_writes": "theory",
+    "project_latest_for_commit_keeps_the_values_the_call_assigned": "fact",
+    "project_latest_for_commit_leaves_session_metadata_unset_at_the_call_to_the_commit": "fact",
+    "project_latest_for_commit_called_again_after_another_append_covers_the_new_event": "fact",
+    "project_latest_for_commit_without_pending_events_is_fetch_latest": "fact",
+    "project_latest_for_commit_refuses_a_stream_whose_version_is_not_known": "fact",
+    "project_latest_for_commit_refuses_a_commit_whose_expected_version_changed_after_the_call": "fact",
+    "project_latest_for_commit_called_again_after_the_expected_version_changed_lets_the_commit_through": "fact",
+    "project_latest_for_commit_then_appending_without_moving_the_expected_version_still_commits": "fact",
+    "project_latest_for_commit_is_forgotten_when_the_pending_changes_are_ejected": "fact",
     "fetch_latest_returns_the_current_aggregate": "theory",
     "fetch_latest_for_an_unknown_stream_is_null": "theory",
     "fetch_latest_after_fetch_for_writing_and_save_is_not_stale": "theory",
@@ -1204,7 +1314,16 @@
     "project_latest_includes_events_pending_in_the_session": "fact",
     "project_latest_merges_committed_and_pending_events": "fact",
     "project_latest_with_no_pending_events_behaves_like_fetch_latest": "fact",
-    "project_latest_for_an_unknown_stream_with_nothing_pending_is_null": "fact"
+    "project_latest_for_an_unknown_stream_with_nothing_pending_is_null": "fact",
+    "project_latest_applies_the_appended_event_once": "theory",
+    "project_latest_answers_the_same_when_called_twice": "theory",
+    "project_latest_after_fetch_latest_applies_the_appended_event_once": "theory",
+    "committing_after_project_latest_leaves_the_aggregate_counted_once": "theory",
+    "reads_after_the_commit_include_the_committed_event": "theory",
+    "fetch_latest_answers_the_same_twice_when_an_event_replaces_the_aggregate": "theory",
+    "project_latest_applies_an_event_appended_after_the_commit": "theory",
+    "project_latest_in_an_identity_session_folds_onto_the_tracked_document_once": "theory",
+    "a_pending_store_of_the_inline_document_does_not_survive_project_latest_and_the_commit": "theory"
    }
   },
   "FlatTableProjectionCompliance": {
@@ -1225,6 +1344,24 @@
   "GuidOptimisticConcurrencyCompliance": {
    "family": "documents",
    "tests": {
+    "a_version_checked_delete_at_the_current_version_deletes_the_document": "fact",
+    "a_version_checked_delete_by_entity_deletes_the_document": "fact",
+    "a_version_checked_delete_at_a_stale_version_is_refused_and_the_document_stands": "fact",
+    "a_version_checked_delete_of_a_missing_document_is_refused": "fact",
+    "an_ordinary_delete_is_not_version_checked": "fact",
+    "a_refused_version_checked_delete_rolls_back_the_unit_of_work": "fact",
+    "two_version_checked_deletes_commit_in_one_save": "fact",
+    "a_version_checked_soft_delete_keeps_the_version_and_matches_only_a_live_row": "fact",
+    "a_version_checked_delete_by_entity_soft_deletes_a_soft_deleted_type": "fact",
+    "a_version_checked_delete_is_scoped_to_the_tenant": "fact",
+    "a_version_checked_delete_is_refused_for_a_type_that_does_not_carry_that_version": "fact",
+    "an_expected_version_assertion_at_the_current_version_writes_nothing": "fact",
+    "a_stale_expected_version_assertion_rolls_back_the_other_writes": "fact",
+    "an_expected_version_assertion_of_a_missing_document_is_refused": "fact",
+    "the_entity_overload_of_the_assertion_checks_the_version_it_is_given": "fact",
+    "an_expected_version_assertion_fails_on_a_soft_deleted_document": "fact",
+    "an_expected_version_assertion_is_scoped_to_the_tenant": "fact",
+    "an_expected_version_assertion_is_refused_for_a_type_that_does_not_carry_that_version": "fact",
     "a_versioned_document_can_be_created": "fact",
     "a_document_loaded_in_one_session_can_be_stored_through_another": "fact",
     "a_stale_instance_is_refused_and_the_winner_stands": "fact",
@@ -1322,7 +1459,20 @@
     "order_by_an_index": "theory",
     "then_by_an_index": "fact",
     "select_an_index": "fact",
-    "a_negative_index_is_refused": "fact"
+    "a_negative_index_is_refused": "fact",
+    "where_on_an_index_of_every_shape_matches_linq_to_objects": "theory",
+    "order_by_an_index_of_every_shape": "theory",
+    "then_by_a_jagged_index_descending": "fact",
+    "select_an_index_of_every_shape": "theory",
+    "select_an_indexed_row_of_a_jagged_array": "fact",
+    "select_indexes_into_an_anonymous_type": "fact",
+    "select_indexes_into_a_record": "fact",
+    "an_indexed_enum_timestamp_or_guid_element": "fact",
+    "an_index_into_a_collection_of_an_indexed_child": "fact",
+    "an_index_past_the_end_matches_nothing": "fact",
+    "selecting_an_index_past_the_end_reads_the_default": "fact",
+    "ordering_by_an_index_past_the_end_puts_the_missing_values_where_the_store_says": "fact",
+    "an_index_computed_from_the_document_is_refused": "fact"
    }
   },
   "LinqDateCompliance": {
@@ -1372,7 +1522,10 @@
     "ordering_a_projection_by_one_of_its_aggregates": "fact",
     "ordering_and_paging_the_groups_takes_the_right_page": "fact",
     "ordering_the_groups_before_the_select": "fact",
-    "ordering_by_a_member_the_projection_did_not_set_is_refused": "fact"
+    "ordering_by_a_member_the_projection_did_not_set_is_refused": "fact",
+    "several_aggregates_over_one_group_into_an_anonymous_type": "fact",
+    "average_over_a_group_into_an_anonymous_type": "fact",
+    "long_count_over_a_group_into_an_anonymous_type": "fact"
    }
   },
   "LinqJoinCompliance": {
@@ -1398,12 +1551,17 @@
     "left_join_with_a_where_before_and_an_ordering_after": "fact",
     "right_join_keeps_an_unmatched_inner_row": "fact",
     "right_join_filters_both_sources": "fact",
+    "group_join_with_default_if_empty_reads_the_unmatched_side_without_a_null_check": "fact",
+    "left_join_reads_the_unmatched_side_without_a_null_check": "fact",
+    "right_join_reads_the_unmatched_side_without_a_null_check": "fact",
+    "two_wheres_chained_on_the_inner_source_of_an_inner_join": "fact",
     "the_tuple_overload_of_join_returns_both_documents": "fact",
     "ordering_by_the_outer_sides_id_after_a_left_join": "fact",
     "then_by_the_outer_sides_id_with_paging_after_a_left_join": "fact",
     "scalar_aggregates_over_the_joined_rows": "fact",
     "the_comparer_overload_of_join_is_refused": "fact",
     "a_join_of_a_join_is_refused": "fact",
+    "a_join_of_a_join_answers_every_joined_row": "fact",
     "a_where_on_the_nullable_side_after_a_left_join_is_refused": "fact",
     "full_join_is_refused": "fact"
    }
@@ -1510,6 +1668,19 @@
   "LinqWhereCompliance": {
    "family": "documents",
    "tests": {
+    "a_document_with_a_union_member_round_trips": "fact",
+    "a_type_test_finds_the_documents_holding_that_case": "fact",
+    "the_default_union_is_a_null_test": "fact",
+    "a_case_member_is_compared_and_matches_only_while_the_union_holds_that_case": "fact",
+    "a_case_member_is_ordered_and_selected": "fact",
+    "a_primitive_case_is_compared_through_its_cast": "fact",
+    "a_nullable_union_member_is_tested_through_its_value": "fact",
+    "one_case_whose_shape_contains_the_other_is_told_apart_by_what_it_lacks": "fact",
+    "rows_stored_before_a_case_gained_a_property_are_still_that_case": "fact",
+    "a_type_test_for_a_type_that_is_not_a_case_is_refused": "fact",
+    "a_type_test_between_two_primitive_cases_of_one_json_kind_is_refused": "fact",
+    "the_union_compared_to_a_value_is_refused": "fact",
+    "ordering_by_the_whole_union_is_refused": "fact",
     "where_on_a_scalar_member_matches_linq_to_objects": "theory",
     "where_on_a_nullable_member_matches_linq_to_objects": "theory",
     "not_equal_and_negation_keep_null_rows_as_csharp_does": "theory",
@@ -1575,6 +1746,16 @@
   "LiveFetchLatestCompliance": {
    "family": "events",
    "tests": {
+    "project_latest_for_commit_returns_the_aggregate_the_commit_writes": "theory",
+    "project_latest_for_commit_keeps_the_values_the_call_assigned": "fact",
+    "project_latest_for_commit_leaves_session_metadata_unset_at_the_call_to_the_commit": "fact",
+    "project_latest_for_commit_called_again_after_another_append_covers_the_new_event": "fact",
+    "project_latest_for_commit_without_pending_events_is_fetch_latest": "fact",
+    "project_latest_for_commit_refuses_a_stream_whose_version_is_not_known": "fact",
+    "project_latest_for_commit_refuses_a_commit_whose_expected_version_changed_after_the_call": "fact",
+    "project_latest_for_commit_called_again_after_the_expected_version_changed_lets_the_commit_through": "fact",
+    "project_latest_for_commit_then_appending_without_moving_the_expected_version_still_commits": "fact",
+    "project_latest_for_commit_is_forgotten_when_the_pending_changes_are_ejected": "fact",
     "fetch_latest_returns_the_current_aggregate": "theory",
     "fetch_latest_for_an_unknown_stream_is_null": "theory",
     "fetch_latest_after_fetch_for_writing_and_save_is_not_stale": "theory",
@@ -1586,7 +1767,16 @@
     "project_latest_includes_events_pending_in_the_session": "fact",
     "project_latest_merges_committed_and_pending_events": "fact",
     "project_latest_with_no_pending_events_behaves_like_fetch_latest": "fact",
-    "project_latest_for_an_unknown_stream_with_nothing_pending_is_null": "fact"
+    "project_latest_for_an_unknown_stream_with_nothing_pending_is_null": "fact",
+    "project_latest_applies_the_appended_event_once": "theory",
+    "project_latest_answers_the_same_when_called_twice": "theory",
+    "project_latest_after_fetch_latest_applies_the_appended_event_once": "theory",
+    "committing_after_project_latest_leaves_the_aggregate_counted_once": "theory",
+    "reads_after_the_commit_include_the_committed_event": "theory",
+    "fetch_latest_answers_the_same_twice_when_an_event_replaces_the_aggregate": "theory",
+    "project_latest_applies_an_event_appended_after_the_commit": "theory",
+    "project_latest_in_an_identity_session_folds_onto_the_tracked_document_once": "theory",
+    "a_pending_store_of_the_inline_document_does_not_survive_project_latest_and_the_commit": "theory"
    }
   },
   "MappedNaturalKeyCompliance": {
@@ -1628,7 +1818,13 @@
     "query_across_an_unknown_tenant_is_refused_before_any_database_is_queried": "fact",
     "query_across_all_databases_never_runs_more_queries_at_once_than_the_limit": "fact",
     "query_across_all_databases_fails_when_one_database_fails": "fact",
-    "query_across_all_databases_refuses_a_parallelism_below_one": "fact"
+    "query_across_all_databases_refuses_a_parallelism_below_one": "fact",
+    "query_across_all_databases_reads_every_co_located_tenant_once": "fact",
+    "query_across_named_tenants_reads_only_those_tenants_in_only_their_databases": "fact",
+    "any_tenant_and_tenant_is_one_of_still_apply_inside_a_query_across_databases": "fact",
+    "load_by_id_reads_every_tenant_inside_a_query_across_databases": "fact",
+    "event_reads_inside_a_query_across_databases_cover_every_tenant_and_keep_each_events_tenant": "fact",
+    "ordinary_sessions_still_read_only_their_own_tenant_after_a_query_across_databases": "fact"
    }
   },
   "MultiStreamParkedIdentityCompliance": {
@@ -1670,7 +1866,10 @@
     "events_from_every_stream_fold_into_one_global_document": "fact",
     "the_events_of_one_save_fold_in_order_inline_and_on_a_rebuild": "fact",
     "an_event_a_custom_grouping_made_up_folds_first_inline_and_on_a_rebuild": "fact",
-    "an_identity_can_be_read_off_the_event_envelope": "fact"
+    "an_identity_can_be_read_off_the_event_envelope": "fact",
+    "an_explicit_evolve_creates_the_document_again_after_a_delete_event_in_one_save_or_two": "fact",
+    "an_explicit_evolve_still_deletes_when_the_delete_event_comes_last": "fact",
+    "the_async_daemon_creates_the_document_again_after_a_delete_event_in_the_same_page": "fact"
    }
   },
   "NaturalKeyCompliance": {
@@ -1691,6 +1890,8 @@
     "cleaning_the_event_data_clears_the_natural_key_lookup": "fact",
     "string_identity_fetch_for_writing_by_natural_key": "fact",
     "string_identity_fetch_latest_by_natural_key": "fact",
+    "live_fetch_for_writing_by_natural_key": "fact",
+    "live_fetch_latest_by_natural_key": "fact",
     "a_tombstoned_streams_natural_key_can_be_claimed_by_a_new_stream": "fact",
     "under_conjoined_tenancy_a_tombstoned_natural_key_can_be_claimed_and_other_tenants_keep_theirs": "fact",
     "the_natural_key_lookup_is_isolated_by_tenant": "fact",
@@ -1711,6 +1912,8 @@
     "two_owned_keys_are_refused": "fact",
     "two_keys_of_one_type_are_refused": "fact",
     "a_key_type_that_cannot_be_stored_is_refused": "fact",
+    "a_natural_key_of_the_stream_identity_type_is_refused": "fact",
+    "a_bare_string_natural_key_on_a_guid_identity_store_is_accepted": "fact",
     "a_private_source_is_refused": "fact",
     "a_source_without_an_event_is_refused": "fact",
     "a_key_no_event_sets_is_refused": "fact",
@@ -1734,13 +1937,23 @@
     "an_explicit_revision_equal_to_the_stored_one_is_refused": "fact",
     "an_explicit_revision_below_the_stored_one_is_refused": "fact",
     "an_explicit_revision_may_jump_non_contiguously": "fact",
-    "an_auto_revision_wins_even_when_the_stored_revision_is_far_ahead": "fact"
+    "an_auto_revision_wins_even_when_the_stored_revision_is_far_ahead": "fact",
+    "a_revision_checked_delete_at_the_current_revision_deletes_the_document": "fact",
+    "a_revision_checked_delete_at_a_stale_revision_is_refused_and_the_document_stands": "fact",
+    "a_revision_is_matched_on_equality": "theory",
+    "a_revision_checked_delete_by_entity_deletes_the_document": "fact",
+    "a_revision_checked_soft_delete_keeps_the_revision_and_matches_only_a_live_row": "fact",
+    "a_version_checked_delete_beside_a_revisioned_write_commits_both": "fact",
+    "an_expected_revision_assertion_at_the_current_revision_writes_nothing": "fact",
+    "a_stale_expected_revision_assertion_is_refused": "fact",
+    "an_expected_version_assertion_beside_a_revisioned_write_commits_the_write": "fact"
    }
   },
   "ParkedIdentityCompliance": {
    "family": "events",
    "tests": {
     "a_failing_identity_parks_and_a_replay_unparks_it": "theory",
+    "a_parked_identity_replays_by_the_value_its_row_was_read_with": "theory",
     "a_replay_that_fails_again_leaves_the_identity_parked_with_the_new_error": "theory",
     "a_discard_dead_letters_what_still_fails_applies_the_rest_and_unparks": "theory",
     "nothing_is_lost_or_applied_twice_across_park_and_replay_during_appends": "fact",
@@ -1767,6 +1980,8 @@
   "PatchingCompliance": {
    "family": "documents",
    "tests": {
+    "patching_through_the_value_of_a_union_is_refused_and_nothing_is_written": "fact",
+    "patching_the_whole_union_member_writes_the_new_case": "fact",
     "set_an_immediate_property_by_id": "fact",
     "set_a_deep_property_by_id": "fact",
     "set_an_immediate_property_by_where_clause": "fact",
@@ -1882,7 +2097,9 @@
     "a_second_hot_cold_node_runs_nothing_until_the_first_one_goes_away": "fact",
     "registering_the_daemon_twice_still_hosts_one_coordinator": "fact",
     "an_ancillary_stores_coordinator_runs_its_own_stores_projections": "fact",
-    "a_paused_shard_is_restarted_by_the_coordinator": "fact"
+    "a_paused_shard_is_restarted_by_the_coordinator": "fact",
+    "the_hosted_daemon_logs_a_parked_identity_through_the_hosts_logging": "fact",
+    "a_daemon_built_for_a_database_the_way_wolverine_does_logs_through_the_hosts_logging": "fact"
    }
   },
   "ProjectionFloorCompliance": {
@@ -1902,12 +2119,36 @@
   "ProjectionLagHealthCheckCompliance": {
    "family": "events",
    "tests": {
+    "the_high_water_check_is_healthy_before_the_daemon_has_written_a_mark": "fact",
+    "the_high_water_check_is_healthy_while_the_mark_keeps_up": "fact",
+    "the_high_water_check_is_unhealthy_once_the_mark_sits_still_past_the_threshold_with_events_behind_it": "fact",
+    "the_high_water_check_ignores_a_gap_within_the_minimum": "fact",
+    "a_mark_that_moves_before_the_threshold_starts_the_high_water_clock_again": "fact",
+    "each_high_water_registration_keeps_its_own_tracker": "fact",
+    "the_parked_identities_check_is_healthy_with_nothing_parked": "fact",
+    "the_parked_identities_check_is_degraded_while_an_identity_is_parked_and_healthy_once_it_is_discarded": "fact",
+    "the_parked_identities_check_lists_at_most_ten_identities_of_a_projection": "fact",
+    "the_parked_identities_check_is_unhealthy_while_a_shard_is_paused_at_the_parking_cap": "fact",
     "healthy_while_every_shard_keeps_up": "fact",
     "healthy_one_event_short_of_the_lag": "fact",
     "unhealthy_at_the_lag_naming_only_the_stopped_shard": "fact",
     "with_a_lag_time_unhealthy_only_once_the_shard_has_sat_still_that_long": "fact",
     "with_a_lag_time_a_shard_that_catches_up_starts_its_clock_again": "fact",
     "each_registration_times_the_shards_with_its_own_tracker": "fact"
+   }
+  },
+  "ProjectionRolloutCompliance": {
+   "family": "events",
+   "tests": {
+    "nothing_is_stored_until_a_state_is_written": "fact",
+    "a_state_is_stored_per_name_version_and_scope": "fact",
+    "a_state_only_changes_from_the_expected_one": "fact",
+    "concurrent_changes_have_one_winner": "fact",
+    "reports_are_overwritten_and_keep_the_moment_their_state_began": "fact",
+    "records_are_deleted_by_their_key": "fact",
+    "the_time_of_the_storage_is_the_time_in_the_records": "fact",
+    "a_release_survives_cleaning_the_event_data": "fact",
+    "a_held_version_runs_only_after_its_release": "fact"
    }
   },
   "ProjectionScenarioCompliance": {
@@ -2017,6 +2258,60 @@
     "a_rebuild_reproduces_every_stream_not_just_the_last": "fact"
    }
   },
+  "RebuildByIdentityCompliance": {
+   "family": "events",
+   "tests": {
+    "every_document_is_rebuilt_and_the_shard_carries_on_from_the_ceiling": "fact",
+    "the_most_recently_changed_identity_comes_first": "fact",
+    "no_side_effects_until_the_shard_runs_again": "fact",
+    "several_projections_over_one_stream_each_find_it": "fact",
+    "an_identity_that_ends_deleted_has_no_document": "fact",
+    "a_projection_with_nothing_to_rebuild_goes_straight_to_the_ceiling": "fact",
+    "an_archived_stream_is_not_queued": "fact",
+    "a_projection_whose_identities_cannot_be_listed_is_rebuilt_by_sequence": "fact",
+    "a_failing_identity_stops_the_rebuild_and_keeps_the_queue": "fact",
+    "resuming_does_the_rest_and_nothing_twice": "fact",
+    "events_after_the_ceiling_are_left_to_the_shard": "fact",
+    "the_shard_does_not_start_over_an_unfinished_rebuild": "fact",
+    "a_plain_rebuild_starts_over": "fact",
+    "abandoning_removes_what_was_rebuilt_and_the_shard_stays_stopped_until_a_rebuild": "fact",
+    "an_abandoned_rebuild_leaves_no_queue_rows": "fact",
+    "beginning_to_abandon_empties_the_queue_of_that_shard_and_of_no_other": "fact",
+    "nothing_to_resume_is_an_error_and_nothing_to_abandon_is_not": "fact",
+    "preparing_again_returns_the_stored_plan": "fact",
+    "a_page_begins_after_the_ticket_it_is_asked_for": "fact",
+    "a_page_somebody_else_finished_does_not_commit": "fact",
+    "a_page_of_a_replaced_plan_does_not_commit": "fact",
+    "string_keyed_streams_are_rebuilt": "fact",
+    "an_interrupted_rebuild_of_string_keyed_streams_resumes": "fact",
+    "a_ticket_of_a_string_keyed_stream_is_its_key": "fact",
+    "a_failing_identity_is_parked_when_the_projection_parks": "fact",
+    "an_identity_parked_by_a_rebuild_that_keeps_its_documents_is_replayed_from_nothing": "fact",
+    "a_failing_event_is_skipped_when_the_rebuild_skips": "fact",
+    "every_tenant_has_its_own_plan_under_conjoined_tenancy": "fact",
+    "a_tenants_plan_queues_and_finishes_only_its_own_identities": "fact",
+    "a_rebuild_interrupted_in_one_tenant_keeps_every_tenant_waiting_and_resumes": "fact",
+    "abandoning_empties_the_queue_of_every_tenants_plan": "fact",
+    "each_tenant_has_its_own_plan_under_tenant_partitioned_events": "fact"
+   }
+  },
+  "RebuildByIdentityFromTagCompliance": {
+   "family": "events",
+   "tests": {
+    "the_store_says_that_it_can": "fact",
+    "every_tag_value_is_rebuilt_from_the_events_that_carry_it": "fact",
+    "the_most_recently_changed_tag_value_comes_first": "fact",
+    "an_event_with_several_values_goes_to_each_of_them": "fact",
+    "the_values_of_several_tag_types_are_one_set_of_identities": "fact",
+    "a_projection_grouped_by_tag_and_by_stream_is_rebuilt_by_sequence": "fact",
+    "no_side_effects_until_the_shard_runs_again": "fact",
+    "an_interrupted_rebuild_resumes_and_leaves_what_came_after_the_ceiling_to_the_shard": "fact",
+    "a_failing_tag_value_is_parked_when_the_projection_parks": "fact",
+    "the_source_queues_tag_values_and_loads_their_events_with_the_tags": "fact",
+    "archived_events_are_left_out": "fact",
+    "one_value_in_two_tenants_is_two_identities": "fact"
+   }
+  },
   "RebuildConcurrencyCapCompliance": {
    "family": "events",
    "tests": {
@@ -2038,6 +2333,24 @@
     "immutable_async_evolve_inline": "fact",
     "mutable_ievent_evolve_with_append_to_existing_stream": "fact",
     "live_aggregation_with_evolve": "fact"
+   }
+  },
+  "ShardCountCompliance": {
+   "family": "events",
+   "tests": {
+    "the_shards_are_ranges_of_the_slices": "fact",
+    "every_event_is_applied_by_exactly_one_shard": "theory",
+    "every_event_is_applied_by_exactly_one_shard_over_string_streams": "theory",
+    "every_shard_has_its_own_progress_also_one_without_events": "fact",
+    "a_paused_shard_does_not_hold_up_the_others": "fact",
+    "a_rebuild_replays_every_shard_and_they_carry_on_from_there": "fact",
+    "a_rebuild_by_identity_falls_back_to_by_sequence_and_says_why": "fact",
+    "one_identity_is_rebuilt_by_the_shard_that_has_its_stream": "fact",
+    "shards_do_not_start_beside_the_progress_of_another_shard_count": "theory",
+    "the_progress_of_another_version_does_not_matter": "fact",
+    "shards_do_not_start_while_another_node_rebuilds_the_projection": "fact",
+    "a_catch_up_refuses_a_changed_shard_count_too": "fact",
+    "an_identity_parks_in_its_own_shard_and_is_replayed_there": "fact"
    }
   },
   "ShardedTenancyExplorerCompliance": {
@@ -2085,7 +2398,13 @@
     "a_tag_value_with_no_events_leaves_no_document": "fact",
     "a_tag_value_that_folds_to_a_delete_leaves_no_document": "fact",
     "a_document_no_single_tag_projection_produces_is_refused": "fact",
-    "a_value_of_the_wrong_type_is_refused_before_anything_is_written": "fact"
+    "a_value_of_the_wrong_type_is_refused_before_anything_is_written": "fact",
+    "an_aggregate_by_tag_document_is_a_member_of_a_composite": "fact",
+    "a_single_tag_projection_is_a_member_of_a_composite": "fact",
+    "a_single_tag_projection_and_an_aggregate_by_tag_document_share_a_composite": "fact",
+    "an_aggregate_by_tag_document_with_no_identity_member_is_refused_where_documents_need_one": "fact",
+    "rebuilding_one_tag_value_of_an_async_projection_with_no_daemon_folds_up_to_the_committed_position": "fact",
+    "rebuilding_one_tag_value_of_an_async_projection_goes_through_the_running_daemon": "fact"
    }
   },
   "SnapshotLifecycleCompliance": {
@@ -2164,7 +2483,8 @@
     "unarchiving_a_stream_that_does_not_exist_is_not_an_error": "fact",
     "an_unarchived_stream_can_be_archived_again": "fact",
     "unarchiving_a_string_keyed_stream": "fact",
-    "unarchiving_under_conjoined_tenancy_reopens_only_the_sessions_tenant": "fact"
+    "unarchiving_under_conjoined_tenancy_reopens_only_the_sessions_tenant": "fact",
+    "over_archived_partitioning_an_archived_stream_keeps_its_state_and_comes_back_whole": "fact"
    }
   },
   "StreamCompactingCompliance": {
@@ -2184,11 +2504,17 @@
     "an_async_shard_folds_a_compacted_stream_from_the_marker": "fact",
     "compacting_infers_the_fold_for_an_unregistered_aggregate": "fact",
     "a_stream_folding_to_nothing_keeps_every_event": "fact",
+    "a_string_keyed_stream_folding_to_nothing_keeps_every_event": "fact",
     "a_cutoff_folding_to_nothing_keeps_the_stream_that_carried_on_past_it": "fact",
     "the_archiver_is_not_told_about_a_compaction_that_will_not_happen": "fact",
     "an_archiver_this_store_cannot_call_refuses_the_compaction": "fact",
     "rebuilding_an_inline_snapshot_over_a_stream_that_ends_compacted_reproduces_it": "fact",
-    "an_async_snapshot_catches_up_and_rebuilds_over_a_stream_that_ends_compacted": "fact"
+    "an_async_snapshot_catches_up_and_rebuilds_over_a_stream_that_ends_compacted": "fact",
+    "compaction_is_refused_while_an_async_projection_and_a_subscription_have_not_processed_the_events": "fact",
+    "compaction_is_refused_while_only_a_subscription_is_behind": "fact",
+    "compaction_proceeds_once_every_shard_has_processed_the_events": "fact",
+    "the_compacted_aggregates_own_async_projection_being_behind_does_not_block_compaction": "fact",
+    "another_aggregates_async_projection_of_the_stream_still_blocks_compaction": "fact"
    }
   },
   "StreamIdentityGuardCompliance": {
@@ -2317,6 +2643,16 @@
   "StringKeyedAsyncFetchLatestCompliance": {
    "family": "events",
    "tests": {
+    "project_latest_for_commit_returns_the_aggregate_the_commit_writes": "theory",
+    "project_latest_for_commit_keeps_the_values_the_call_assigned": "fact",
+    "project_latest_for_commit_leaves_session_metadata_unset_at_the_call_to_the_commit": "fact",
+    "project_latest_for_commit_called_again_after_another_append_covers_the_new_event": "fact",
+    "project_latest_for_commit_without_pending_events_is_fetch_latest": "fact",
+    "project_latest_for_commit_refuses_a_stream_whose_version_is_not_known": "fact",
+    "project_latest_for_commit_refuses_a_commit_whose_expected_version_changed_after_the_call": "fact",
+    "project_latest_for_commit_called_again_after_the_expected_version_changed_lets_the_commit_through": "fact",
+    "project_latest_for_commit_then_appending_without_moving_the_expected_version_still_commits": "fact",
+    "project_latest_for_commit_is_forgotten_when_the_pending_changes_are_ejected": "fact",
     "fetch_latest_returns_the_current_aggregate": "theory",
     "fetch_latest_for_an_unknown_stream_is_null": "theory",
     "fetch_latest_after_fetch_for_writing_and_save_is_not_stale": "theory",
@@ -2329,11 +2665,22 @@
     "project_latest_merges_committed_and_pending_events": "fact",
     "project_latest_with_no_pending_events_behaves_like_fetch_latest": "fact",
     "project_latest_for_an_unknown_stream_with_nothing_pending_is_null": "fact",
+    "project_latest_applies_the_appended_event_once": "theory",
+    "project_latest_answers_the_same_when_called_twice": "theory",
+    "project_latest_after_fetch_latest_applies_the_appended_event_once": "theory",
+    "committing_after_project_latest_leaves_the_aggregate_counted_once": "theory",
+    "reads_after_the_commit_include_the_committed_event": "theory",
+    "fetch_latest_answers_the_same_twice_when_an_event_replaces_the_aggregate": "theory",
+    "project_latest_applies_an_event_appended_after_the_commit": "theory",
+    "project_latest_in_an_identity_session_folds_onto_the_tracked_document_once": "theory",
+    "a_pending_store_of_the_inline_document_does_not_survive_project_latest_and_the_commit": "theory",
+    "project_latest_for_commit_equals_the_snapshot_the_daemon_builds": "fact",
     "fetch_latest_an_async_aggregate_the_daemon_has_caught_up": "theory",
     "fetch_latest_an_async_aggregate_the_daemon_has_not_caught_up": "theory",
     "a_batched_fetch_latest_on_an_async_aggregate_first_in_its_batch": "fact",
     "a_batched_fetch_latest_on_an_async_aggregate_after_other_items_in_its_batch": "fact",
-    "project_latest_on_an_async_aggregate_the_daemon_has_not_caught_up": "fact"
+    "project_latest_on_an_async_aggregate_the_daemon_has_not_caught_up": "fact",
+    "project_latest_on_an_async_aggregate_leaves_the_snapshot_to_the_daemon": "fact"
    }
   },
   "StringKeyedFetchForWritingCompliance": {
@@ -2368,6 +2715,16 @@
   "StringKeyedFetchLatestCompliance": {
    "family": "events",
    "tests": {
+    "project_latest_for_commit_returns_the_aggregate_the_commit_writes": "theory",
+    "project_latest_for_commit_keeps_the_values_the_call_assigned": "fact",
+    "project_latest_for_commit_leaves_session_metadata_unset_at_the_call_to_the_commit": "fact",
+    "project_latest_for_commit_called_again_after_another_append_covers_the_new_event": "fact",
+    "project_latest_for_commit_without_pending_events_is_fetch_latest": "fact",
+    "project_latest_for_commit_refuses_a_stream_whose_version_is_not_known": "fact",
+    "project_latest_for_commit_refuses_a_commit_whose_expected_version_changed_after_the_call": "fact",
+    "project_latest_for_commit_called_again_after_the_expected_version_changed_lets_the_commit_through": "fact",
+    "project_latest_for_commit_then_appending_without_moving_the_expected_version_still_commits": "fact",
+    "project_latest_for_commit_is_forgotten_when_the_pending_changes_are_ejected": "fact",
     "fetch_latest_returns_the_current_aggregate": "theory",
     "fetch_latest_for_an_unknown_stream_is_null": "theory",
     "fetch_latest_after_fetch_for_writing_and_save_is_not_stale": "theory",
@@ -2379,7 +2736,16 @@
     "project_latest_includes_events_pending_in_the_session": "fact",
     "project_latest_merges_committed_and_pending_events": "fact",
     "project_latest_with_no_pending_events_behaves_like_fetch_latest": "fact",
-    "project_latest_for_an_unknown_stream_with_nothing_pending_is_null": "fact"
+    "project_latest_for_an_unknown_stream_with_nothing_pending_is_null": "fact",
+    "project_latest_applies_the_appended_event_once": "theory",
+    "project_latest_answers_the_same_when_called_twice": "theory",
+    "project_latest_after_fetch_latest_applies_the_appended_event_once": "theory",
+    "committing_after_project_latest_leaves_the_aggregate_counted_once": "theory",
+    "reads_after_the_commit_include_the_committed_event": "theory",
+    "fetch_latest_answers_the_same_twice_when_an_event_replaces_the_aggregate": "theory",
+    "project_latest_applies_an_event_appended_after_the_commit": "theory",
+    "project_latest_in_an_identity_session_folds_onto_the_tracked_document_once": "theory",
+    "a_pending_store_of_the_inline_document_does_not_survive_project_latest_and_the_commit": "theory"
    }
   },
   "StringKeyedLiveFetchForWritingCompliance": {
@@ -2414,6 +2780,16 @@
   "StringKeyedLiveFetchLatestCompliance": {
    "family": "events",
    "tests": {
+    "project_latest_for_commit_returns_the_aggregate_the_commit_writes": "theory",
+    "project_latest_for_commit_keeps_the_values_the_call_assigned": "fact",
+    "project_latest_for_commit_leaves_session_metadata_unset_at_the_call_to_the_commit": "fact",
+    "project_latest_for_commit_called_again_after_another_append_covers_the_new_event": "fact",
+    "project_latest_for_commit_without_pending_events_is_fetch_latest": "fact",
+    "project_latest_for_commit_refuses_a_stream_whose_version_is_not_known": "fact",
+    "project_latest_for_commit_refuses_a_commit_whose_expected_version_changed_after_the_call": "fact",
+    "project_latest_for_commit_called_again_after_the_expected_version_changed_lets_the_commit_through": "fact",
+    "project_latest_for_commit_then_appending_without_moving_the_expected_version_still_commits": "fact",
+    "project_latest_for_commit_is_forgotten_when_the_pending_changes_are_ejected": "fact",
     "fetch_latest_returns_the_current_aggregate": "theory",
     "fetch_latest_for_an_unknown_stream_is_null": "theory",
     "fetch_latest_after_fetch_for_writing_and_save_is_not_stale": "theory",
@@ -2425,7 +2801,16 @@
     "project_latest_includes_events_pending_in_the_session": "fact",
     "project_latest_merges_committed_and_pending_events": "fact",
     "project_latest_with_no_pending_events_behaves_like_fetch_latest": "fact",
-    "project_latest_for_an_unknown_stream_with_nothing_pending_is_null": "fact"
+    "project_latest_for_an_unknown_stream_with_nothing_pending_is_null": "fact",
+    "project_latest_applies_the_appended_event_once": "theory",
+    "project_latest_answers_the_same_when_called_twice": "theory",
+    "project_latest_after_fetch_latest_applies_the_appended_event_once": "theory",
+    "committing_after_project_latest_leaves_the_aggregate_counted_once": "theory",
+    "reads_after_the_commit_include_the_committed_event": "theory",
+    "fetch_latest_answers_the_same_twice_when_an_event_replaces_the_aggregate": "theory",
+    "project_latest_applies_an_event_appended_after_the_commit": "theory",
+    "project_latest_in_an_identity_session_folds_onto_the_tracked_document_once": "theory",
+    "a_pending_store_of_the_inline_document_does_not_survive_project_latest_and_the_commit": "theory"
    }
   },
   "StringStreamIdentityCompliance": {
@@ -2486,6 +2871,13 @@
     "fetch_for_writing_an_unknown_strong_typed_id_yields_an_empty_handle": "fact",
     "an_async_snapshot_persists_with_the_strong_typed_id": "fact",
     "fetch_for_writing_by_strong_typed_id_under_every_lifecycle": "theory",
+    "project_latest_on_an_inline_strong_typed_id_aggregate_stores_the_committed_state": "theory",
+    "fetch_latest_on_an_inline_strong_typed_id_aggregate": "fact",
+    "fetch_for_writing_by_the_strong_typed_id_itself": "theory",
+    "fetch_for_writing_by_the_strong_typed_id_itself_and_an_expected_version": "fact",
+    "fetch_for_exclusive_writing_by_the_strong_typed_id_itself": "fact",
+    "fetch_for_writing_an_unknown_strong_typed_id_itself_yields_an_empty_handle": "fact",
+    "fetch_for_writing_by_a_string_backed_strong_typed_id_itself": "fact",
     "a_string_backed_strong_typed_id_hydrates_from_a_live_fold": "fact",
     "a_string_backed_inline_snapshot_reads_back_by_the_strong_typed_id": "fact",
     "fetch_for_writing_by_a_string_backed_strong_typed_id": "fact",
@@ -2505,7 +2897,8 @@
     "a_rewind_to_a_sequence_floor_replays_only_past_it": "fact",
     "writes_through_the_supplied_session_are_committed_with_the_batch": "fact",
     "the_listener_returned_by_the_subscription_runs_after_the_commit": "fact",
-    "event_type_filters_restrict_what_the_subscription_is_handed": "fact"
+    "event_type_filters_restrict_what_the_subscription_is_handed": "fact",
+    "a_timeout_inside_the_subscription_pauses_the_shard_as_a_transient_failure": "fact"
    }
   },
   "TagValueListingCompliance": {

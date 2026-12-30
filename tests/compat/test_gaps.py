@@ -98,9 +98,6 @@ async def test_missing_values(dotnet_marten: DotnetMarten, marten_databases: Mar
             name: await session.query(Basin).where(condition).order_by(c.id).select(c.id).to_list()
             for name, condition in QUESTIONS.items()
         }
-    # Any word but "a": .NET finds the documents that do not have the word "a".
-    assert theirs.pop("words ne") == [1, 3, 4, 6, 7, 8]
-    assert ours.pop("words ne") == [3, 5, 7]
     # A key that is not there is the same as None in Python, but not in the paths of .NET.
     of_none = {"any fragile ne", "any ne", "any not eq", "any rank ne", "any either", "all ne", "count ne"}
     assert {name for name in ours if ours[name] != theirs[name]} <= of_none | {"not any ne"}

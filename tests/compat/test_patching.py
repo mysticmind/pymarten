@@ -1,4 +1,4 @@
-"""Patches change documents as those of .NET Marten 10.7 do. ``dotnet/Bridge/Patches.cs`` has the same ones."""
+"""Patches change documents as those of .NET Marten do. ``dotnet/Bridge/Patches.cs`` has the same ones."""
 
 from collections.abc import AsyncIterator, Callable
 from dataclasses import replace
@@ -136,6 +136,16 @@ PATCHES: dict[str, Callable[[Patch[Basket]], object]] = {
     "rename_deep": lambda p: p.rename("Sku", b.inner.note),
     "duplicate": lambda p: p.set(b.name, "copied").duplicate(b.name, b.nick, b.inner.sku, b.nothing.sku),
     "delete": lambda p: p.delete(b.inner).delete("Name").delete(b.lines_by_key["one"].sku),
+    "dotted": lambda p: (
+        p.set(b.by_key["north.east"], 7)
+        .increment(b.by_key["north.east"], 2)
+        .set(b.lines_by_key["v1.2"], NEW)
+        .set(b.lines_by_key["v1.2"].note, "n")
+        .rename("Sku", b.lines_by_key["v1.2"].note)
+        .duplicate(b.by_key["north.east"], b.count)
+        .delete(b.lines_by_key["one"].sku)
+    ),
+    "gone": lambda p: p.rename("Unknown", b.nick).duplicate(b.lines_by_key["none"].sku, b.nick).set(b.count, 6),
     "nothing": lambda p: p,
 }
 

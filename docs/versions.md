@@ -36,4 +36,4 @@ After an update, the database can need a [migration](/schema/migrations). `pymar
 
 ## Python, PostgreSQL and .NET Marten
 
-PyMarten needs Python 3.14 or later. It is tested with Marten 10.7. A new minor version can need a later Python.
+PyMarten needs Python 3.14 or later. It is tested with Marten 10.8. A new minor version can need a later Python.

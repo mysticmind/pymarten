@@ -249,6 +249,60 @@ async def test_the_index_of_tags(database: Database, split: str | None, concurre
         await store.storage.assert_database_matches_configuration()
 
 
+TAG_SETTINGS = """
+with recursive parts (oid) as (
+    select 'idx_mt_events_tags'::regclass::oid
+    union all select inhrelid from pg_inherits join parts on inhparent = parts.oid
+)
+select oid, reloptions from parts join pg_class using (oid) where relkind = 'i' order by oid
+"""
+FASTUPDATE = "EventSourcingTests.hstore_tag_index_fastupdate"
+
+
+@pytest.mark.baseline(
+    f"{FASTUPDATE}.a_new_index_has_it_off",
+    f"{FASTUPDATE}.an_existing_index_is_changed_and_not_rebuilt",
+    f"{FASTUPDATE}.an_index_left_to_the_operator_is_left_alone",
+)
+@pytest.mark.parametrize("ignored", [False, True])
+@pytest.mark.parametrize("split", [False, True])
+async def test_the_index_of_tags_has_no_list_of_new_entries(database: Database, *, split: bool, ignored: bool) -> None:
+    def store(**more: Any) -> DocumentStore:  # noqa: ANN401
+        store = database.store(tag_storage=TagStorage.HSTORE, partition_archived_streams=split, **more)
+        store.events.register(Enrolled)
+        store.events.register_tag(Student, "student")
+        store.events.tag_with(Enrolled, lambda event: event.student)
+        return store
+
+    async def settings() -> dict[int, list[str] | None]:
+        async with await database.connect() as connection:
+            return dict(await (await connection.execute(TAG_SETTINGS)).fetchall())
+
+    async with store() as created:
+        await created.storage.apply_all_configured_changes_to_database()
+    assert list((await settings()).values()) == [["fastupdate=off"]] * (2 if split else 1)
+
+    async with await database.connect() as connection:  # As before Marten 10.8.
+        await connection.execute("drop index idx_mt_events_tags")
+        await connection.execute("create index idx_mt_events_tags on mt_events using gin (tags)")
+    old = await settings()
+    assert set(old.values()) == {None}
+
+    async with store(ignored_event_indexes=frozenset({"idx_mt_events_tags"} if ignored else ())) as later:
+        planned = await later.storage.create_migration()
+        assert "create index" not in planned.update_sql.lower()
+        assert ("reset (fastupdate)" in planned.rollback_sql) != ignored
+        applied = await later.storage.apply_all_configured_changes_to_database()
+        assert bool(applied) != ignored
+        await later.storage.assert_database_matches_configuration()
+        assert not await later.storage.apply_all_configured_changes_to_database()
+        async with later.lightweight_session() as session:
+            session.events.append(uuid4(), Enrolled(student=Student("ann")))
+            await session.save_changes()
+            assert len(await session.events.query_by_tags(TagQuery(Student("ann")))) == 1
+    assert await settings() == (old if ignored else {key: ["fastupdate=off"] for key in old})
+
+
 def test_the_tag_index_needs_its_storage() -> None:
     with pytest.raises(ConfigurationError, match="HSTORE"):
         StoreOptions(build_tag_index_concurrently=True)

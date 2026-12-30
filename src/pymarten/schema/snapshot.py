@@ -13,6 +13,10 @@ from pymarten.partitioning import PartitionOwner
 TEMPORARY = "pg_temp"
 """The schema of a connection's temporary objects. In names that PostgreSQL returns, a number follows."""
 
+TAG_INDEX = "idx_mt_events_tags"
+WITHOUT_LIST = " WITH (fastupdate=off)"
+"""Otherwise, new entries of the index wait in a list, which every search for a tag has to read. As in Marten 10.8."""
+
 _TEMPORARY = re.compile(r"\bpg_temp(_\d+)?\.")
 SHARED_FUNCTION = r"mt_(?:immutable|grams|jsonb|safe_unaccent)"
 """The start of the names of functions that all documents share. They are in the schema of the store."""
@@ -186,6 +190,14 @@ where c.relnamespace = %(schema)s and c.relname = any(%(tables)s)
     and not exists (select from pg_constraint k where k.conindid = i.indexrelid and k.contype in ('p', 'u', 'x'))
 order by x.oid
 """
+_WITH_LISTS = """
+with recursive parts (oid) as (
+    select oid from pg_class where relnamespace = %(schema)s and relname = %(index)s and relkind in ('i', 'I')
+    union all select i.inhrelid from pg_inherits i join parts on i.inhparent = parts.oid
+)
+select format('%%I.%%I', relnamespace::regnamespace::name, relname) from parts join pg_class using (oid)
+where relkind = 'i' and not coalesce(reloptions @> array['fastupdate=off'], false) order by 1
+"""
 _FUNCTIONS = """
 select p.proname, p.oid::regprocedure::text,
     concat_ws(' ', pg_get_function_arguments(p.oid), pg_get_function_result(p.oid)), pg_get_functiondef(p.oid)
@@ -202,6 +214,12 @@ where c.relnamespace = %(schema)s and c.relkind = 'S'
     and not exists (select from pg_depend d where d.objid = c.oid and d.classid = 'pg_class'::regclass
                     and d.deptype in ('a', 'i') and d.refobjsubid > 0)
 """
+
+
+async def indexes_with_lists(connection: AsyncConnection[Any], schema: int, index: str) -> list[str]:
+    """The index, or its parts for partitions, as far as new entries of it wait in a list."""
+    rows = await (await connection.execute(_WITH_LISTS, {"schema": schema, "index": index})).fetchall()
+    return [name for (name,) in rows]
 
 
 async def take_snapshot(

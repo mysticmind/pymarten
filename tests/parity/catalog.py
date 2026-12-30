@@ -38,7 +38,10 @@ class Catalog:
             },
             baseline_projects=frozenset(projects),
             baseline_tests=frozenset(
-                test for project, files in projects.items() for test in _baseline_tests(project, files)
+                test
+                for found in (projects, baseline["removed"])
+                for project, files in found.items()
+                for test in _baseline_tests(project, files)
             ),
         )
 
@@ -55,6 +58,8 @@ class Plan:
     excluded: dict[str, str]
     excluded_tests: dict[str, str]
     ported: frozenset[str]
+    pending: frozenset[str]
+    """Tests of ported suites that a newer version has added, and that have no counterpart yet."""
     baseline_projects: tuple[str, ...]
     baseline_excluded: dict[str, str]
     not_applicable: dict[str, str]
@@ -68,6 +73,7 @@ class Plan:
             excluded=data["excluded"],
             excluded_tests=data["excluded_tests"],
             ported=frozenset(data["ported"]),
+            pending=frozenset(data["pending"]),
             baseline_projects=tuple(data["baseline"]["ported_by_feature"]["projects"]),
             baseline_excluded=data["baseline"]["excluded"],
             not_applicable={
@@ -97,6 +103,7 @@ def plan_problems(catalog: Catalog, plan: Plan) -> list[str]:
     problems += [f"baseline test {name} does not exist" for name in sorted(plan.not_applicable.keys() - known)]
     reasons = {**plan.excluded, **plan.excluded_tests, **plan.baseline_excluded, **plan.not_applicable}
     problems += [f"{name} is excluded without a reason" for name, reason in reasons.items() if not reason.strip()]
+    problems += [f"pending test {name} does not exist" for name in sorted(plan.pending - catalog.compliance_tests)]
     problems += [f"suite {name} is ported but not in a phase" for name in sorted(plan.ported - set(planned))]
     return problems
 
@@ -124,4 +131,11 @@ def missing_ports(catalog: Catalog, plan: Plan, compliance: Iterable[str]) -> li
     """Tests without a Python counterpart, in suites the plan says are fully ported."""
     expected = frozenset().union(*(catalog.suites.get(suite, frozenset()) for suite in plan.ported))
     missing = expected - set(compliance)
-    return sorted(test for test in missing if test.partition(".")[2] not in plan.excluded_tests)
+    return sorted(
+        test for test in missing if test.partition(".")[2] not in plan.excluded_tests and test not in plan.pending
+    )
+
+
+def settled(plan: Plan, compliance: Iterable[str]) -> list[str]:
+    """Tests that the plan calls pending although they are ported."""
+    return [f"{test} is ported, but still pending in the plan" for test in sorted(plan.pending & set(compliance))]

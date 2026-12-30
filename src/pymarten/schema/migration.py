@@ -22,10 +22,13 @@ from pymarten.schema.concurrent import ConcurrentIndex
 from pymarten.schema.parameters import written
 from pymarten.schema.partitions import BY_ARCHIVED, BY_TENANT, EVENT_TABLES, listed_values
 from pymarten.schema.snapshot import (
+    TAG_INDEX,
+    WITHOUT_LIST,
     Column,
     Constraint,
     Snapshot,
     Table,
+    indexes_with_lists,
     rename_schema,
     take_snapshot,
 )
@@ -243,6 +246,8 @@ async def _plan(
             references = await _describe_references(connection, schema, parts)
             missing = from_nothing or oid is None
             actual = Snapshot() if missing else await take_snapshot(connection, oid, move_to=quoted, like=wanted)
+            is_ignored = any(TAG_INDEX in part.ignored_indexes for part in parts)
+            lists = [] if missing or is_ignored else await indexes_with_lists(connection, oid, TAG_INDEX)
             timescale = await _timescale(connection, schema, parts, from_nothing=from_nothing)
             pairs = "select format_type(castsource, null), format_type(casttarget, null) from pg_cast"
             casts = frozenset(await (await connection.execute(pairs)).fetchall())
@@ -252,6 +257,8 @@ async def _plan(
         ) from error
 
     _check_supported(schema, wanted, actual)
+    actual, keeps_index = _with_same_tag_index(actual, wanted)
+    lists = lists if keeps_index and auto_create is not AutoCreate.CREATE_ONLY else []
     wanted = _tolerate(
         _with_sources(wanted, parts, partial(rename_schema, schema=quoted, functions=functions), references),
         actual,
@@ -288,15 +295,18 @@ async def _plan(
         views += [rename_schema(hypertables.drop_view(view), quoted) for view in added]
         converts = converts or (bool(conversions) and not is_new)
     updates.last.extend(rename_schema(statement, quoted) for statement in conversions)
+    for index in lists:
+        updates.last.append(f"alter index {index} set (fastupdate = off)")
+        updates.last.append(f"select gin_clean_pending_list({_literal(index)}::regclass)")
     if missing and (updates.main or updates.last):
         updates.main.insert(0, f"create schema if not exists {quoted}")
     updates.first[:0] = extensions
     rollbacks = _Changes(quoted, wanted, actual, replaced).steps()
-    rollbacks.first[:0] = views
+    rollbacks.first[:0] = [*views, *(f"alter index {index} reset (fastupdate)" for index in lists)]
     return _Plan(
         updates=updates,
         rollbacks=rollbacks,
-        creates_only=not converts
+        creates_only=not (converts or lists)
         and all(actual.tables[name] == wanted.tables[name] for name in actual.tables)
         and all(wanted.functions.get(signature) == function for signature, function in actual.functions.items()),
         obstacles=[
@@ -307,6 +317,28 @@ async def _plan(
         ],
         indexes=indexes,
     )
+
+
+def _with_same_tag_index(actual: Snapshot, wanted: Snapshot) -> tuple[Snapshot, bool]:
+    """Do not build the index of the tags again if only its setting differs, which can change in place.
+
+    PostgreSQL cannot change it for all partitions together, so the index of the whole table may never have it.
+    Returns whether the index can stay.
+    """
+    table, new = actual.tables.get("mt_events"), wanted.tables.get("mt_events")
+    if table is None or new is None or table.partition_key != new.partition_key:
+        return actual, False
+    found, index = table.indexes.get(TAG_INDEX), new.indexes.get(TAG_INDEX)
+    if found is None or index is None or not found.valid:
+        return actual, False
+    if found.definition.removesuffix(WITHOUT_LIST) != index.definition.removesuffix(WITHOUT_LIST):
+        return actual, False
+    same = replace(table, indexes={**table.indexes, TAG_INDEX: replace(found, definition=index.definition)})
+    return replace(actual, tables={**actual.tables, "mt_events": same}), True
+
+
+def _literal(text: str) -> str:
+    return "'" + text.replace("'", "''") + "'"
 
 
 def _set_apart(

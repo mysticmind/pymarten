@@ -26,8 +26,8 @@ from pymarten.schema.partitions import (
     with_strict_ids,
     with_tenants,
 )
-from pymarten.schema.snapshot import TEMPORARY
-from pymarten.schema.tags import TAG_INDEX, with_tags
+from pymarten.schema.snapshot import TAG_INDEX, TEMPORARY
+from pymarten.schema.tags import with_tags
 from pymarten.schema.tenants import TENANTS_TABLE, tenant_bounds, tenant_registry
 
 

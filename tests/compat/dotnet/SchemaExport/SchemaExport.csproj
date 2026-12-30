@@ -7,6 +7,6 @@
   </PropertyGroup>
   <ItemGroup>
     <!-- Exact version: the reference PyMarten is compared with. -->
-    <PackageReference Include="Marten" Version="[10.7.0]" />
+    <PackageReference Include="Marten" Version="[10.8.0-alpha.3]" />
   </ItemGroup>
 </Project>

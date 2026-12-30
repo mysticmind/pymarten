@@ -2,7 +2,7 @@
 
 import json
 import operator
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from enum import Enum
 from typing import Any, Self, get_args, get_origin
 
@@ -41,10 +41,10 @@ _COMPARISONS: dict[Any, str] = {
     operator.gt: ">",
     operator.ge: ">=",
 }
-_CAN_BE_MISSING = {"rename", "duplicate"}
-"""For these, .NET 10.7 loses the document if there is nothing to rename or duplicate."""
 _LOSES_NULL = {"increment", "increment_float"}
-"""For these, it loses the document if there is a null."""
+"""For these, .NET loses the document if there is a null."""
+_SEPARATOR = "\x1f"
+"""Between the names of a path of which one has a dot, as in .NET."""
 
 
 class Patch[T]:
@@ -133,14 +133,17 @@ class Patch[T]:
     def rename(self, old_name: str, part: Part) -> Self:
         """Move what is stored under an old property name, next to a field, to that field."""
         *parents, name = self._path(part)
-        self._steps.append({"type": "rename", "path": ".".join([*parents, old_name]), "to": name})
+        self._steps.append({"type": "rename", **_address([*parents, old_name]), "to": name})
         return self
 
     def duplicate(self, part: Part, *targets: Part) -> Self:
         """Copy the value of a field to others."""
         if not targets:
             raise ConfigurationError("give at least one field to copy to")
-        return self._add("duplicate", part, targets=[".".join(self._path(target)) for target in targets])
+        paths = [self._path(target) for target in targets]
+        if dotted := next((names for names in paths if any("." in name for name in names)), None):
+            raise ConfigurationError(f"{dotted} has a dot in a key, so Marten's functions cannot copy to it")
+        return self._add("duplicate", part, targets=[".".join(names) for names in paths])
 
     def delete(self, part: Part) -> Self:
         """Remove a property from the stored JSON."""
@@ -163,24 +166,17 @@ class Patch[T]:
                 if steps:
                     value, steps = changed(value), []
                 # What is missing counts as 0.
-                path = sa.cast(sa.literal(step["path"].split("."), sa.ARRAY(sa.Text())), sa.ARRAY(sa.Text()))
+                names = step["path_segments"].split(_SEPARATOR) if "path_segments" in step else step["path"].split(".")
+                path = sa.cast(sa.literal(names, sa.ARRAY(sa.Text())), sa.ARRAY(sa.Text()))
                 before = sa.select(value.label("value")).subquery(f"null_{number}")
                 is_null = before.c.value.op("#>")(path) == sa.literal_column("'null'::jsonb")
                 without = before.c.value.op("#-")(path)
                 value = sa.select(sa.case((is_null, without), else_=before.c.value)).scalar_subquery()
-            if step["type"] not in _CAN_BE_MISSING:
-                steps.append(step)
-                continue
-            if steps:
-                value, steps = changed(value), []
-            steps = [step]
-            before = sa.select(value.label("value")).subquery(f"before_{number}")
-            value = sa.select(sa.func.coalesce(changed(before.c.value), before.c.value)).scalar_subquery()
-            steps = []
+            steps.append(step)
         return changed(value) if steps else value
 
     def _add(self, kind: str, part: Part, **details: object) -> Self:
-        self._steps.append({"type": kind, "path": ".".join(self._path(part)), **details})
+        self._steps.append({"type": kind, **_address(self._path(part)), **details})
         return self
 
     def _path(self, part: Part) -> list[str]:
@@ -199,8 +195,6 @@ class Patch[T]:
             if any(step.union is not None for step in field.path):
                 raise ConfigurationError("replace a value that has one of several types as a whole")
             names = [str(step.stored(self._serializer)) for step in field.path]
-            if any("." in name for name in names):
-                raise ConfigurationError(f"{names} has a dot in a key, which Marten's functions cannot find")
         else:
             raise ConfigurationError(f"{part!r} is not a part of a document; use fields() or the name of a property")
         if names == [self._serializer.name_of(self._mapping.model, self._mapping.id_field)]:
@@ -223,6 +217,14 @@ class Patch[T]:
         if not isinstance(part, Items):
             raise ConfigurationError("a condition needs a list from fields()")
         return {"expression": f"$ ? ({_json_path(checked([where(item_of(part))])[0], self._serializer)})"}
+
+
+def _address(names: Sequence[str]) -> dict[str, str]:
+    address = {"path": ".".join(names)}
+    if any("." in name for name in names):
+        # Otherwise, Marten's functions would take each part of a key such as "north.east" for a name of its own.
+        address["path_segments"] = _SEPARATOR.join(names)
+    return address
 
 
 def _position(index: int | None) -> dict[str, int]:

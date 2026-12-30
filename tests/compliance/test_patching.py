@@ -492,7 +492,7 @@ async def test_what_cannot_be_patched(store: DocumentStore) -> None:
             (lambda: patch.set(5, 5), "not a part"),
             (lambda: patch.increment(x.string), "only a number"),
             (lambda: patch.increment(x.words), "only a number"),
-            (lambda: patch.increment(x.number_by_key["a.b"]), "dot in a key"),
+            (lambda: patch.duplicate(x.number, x.number_by_key["a.b"]), "dot in a key"),
             (lambda: patch.append(x.number, 1), "only lists and dictionaries"),
             (lambda: patch.duplicate(x.number), "at least one"),
             (lambda: patch.remove_where(x.words, lambda i: i.like("a%")), "can only compare"),

@@ -3,6 +3,19 @@
 What has changed for users of PyMarten. [Versions and Changes](https://mysticmind.github.io/pymarten/versions) says what
 can change from one version to the next.
 
+## Unreleased
+
+### Changed
+
+- PyMarten follows .NET Marten 10.8. **Update the schema** of a database that PyMarten or Marten 10.7 has made, with
+  `pymarten db-apply`, or let the store do it with `AutoCreate.CREATE_OR_UPDATE`. Three of the functions for patches are
+  newer. With `TagStorage.HSTORE`, the index of the tags gets another setting, which makes finding new events faster.
+  Nothing is built again. .NET Marten 10.7 would put both back if it updates the schema, so update both sides together.
+
+### New
+
+- Patches can change what is under a dictionary key that contains a dot, such as `"north.east"`.
+
 ## 0.1.0a5 (2026-12-30)
 
 ### Faster

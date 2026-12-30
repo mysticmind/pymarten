@@ -4,7 +4,15 @@ from dataclasses import replace
 
 import pytest
 
-from tests.parity.catalog import Catalog, Plan, contradictions, marker_problems, missing_ports, plan_problems
+from tests.parity.catalog import (
+    Catalog,
+    Plan,
+    contradictions,
+    marker_problems,
+    missing_ports,
+    plan_problems,
+    settled,
+)
 
 SUITE = "EventAppendCompliance"
 TEST = f"{SUITE}.starting_a_stream_that_already_exists_is_refused"
@@ -65,6 +73,17 @@ def test_an_excluded_test_needs_no_port(catalog: Catalog, plan: Plan) -> None:
     excluding = replace(plan, ported=frozenset({SUITE}), excluded_tests={TEST.partition(".")[2]: "some reason"})
 
     assert missing_ports(catalog, excluding, catalog.suites[SUITE] - {TEST}) == []
+
+
+def test_a_pending_test_needs_no_port_yet(catalog: Catalog, plan: Plan) -> None:
+    pending = replace(plan, ported=frozenset({SUITE}), pending=frozenset({TEST}))
+
+    assert missing_ports(catalog, pending, catalog.suites[SUITE] - {TEST}) == []
+    assert settled(pending, catalog.suites[SUITE] - {TEST}) == []
+    assert settled(pending, [TEST]) == [f"{TEST} is ported, but still pending in the plan"]
+    assert plan_problems(catalog, replace(plan, pending=frozenset({"Typo.test"}))) == [
+        "pending test Typo.test does not exist"
+    ]
 
 
 def test_an_excluded_test_must_exist(catalog: Catalog, plan: Plan) -> None:

@@ -1,7 +1,7 @@
 {
  "source": "Marten",
- "version": "10.7.0",
- "declared_tests": 7126,
+ "version": "10.8.0-alpha.3",
+ "declared_tests": 7240,
  "projects": {
   "CompiledQueryTests": {
    "CorrectnessGate.cs": {
@@ -306,6 +306,16 @@
     "Bug_5577_sticky_lifetime_has_no_failure_state": [
      "a_retry_after_the_backend_dies_must_not_leave_the_transaction",
      "a_timeout_must_not_leave_the_session_answering_bare_25P02"
+    ]
+   },
+   "Bugs/Bug_6502_queued_sql_that_returns_rows.cs": {
+    "Bug_6502_queued_sql_that_returns_rows": [
+     "a_row_returning_statement_before_a_concurrency_check_is_refused_and_named",
+     "a_statement_that_returns_nothing_leaves_the_concurrency_check_alone",
+     "a_row_returning_statement_after_every_answer_is_harmless_and_allowed",
+     "a_row_returning_statement_after_every_answer_still_commits",
+     "a_row_returning_statement_beside_an_inline_snapshot_is_refused_and_named",
+     "a_statement_that_returns_nothing_beside_an_inline_snapshot_saves"
     ]
    },
    "Bugs/Indexes/Bug_2893_fulltext_index_creation.cs": {
@@ -799,7 +809,8 @@
      "can_get_revision_when_it_is_empty_always_null",
      "store_and_retrieve_revision",
      "override_the_revision",
-     "store_and_then_clear_revision"
+     "store_and_then_clear_revision",
+     "concurrent_writes_from_many_threads_keep_every_version"
     ]
    },
    "Logging/DefaultMartenLoggerTests.cs": {
@@ -1370,6 +1381,13 @@
      "use_npgsql_data_source_with_a_builder_factory_keeps_the_add_marten_builder_configuration"
     ]
    },
+   "database_descriptor_port.cs": {
+    "database_descriptor_port": [
+     "the_port_comes_from_the_connection_string",
+     "the_store_database_descriptor_carries_the_port",
+     "two_databases_on_one_host_with_different_ports_are_different_servers"
+    ]
+   },
    "delete_all_for_tenant_sql_injection.cs": {
     "delete_all_for_tenant_sql_injection": [
      "tenant_id_is_bound_as_a_parameter_not_interpolated"
@@ -1749,7 +1767,8 @@
      "pool_exhaustion_is_not_retried_because_it_cannot_be_told_apart_from_a_read_timeout",
      "raw_io_failures_are_not_retried",
      "the_real_cause_is_found_through_martens_own_wrapper",
-     "an_aggregate_retries_only_when_every_inner_failure_is_safe"
+     "an_aggregate_retries_only_when_every_inner_failure_is_safe",
+     "a_save_that_committed_is_never_replayed"
     ]
    }
   },
@@ -2286,6 +2305,21 @@
      "run_asynchronously"
     ]
    },
+   "FlatTableProjections/flat_table_sql_rebuild.cs": {
+    "flat_table_sql_rebuild": [
+     "the_sql_rebuild_writes_what_the_event_by_event_rebuild_writes",
+     "a_projection_that_starts_behind_catches_up_in_sql_and_then_follows_the_events",
+     "with_conjoined_tenancy_the_events_of_every_tenant_are_rebuilt",
+     "with_conjoined_tenancy_the_daemon_writes_the_rows_of_every_tenant",
+     "a_rebuild_of_a_composite_empties_the_flat_table_in_it",
+     "with_conjoined_tenancy_a_rebuild_of_one_tenant_is_refused",
+     "a_serializer_that_stores_members_under_other_names_is_noticed_and_the_events_are_applied_instead",
+     "a_range_that_fails_stops_the_rebuild_and_the_next_one_applies_the_events",
+     "mappings_that_cannot_be_expressed_in_sql_say_why_and_are_rebuilt_event_by_event",
+     "times_are_read_from_the_stored_event_as_they_are_written_from_the_event",
+     "the_statements_of_a_range"
+    ]
+   },
    "Internals/AsyncOptionsTests.cs": {
     "AsyncOptionsTests": [
      "teardown_by_view_type_1",
@@ -2344,6 +2378,15 @@
      "a_healthy_batch_of_several_progression_updates_reports_nothing",
      "an_ordinary_document_batch_is_untouched",
      "a_document_write_mixed_in_with_a_stale_progression_update_still_commits"
+    ]
+   },
+   "Internals/Bug_jasperfx_667_skipped_batch_claims_unscanned_ceiling.cs": {
+    "skipped_batch_claims_unscanned_ceiling": [
+     "a_batch_of_unknown_events_claims_only_the_rows_it_read",
+     "paging_past_unknown_events_still_reaches_the_known_ones",
+     "a_batch_of_skipped_serialization_errors_claims_only_the_rows_it_read",
+     "the_window_step_walk_claims_only_the_rows_it_read",
+     "the_daemon_projects_the_events_after_a_batch_of_unknown_ones"
     ]
    },
    "Internals/GapDetectorTest.cs": {
@@ -2498,6 +2541,60 @@
      "try_to_append_with_for_tenant_in_subscription"
     ]
    },
+   "ProjectionDefinitions/classifying_a_changed_projection_definition.cs": {
+    "classifying_a_changed_projection_definition": [
+     "an_added_event_type_needs_nothing_when_the_store_holds_no_events_of_it",
+     "an_added_event_type_needs_a_refold_when_the_store_holds_events_of_it",
+     "an_added_document_member_with_a_changed_handler_is_a_backfill_and_says_it_is_advice",
+     "a_changed_handler_body_is_a_refold_that_cannot_tell_a_refactor_from_a_change",
+     "a_removed_document_member_is_a_refold",
+     "a_structural_change_asks_for_a_new_version",
+     "a_definition_stored_without_code_is_compared_by_structure_and_recorded_again",
+     "a_structural_change_is_still_found_when_the_code_cannot_be_compared"
+    ]
+   },
+   "ProjectionDefinitions/inline_projection_definitions.cs": {
+    "inline_projection_definitions": [
+     "the_first_save_records_the_definition_and_later_saves_ask_nothing",
+     "an_inline_projection_is_not_compared_when_the_store_does_not_opt_in",
+     "a_changed_inline_projection_is_reported_once_and_stays_mixed",
+     "throw_mode_refuses_the_save_until_the_change_is_accepted",
+     "rebuilding_an_inline_projection_clears_the_mixed_state"
+    ]
+   },
+   "ProjectionDefinitions/projection_definitions_with_a_database_per_tenant.cs": {
+    "projection_definitions_with_a_database_per_tenant": [
+     "each_tenant_database_keeps_its_own_definition"
+    ]
+   },
+   "ProjectionDefinitions/projection_definitions_without_a_database.cs": {
+    "projection_definitions_without_a_database": [
+     "the_store_lists_its_inline_projections_as_well_as_its_async_ones",
+     "write_then_check_the_lock_file_with_no_database",
+     "a_changed_projection_fails_the_check_with_no_database"
+    ]
+   },
+   "ProjectionDefinitions/tracking_projection_definitions.cs": {
+    "tracking_projection_definitions": [
+     "a_store_that_does_not_opt_in_gets_no_table_no_query_and_no_log_line",
+     "the_table_appears_when_a_store_opts_in_later_and_neither_store_sees_drift",
+     "the_first_start_records_the_definition_as_clean",
+     "the_source_generator_hashed_the_projection_in_this_assembly",
+     "an_unchanged_definition_writes_nothing_and_logs_nothing",
+     "a_changed_definition_stays_mixed_across_restarts_and_is_reported_at_every_start",
+     "record_mode_stores_the_change_and_logs_it_at_information_level",
+     "a_finished_rebuild_clears_the_mixed_state",
+     "accepting_the_change_clears_the_mixed_state_without_a_rebuild",
+     "a_change_can_be_accepted_before_any_node_runs_the_new_build",
+     "the_fingerprint_command_accepts_a_change_in_the_database",
+     "the_fingerprint_command_refuses_to_accept_on_a_store_that_does_not_track_definitions",
+     "throw_mode_refuses_to_start_the_shard_until_the_change_is_accepted",
+     "an_old_node_whose_definition_was_superseded_logs_it_and_still_starts",
+     "under_throw_a_superseded_node_still_starts",
+     "conjoined_tenancy_keeps_one_row_for_the_projection_and_not_one_per_tenant",
+     "a_database_that_was_not_migrated_keeps_starting_its_shards"
+    ]
+   },
    "Resiliency/daemon_batch_pipeline_defaults.cs": {
     "daemon_batch_pipeline_defaults": [
      "the_default_is_public_api",
@@ -2556,6 +2653,48 @@
      "see_the_dead_letter_events"
     ]
    },
+   "ShardCounts/changing_a_shard_count.cs": {
+    "changing_a_shard_count": [
+     "a_changed_count_does_not_start_until_a_rebuild",
+     "a_new_version_runs_beside_the_old_one",
+     "two_layouts_that_both_start_without_progress",
+     "the_fence_holds_a_node_that_knows_nothing_about_ranges",
+     "a_rebuild_puts_the_fence_up_before_it_replays",
+     "other_nodes_wait_for_the_end_of_a_rebuild",
+     "ranges_that_start_from_the_present_are_fenced_too",
+     "a_rebuild_of_ranges_that_start_at_a_later_sequence",
+     "an_unfinished_rebuild_by_identity_of_the_one_shard_holds_the_ranges_back"
+    ]
+   },
+   "ShardCounts/one_projection_in_several_shards.cs": {
+    "one_projection_in_several_shards": [
+     "thousands_of_guid_streams",
+     "thousands_of_string_streams",
+     "a_registration_with_a_shard_count",
+     "one_stream_id_in_several_tenants_is_one_shards",
+     "the_fallbacks_of_the_loader_keep_to_the_range",
+     "reading_the_progress_of_the_projection",
+     "correcting_positions_above_the_last_event_leaves_the_fence",
+     "not_with_events_partitioned_by_tenant",
+     "one_shard_builds_the_same_query_as_ever",
+     "a_single_stream_is_rebuilt_in_the_shard_that_has_it"
+    ]
+   },
+   "ShardCounts/shards_on_several_nodes.cs": {
+    "shards_on_several_nodes": [
+     "the_shards_run_on_two_nodes_and_move_when_one_stops"
+    ]
+   },
+   "ShardCounts/slices_in_postgresql.cs": {
+    "slices_in_postgresql": [
+     "the_expressions",
+     "the_slice_of_a_guid",
+     "the_slice_of_a_string",
+     "postgresql_and_dotnet_agree_on_many_streams",
+     "the_filter_of_a_range_takes_exactly_its_slices",
+     "a_row_is_hashed_once"
+    ]
+   },
    "Specifications/async_daemon_specifications.cs": {
     "async_daemon_specifications": [
      "an_async_projection_catches_up_with_an_appended_event",
@@ -2597,6 +2736,11 @@
      "register_subscription_and_part_of_shards",
      "start_up_the_subscription",
      "validate_on_uniqueness_of_shard_names_with_subscriptions_and_projections"
+    ]
+   },
+   "Subscriptions/subscription_timeouts_are_failures.cs": {
+    "subscription_timeouts_are_failures": [
+     "the_failed_page_is_delivered_again"
     ]
    },
    "Subscriptions/subscriptions_end_to_end.cs": {
@@ -2746,17 +2890,9 @@
    "HealthChecks/HighWaterHealthCheckTests.cs": {
     "HighWaterHealthCheckTests": [
      "registers_settings_timeprovider_tracker_and_check",
-     "healthy_when_no_async_projections_even_if_mark_is_stuck",
-     "healthy_when_daemon_mode_is_disabled_even_if_mark_is_stuck",
-     "healthy_when_mark_is_caught_up",
-     "healthy_within_grace_window_when_mark_first_seen_behind",
-     "unhealthy_when_mark_stuck_behind_past_threshold",
-     "healthy_when_mark_advances_before_threshold",
      "healthy_when_the_per_tenant_poll_is_fresh_even_though_the_mark_is_behind",
      "unhealthy_when_the_per_tenant_poll_is_stale_even_though_the_mark_is_caught_up",
      "the_extended_progression_heartbeat_column_is_never_consulted",
-     "autorestart_triggers_a_restart_once_and_still_reports_unhealthy",
-     "without_autorestart_no_restart_is_attempted",
      "database_filter_excluding_the_database_reports_healthy_despite_stuck_mark",
      "database_filter_including_the_database_still_detects_stuck_mark",
      "scoped_database_filter_excluding_the_database_reports_healthy_despite_stuck_mark",
@@ -2780,28 +2916,19 @@
      "a_source_generated_json_context_leaves_the_bytes_out_too",
      "replacing_the_resolver_through_configure_keeps_the_bytes_out",
      "a_null_payload_is_stored_as_null_and_loads_as_null",
-     "an_empty_payload_is_not_null",
      "insert_update_and_store_all_write_the_payload",
-     "large_payload_round_trip",
-     "load_many_and_linq_queries_carry_the_payload",
      "a_select_projection_of_the_metadata_never_reads_the_payload",
      "linq_can_filter_on_whether_there_is_a_payload",
-     "batched_queries_carry_the_payload",
      "compiled_queries_carry_the_payload",
      "bulk_insert_writes_the_payload",
      "patching_leaves_the_payload_alone",
-     "identity_map_returns_the_same_instance_with_the_payload",
      "dirty_tracking_saves_a_change_to_the_payload_alone",
      "dirty_tracking_writes_nothing_when_nothing_changed",
      "dirty_tracking_follows_the_payload_after_a_save",
-     "soft_deleted_binary_documents_keep_their_payload",
-     "conjoined_tenancy_keeps_each_tenants_payload",
      "works_with_numeric_revisions",
      "works_with_optimistic_concurrency",
-     "works_with_a_string_identity",
      "hierarchies_store_the_payload_on_the_root_table",
      "a_sub_class_cannot_be_binary_under_a_root_that_is_not",
-     "include_carries_the_payload_of_the_included_document",
      "the_column_is_added_to_an_existing_table_by_a_migration",
      "the_mapping_has_the_column_only_for_a_binary_document"
     ]
@@ -3442,16 +3569,6 @@
      "load_with_batch_query_should_not_return_document_from_other_tenant"
     ]
    },
-   "Bugs/Tenancy/Bug_4801_identity_map_cross_tenant_load.cs": {
-    "document_tenancy_regressions": [
-     "optimistic_concurrency_version_tracking_is_tenant_scoped",
-     "load_across_tenants_via_for_tenant_dirty_tracking",
-     "store_across_tenants_does_not_overwrite_other_tenant_cache",
-     "delete_via_for_tenant_ejects_only_that_tenants_cache",
-     "for_tenant_matching_the_sessions_own_tenant_shares_the_identity_map",
-     "load_across_tenants_via_for_tenant_identity_only"
-    ]
-   },
    "Bugs/Tenancy/Bug_4947_for_tenant_tenantless_documents.cs": {
     "document_tenancy_regressions": [
      "pending_tenantless_document_is_visible_through_for_tenant",
@@ -3460,13 +3577,6 @@
      "tenantless_document_stored_through_for_tenant_is_visible_to_the_parent_session",
      "conjoined_documents_stay_isolated_per_tenant",
      "mixed_store_shares_only_the_tenancy_neutral_document"
-    ]
-   },
-   "Bugs/Tenancy/Bug_4956_for_tenant_conjoined_isolation.cs": {
-    "document_tenancy_regressions": [
-     "base_session_cannot_see_other_tenants_pending_conjoined_write",
-     "same_tenant_view_sees_its_own_pending_conjoined_write",
-     "for_tenant_matching_base_tenant_shares_pending_writes_both_directions"
     ]
    },
    "Bugs/bug_1338_Validate_Null_ForeignKeyDefinition_ReferenceDocumenType.cs": {
@@ -3486,36 +3596,12 @@
    },
    "Concurrency/assert_expected_version.cs": {
     "assert_expected_version": [
-     "assert_expected_version_on_a_type_without_concurrency_throws",
-     "matching_version_succeeds_without_changing_the_document",
-     "stale_version_throws_and_rolls_back_other_writes",
-     "missing_document_throws_concurrency_exception",
-     "entity_overload_checks_the_loaded_version",
-     "disabled_session_concurrency_still_honors_the_assertion",
-     "matching_revision_succeeds_without_changing_the_revision",
-     "stale_revision_throws",
-     "soft_deleted_document_fails_the_assertion",
-     "mixed_batch_with_a_revisioned_upsert_keeps_result_sets_aligned"
+     "disabled_session_concurrency_still_honors_the_assertion"
     ]
    },
    "Concurrency/delete_expected_version.cs": {
     "delete_expected_version": [
-     "delete_expected_version_on_a_type_without_concurrency_throws",
-     "delete_expected_revision_on_a_guid_versioned_type_throws",
-     "matching_version_deletes_the_document",
-     "stale_version_throws_and_leaves_the_document",
-     "ordinary_delete_still_succeeds_after_a_concurrent_update",
-     "missing_document_throws_concurrency_exception",
-     "entity_overload_deletes_when_the_version_matches",
      "disabled_session_concurrency_still_honors_delete_expected_version",
-     "matching_revision_deletes_the_document",
-     "stale_revision_throws_and_leaves_the_document",
-     "soft_delete_with_matching_version_marks_the_row_deleted_without_changing_version",
-     "mixed_batch_with_a_revisioned_upsert_keeps_result_sets_aligned",
-     "a_revision_is_matched_on_equality",
-     "a_soft_deleted_row_is_refused_by_the_revision_check_too",
-     "a_failed_check_rolls_back_the_rest_of_the_unit_of_work",
-     "the_check_is_scoped_to_the_tenant_on_a_conjoined_table",
      "object_and_string_id_overloads",
      "pending_changes_report_the_version_checked_delete",
      "an_identity_map_session_forgets_the_deleted_document"
@@ -3848,17 +3934,6 @@
      "query_for_only_a_subclass_with_where_clause"
     ]
    },
-   "HierarchicalStorage/persist_and_load_for_hierarchy_Tests.cs": {
-    "persist_and_load_for_hierarchy_Tests": [
-     "persist_and_delete_subclass",
-     "persist_and_delete_subclass_2",
-     "persist_and_delete_top",
-     "persist_and_delete_top_2",
-     "persist_and_load_subclass",
-     "persist_and_load_subclass_async",
-     "persist_and_load_top_level"
-    ]
-   },
    "HierarchicalStorage/query_through_mixed_population_Tests.cs": {
     "query_through_mixed_population_Tests": [
      "clean_by_subclass_only_deletes_the_one_subclass",
@@ -3879,6 +3954,16 @@
    "HierarchicalStorage/query_through_mixed_population_multi_tenanted.cs": {
     "query_through_mixed_population_multi_tenanted": [
      "query_tenanted_data_with_any_tenant_predicate"
+    ]
+   },
+   "Indexes/NgramIndexSchemaTests.cs": {
+    "NgramIndexSchemaTests": [
+     "document_in_a_schema_of_its_own",
+     "storage_is_created_on_first_use",
+     "can_remove_all_the_storage",
+     "ddl_of_a_document_in_the_schema_of_the_store",
+     "ddl_of_a_document_in_a_schema_of_its_own",
+     "follows_a_store_schema_that_is_set_later"
     ]
    },
    "Indexes/NgramRankTests.cs": {
@@ -4246,7 +4331,6 @@
      "use_fluent_interface",
      "will_not_cross_the_streams",
      "bulk_insert_respects_tenancy",
-     "write_to_tenant",
      "can_delete_a_document_by_tenant",
      "can_delete_a_document_by_id_and_tenant_Guid",
      "can_delete_a_document_by_id_and_tenant_int",
@@ -5102,15 +5186,6 @@
      "end_to_end_string_identification_at_specified_version"
     ]
    },
-   "Aggregation/stream_compacting_and_async_shards.cs": {
-    "stream_compacting_and_async_shards": [
-     "compaction_is_refused_while_an_async_projection_and_a_subscription_have_not_processed_the_events",
-     "compaction_is_refused_while_only_a_subscription_is_behind",
-     "compaction_proceeds_once_every_shard_has_processed_the_events",
-     "the_compacted_aggregates_own_async_projection_being_behind_does_not_block_compaction",
-     "another_aggregates_async_projection_of_the_stream_still_blocks_compaction"
-    ]
-   },
    "Aggregation/stream_compacting_and_open_high_water_skips.cs": {
     "stream_compacting_and_open_high_water_skips": [
      "an_open_skip_with_the_events_in_its_gaps_refuses_compaction",
@@ -5133,7 +5208,6 @@
    },
    "Aggregation/stream_compacting_safety.cs": {
     "stream_compacting_safety": [
-     "a_string_stream_folding_to_null_keeps_every_event",
      "an_archiver_closed_over_the_session_runs_before_the_events_are_deleted",
      "an_archiver_closed_over_the_operations_type_still_runs",
      "an_archiver_this_store_cannot_call_refuses_the_compaction"
@@ -5240,21 +5314,11 @@
      "tag_queries_exclude_archived_events"
     ]
    },
-   "Archiving/aggregate_stream_stats_with_archived_partitioning.cs": {
-    "aggregate_stream_stats_with_archived_partitioning": [
-     "archived_partition_counts_only_when_asked_for"
-    ]
-   },
    "Archiving/archiving_and_compacting_one_stream.cs": {
     "archiving_and_compacting_one_stream": [
      "compact_a_finished_stream_then_archive_it",
      "compacting_an_archived_stream_does_nothing",
      "a_compacted_stream_still_takes_appends_and_an_archived_one_does_not"
-    ]
-   },
-   "Archiving/event_range_counts_with_archived_stream_partitioning.cs": {
-    "event_range_counts_with_archived_stream_partitioning": [
-     "archived_partition_never_counts"
     ]
    },
    "Archiving/start_stream_with_id_of_previously_archived_stream.cs": {
@@ -5651,6 +5715,13 @@
      "disposing_a_daemon_closes_its_listen_connection_and_a_new_daemon_opens_one"
     ]
    },
+   "Bugs/Bug_6456_collection_passed_as_event_data.cs": {
+    "Bug_6456_collection_passed_as_event_data": [
+     "a_collection_is_stored_with_a_warning_by_default",
+     "a_collection_is_refused_when_opted_in",
+     "an_event_type_registered_on_purpose_is_still_allowed_when_opted_in"
+    ]
+   },
    "Bugs/Bug_6461_query_events_by_guid_shaped_stream_key.cs": {
     "Bug_6461_query_events_by_guid_shaped_stream_key": [
      "a_string_keyed_stream_whose_key_is_the_text_of_a_guid_is_found",
@@ -5672,6 +5743,21 @@
    "Bugs/Bug_6464_load_event_filters_by_tenant.cs": {
     "Bug_6464_load_event_filters_by_tenant": [
      "load_by_id_only_reads_the_sessions_tenant"
+    ]
+   },
+   "Bugs/Bug_6470_6455_events_appended_during_save.cs": {
+    "Bug_6470_6455_events_appended_during_save": [
+     "an_inline_projection_that_starts_a_stream_is_refused",
+     "a_before_save_listener_that_appends_is_refused_by_default",
+     "a_before_save_listener_that_starts_a_stream_is_refused_by_default",
+     "opted_in_listeners_run_before_event_processing_and_their_events_are_written_whole"
+    ]
+   },
+   "Bugs/Bug_6491_retry_after_a_failed_commit_appends_once.cs": {
+    "Bug_6491_retry_after_a_failed_commit_appends_once": [
+     "a_plain_append_retried_on_the_same_session_is_stored_once",
+     "a_started_stream_retried_on_the_same_session_is_stored_once",
+     "a_lost_dcb_boundary_is_reported_again_on_a_retry"
     ]
    },
    "Bugs/BulkInsert/Bug_4625_bulk_insert_events_derives_aggregate_type_name.cs": {
@@ -5940,7 +6026,10 @@
    },
    "Bugs/Schema/Bug_6459_two_stores_with_different_metadata_flags.cs": {
     "event_schema_regressions": [
-     "a_flags_off_store_does_not_replace_the_append_function_of_a_flags_on_store"
+     "a_second_store_on_the_schema_with_other_metadata_flags_is_warned_about",
+     "a_second_store_on_the_schema_with_another_append_mode_is_warned_about",
+     "stores_with_the_same_settings_share_a_schema",
+     "an_append_that_finds_the_function_in_another_form_says_why"
     ]
    },
    "Bugs/Tenancy/Bug_2296_tenant_session_in_grouper.cs": {
@@ -5975,6 +6064,20 @@
     "event_tenancy_regressions": [
      "append_by_guid_from_two_tenants_in_one_save_keeps_each_tenant_in_its_own_stream",
      "append_by_string_from_two_tenants_in_one_save_keeps_each_tenant_in_its_own_stream"
+    ]
+   },
+   "Bugs/Tenancy/Bug_6469_exclusive_writes_through_for_tenant.cs": {
+    "Bug_6469_exclusive_writes_through_for_tenant": [
+     "append_exclusive_through_for_tenant_then_save",
+     "fetch_for_exclusive_writing_through_for_tenant_then_save",
+     "the_root_session_and_the_nested_session_share_one_transaction"
+    ]
+   },
+   "Bugs/Tenancy/Bug_6472_6473_for_tenant_fetch_latest.cs": {
+    "Bug_6472_6473_for_tenant_fetch_latest": [
+     "fetch_latest_after_a_refused_save_reads_the_database",
+     "fetch_latest_through_for_tenant_after_a_refused_save_reads_the_database",
+     "fetch_latest_through_a_second_for_tenant_session_after_a_save_is_current"
     ]
    },
    "BulkEventAppendTests.cs": {
@@ -6020,6 +6123,16 @@
      "every_document_compliance_suite_is_enrolled_or_excused"
     ]
    },
+   "Compliance/marten_event_store_compliance_rebuild_by_identity.cs": {
+    "MartenRebuildByIdentityCompliance": [
+     "a_tenant_resumes_its_own_rebuild_under_tenant_partitioned_events_on_marten"
+    ]
+   },
+   "Compliance/marten_event_store_compliance_rebuild_by_identity_from_tags.cs": {
+    "MartenRebuildByIdentityFromTagCompliance": [
+     "each_tenant_rebuilds_its_own_tag_values_under_tenant_partitioned_events_on_marten"
+    ]
+   },
    "Daemon/event_type_index_tests.cs": {
     "event_type_index_tests": [
      "event_type_index_is_created_when_enabled",
@@ -6041,6 +6154,36 @@
      "a_floor_outlives_every_data_reset_but_not_complete_removal",
      "tenant_ids_are_corrected_like_every_other_tenant_id",
      "an_operator_clear_of_a_floor_that_was_never_set_is_a_no_op"
+    ]
+   },
+   "Daemon/rebuilding_by_identity.cs": {
+    "rebuilding_by_identity": [
+     "streams_with_string_identities_are_rebuilt",
+     "a_page_leaves_the_queue_as_it_commits_and_the_end_marks_the_shard_continuous",
+     "abandoning_removes_the_queue_and_the_documents_and_keeps_the_plan_until_a_rebuild",
+     "a_projection_asks_for_it_in_its_own_options",
+     "every_tenant_of_a_conjoined_store_has_its_own_plan_and_its_own_queue",
+     "a_page_of_a_plan_that_was_replaced_does_not_commit_into_the_new_plan",
+     "an_unreadable_event_the_rebuild_skips_is_left_out_and_dead_lettered",
+     "natural_keys_are_written_again"
+    ],
+    "rebuilding_by_identity_with_a_database_per_tenant": [
+     "each_database_has_its_own_plan_and_queue"
+    ]
+   },
+   "Daemon/rebuilding_by_identity_from_tags.cs": {
+    "rebuilding_by_identity_from_tags": [
+     "guids",
+     "strings",
+     "ints",
+     "longs",
+     "dates",
+     "strong_typed_identities",
+     "an_event_under_two_tag_types_is_read_once_and_is_in_each_identity_once",
+     "a_day_stored_as_infinity_is_the_same_identity_as_the_day",
+     "only_events_of_the_projections_stream_type",
+     "a_date_is_parked_by_the_rebuild_and_replayed",
+     "a_projection_grouped_by_a_tag_asks_for_it_in_its_own_options"
     ]
    },
    "Dcb/Bug_4591_truly_concurrent_dcb_tag_appends_both_commit.cs": {
@@ -6179,10 +6322,7 @@
    },
    "Dcb/Bug_6078_operations_move_dcb_tag_versions.cs": {
     "dcb_boundary_regressions": [
-     "a_boundary_that_read_an_archived_stream_conflicts",
-     "a_boundary_that_read_while_the_stream_was_archived_conflicts_with_the_un_archive",
      "an_un_archive_of_a_tag_that_never_had_a_row_still_conflicts",
-     "a_boundary_conflicts_with_a_tag_assigned_to_events_it_did_not_read",
      "an_assignment_that_matches_nothing_writes_no_row",
      "a_boundary_that_read_a_deleted_stream_conflicts",
      "deleting_a_stream_takes_the_rows_of_tags_no_other_stream_carries",
@@ -6192,8 +6332,7 @@
    },
    "Dcb/Bug_6080_assign_tag_where_stays_in_its_tenant.cs": {
     "dcb_tag_storage_regressions": [
-     "assign_tag_where_tags_only_the_session_tenants_events",
-     "assign_tag_where_can_tag_an_archived_event"
+     "assign_tag_where_tags_only_the_session_tenants_events"
     ]
    },
    "Dcb/Bug_6081_v9_tag_tables_upgrade_to_10_defaults.cs": {
@@ -6240,20 +6379,66 @@
     "dcb_tag_storage_regressions": [
      "register_tag_type_through_the_options_interface_refuses_a_date_time_tag",
      "register_tag_type_with_a_table_suffix_refuses_a_date_time_tag",
-     "register_tag_type_accepts_a_date_only_tag",
-     "a_refused_registration_leaves_nothing_registered",
      "the_explicit_unwrapper_overload_refuses_an_unsupported_inner_type",
-     "supported_inner_types_still_register",
-     "a_registration_made_around_the_store_options_is_refused_when_the_store_is_built",
-     "discovery_passes_over_an_identity_wrapping_an_unsupported_type_and_says_why",
-     "discovery_keeps_an_identity_it_can_store"
+     "supported_inner_types_still_register"
     ]
    },
-   "Dcb/Bug_6342_tag_values_do_not_change_with_the_culture.cs": {
-    "dcb_tag_storage_regressions": [
-     "the_hostile_culture_changes_a_plain_to_string",
-     "tags_written_under_another_culture_are_found_under_the_invariant_culture",
-     "tags_written_under_the_invariant_culture_are_found_under_another_culture"
+   "Dcb/Bug_6484_boundary_through_for_tenant.cs": {
+    "Bug_6484_boundary_through_for_tenant": [
+     "an_append_through_for_tenant_breaks_the_tenants_boundary",
+     "boundaries_fetched_through_for_tenant_conflict",
+     "an_append_for_another_tenant_does_not_break_the_boundary",
+     "the_version_rows_are_the_streams_tenants"
+    ]
+   },
+   "Dcb/Bug_6485_single_event_tenancy_boundaries_across_tenant_ids.cs": {
+    "Bug_6485_single_event_tenancy_boundaries_across_tenant_ids": [
+     "sessions_of_two_tenant_ids_conflict_on_the_events_they_both_read",
+     "an_append_from_another_tenant_id_breaks_the_boundary",
+     "the_version_rows_are_the_default_tenants",
+     "a_boundary_over_rows_left_under_another_tenant_id_still_catches_an_append",
+     "a_boundary_over_rows_left_under_another_tenant_id_commits_when_nothing_changed"
+    ]
+   },
+   "Dcb/Bug_6486_tags_appended_through_for_tenant.cs": {
+    "Bug_6486_tags_appended_through_for_tenant": [
+     "every_tag_of_one_type_is_stored_for_the_streams_tenant",
+     "hstore_tags_are_stored_on_the_streams_tenant_event"
+    ]
+   },
+   "Dcb/Bug_6487_events_exist_over_two_tag_types.cs": {
+    "Bug_6487_events_exist_over_two_tag_types": [
+     "an_event_matching_either_tag_type_exists",
+     "the_event_type_of_a_condition_still_applies",
+     "another_tenants_event_does_not_exist"
+    ]
+   },
+   "Dcb/Bug_6488_date_only_min_and_max_tags.cs": {
+    "Bug_6488_date_only_min_and_max_tags": [
+     "a_started_stream_stores_the_day_and_is_found",
+     "an_append_to_an_existing_stream_stores_the_day_and_is_found",
+     "a_row_a_rich_append_stored_as_infinity_is_still_found",
+     "the_dcb_check_still_sees_a_conflict_on_the_day",
+     "a_bulk_insert_stores_the_day",
+     "an_ordinary_day_is_not_matched_by_infinity"
+    ]
+   },
+   "Dcb/Bug_6489_upper_case_tag_table_suffix.cs": {
+    "Bug_6489_upper_case_tag_table_suffix": [
+     "tagged_appends_and_tag_reads_work",
+     "archiving_and_deleting_a_stream_work"
+    ]
+   },
+   "Dcb/Bug_6490_tag_arguments_are_bound_by_name.cs": {
+    "Bug_6490_tag_arguments_are_bound_by_name": [
+     "an_append_from_a_program_with_another_tag_type_order_files_each_tag_in_its_own_table",
+     "the_expected_version_still_reaches_the_function_after_the_named_tag_arguments"
+    ]
+   },
+   "Dcb/Bug_6497_assign_tag_where_through_for_tenant.cs": {
+    "Bug_6497_assign_tag_where_through_for_tenant": [
+     "assign_tag_where_through_for_tenant_tags_and_moves_the_versions_of_that_tenant",
+     "assign_tag_where_on_the_parent_session_tags_and_moves_the_versions_of_the_parents_tenant"
     ]
    },
    "Dcb/archived_partitioning_dcb_tag_tests.cs": {
@@ -6273,6 +6458,14 @@
      "explicit_registration_still_works_when_auto_discovery_is_turned_off",
      "auto_discovered_tag_type_works_for_querying",
      "auto_discovered_tag_type_works_for_fetch_for_writing"
+    ]
+   },
+   "Dcb/batch_through_for_tenant_reads_as_its_tenant.cs": {
+    "batch_through_for_tenant_reads_as_its_tenant": [
+     "a_batched_document_load_query_and_exists_read_as_the_views_tenant",
+     "a_batched_document_load_through_a_query_sessions_for_tenant_reads_as_the_views_tenant",
+     "batched_tag_and_stream_reads_read_as_the_views_tenant",
+     "a_boundary_fetched_in_a_batch_of_the_view_reads_and_appends_as_the_views_tenant"
     ]
    },
    "Dcb/conjoined_tenancy_dcb_tag_tests.cs": {
@@ -6295,12 +6488,7 @@
    },
    "Dcb/dcb_append_condition_exploration.cs": {
     "dcb_append_condition_exploration": [
-     "a_rejected_append_writes_nothing",
-     "disjoint_boundaries_in_parallel_never_conflict",
-     "an_event_in_flight_below_what_the_decision_read_still_conflicts",
-     "a_raced_username_is_claimed_exactly_once",
-     "concurrently_allocated_invoice_numbers_are_gapless_and_unique",
-     "raced_course_subscriptions_respect_both_limits"
+     "a_rejected_append_writes_nothing"
     ]
    },
    "Dcb/dcb_boundary_aggregate_fetch_for_writing_tests.cs": {
@@ -6387,11 +6575,6 @@
      "dcb_tag_members_tag_an_ordinary_append",
      "dcb_tag_members_survive_a_bulk_insert",
      "an_explicit_tag_of_an_unregistered_type_is_refused_rather_than_dropped"
-    ]
-   },
-   "Dcb/dcb_tag_queries_in_a_batch.cs": {
-    "dcb_tag_queries_in_a_batch": [
-     "query_and_aggregate_by_tags_in_a_query_session_batch"
     ]
    },
    "Dcb/dcb_tag_queries_on_a_query_session.cs": {
@@ -6506,6 +6689,14 @@
      "two_tags_of_one_type_are_refused_rather_than_silently_collapsed"
     ]
    },
+   "Dcb/hstore_tag_index_fastupdate.cs": {
+    "hstore_tag_index_fastupdate": [
+     "a_new_index_has_it_off",
+     "an_existing_index_is_changed_and_not_rebuilt",
+     "an_index_left_to_the_operator_is_left_alone",
+     "turning_on_archived_partitioning_with_the_old_index"
+    ]
+   },
    "Dcb/hstore_tag_value_types_tests.cs": {
     "hstore_tag_value_types_tests": [
      "string_tag_round_trips",
@@ -6532,10 +6723,8 @@
      "a_struct_tag_can_be_the_documents_identity",
      "an_aggregate_by_tag_document_registers_with_snapshot",
      "an_aggregate_by_tag_document_without_an_identity_member_is_refused",
-     "an_aggregate_by_tag_document_in_a_composite",
      "a_single_tag_projection_and_an_aggregate_by_tag_document_in_one_composite",
      "rebuilding_one_tag_value_of_an_inline_projection",
-     "rebuilding_an_async_projection_with_no_daemon_folds_up_to_the_committed_position",
      "rebuilding_an_async_projection_goes_through_the_running_daemon",
      "rebuilding_refuses_a_document_no_single_tag_projection_produces"
     ]
@@ -6694,15 +6883,6 @@
      "event_projection_apply_async"
     ]
    },
-   "FetchForWriting/Bug_5144_strong_typed_id_fetch_overloads.cs": {
-    "fetch_for_writing_regressions": [
-     "fetch_for_writing_by_a_guid_backed_strong_typed_id",
-     "fetch_for_exclusive_writing_by_a_strong_typed_id",
-     "fetch_latest_by_a_strong_typed_id",
-     "fetch_for_writing_by_a_string_backed_strong_typed_id",
-     "an_unknown_strong_typed_id_yields_an_empty_handle"
-    ]
-   },
    "FetchForWriting/Bug_5604_expected_version_fetch_needs_one_snapshot.cs": {
     "fetch_for_writing_regressions": [
      "aggregate_is_not_null_when_the_daemon_writes_the_first_snapshot_mid_fetch",
@@ -6746,7 +6926,6 @@
    },
    "FetchForWriting/Bug_6147_6148_fetch_plan_folds.cs": {
     "fetch_for_writing_regressions": [
-     "reading_back_after_an_append_does_not_double_count_the_next_fetch_for_writing",
      "project_latest_on_an_inline_strong_typed_id_aggregate_stores_the_committed_count",
      "fetch_latest_on_an_inline_strong_typed_id_aggregate",
      "project_latest_by_natural_key_on_an_inline_strong_typed_id_aggregate",
@@ -6765,10 +6944,20 @@
      "a_fold_that_queries_the_session_needs_one_connection"
     ]
    },
+   "FetchForWriting/Bug_6467_write_cache_after_publish.cs": {
+    "Bug_6467_write_cache_after_publish": [
+     "fetch_latest_after_the_save_does_not_double_count_the_cached_aggregate"
+    ]
+   },
+   "FetchForWriting/Bug_6515_inline_write_cache_keeps_an_unchanged_aggregate.cs": {
+    "Bug_6515_inline_write_cache_keeps_an_unchanged_aggregate": [
+     "events_the_projection_ignores_keep_the_fetched_aggregate_at_the_committed_version",
+     "a_projection_that_deletes_the_aggregate_drops_the_entry"
+    ]
+   },
    "FetchForWriting/aggregate_write_cache_session.cs": {
     "aggregate_write_cache_session": [
      "inline_write_back_is_the_projected_instance_when_apply_returns_a_new_one",
-     "async_fetch_puts_nothing_in_the_cache_before_the_commit",
      "a_failed_commit_writes_nothing_back"
     ]
    },
@@ -6893,24 +7082,11 @@
     "caching_aggregates_on_every_fetch_for_writing_path": [
      "each_hop_of_a_chain_is_served_from_the_cache",
      "a_cache_hit_folds_onto_the_cached_aggregate",
-     "a_cache_ahead_of_the_stream_is_not_used",
-     "a_stale_entry_still_yields_the_correct_aggregate",
-     "the_expected_version_is_checked_against_the_stream_not_the_cache",
-     "cached_aggregates_do_not_cross_tenants",
-     "an_archived_live_stream_is_not_served_from_the_cache",
-     "a_tombstoned_stream_is_not_served_from_the_cache_in_a_batch",
      "fetch_many_from_the_cache_still_queues_the_up_front_lock"
     ]
    },
    "FetchForWriting/caching_async_aggregates_for_writing.cs": {
     "caching_async_aggregates_for_writing": [
-     "cold_fetch_matches_the_uncached_aggregate_and_seeds_the_cache",
-     "cache_hit_folds_only_the_delta",
-     "stale_cache_entry_still_yields_the_correct_aggregate",
-     "optimistic_concurrency_still_fires_against_a_warm_cache",
-     "cache_ahead_of_the_database_falls_back_to_the_uncached_path",
-     "cached_aggregates_do_not_leak_across_tenants",
-     "caching_is_off_unless_the_aggregate_type_opts_in",
      "take_is_exclusive_so_two_readers_cannot_share_one_mutable_instance"
     ]
    },
@@ -6923,22 +7099,6 @@
      "repeated_fetch_write_rounds_stay_correct_across_many_hits",
      "two_sessions_racing_one_stream_leave_exactly_one_entry_at_the_winning_version",
      "entries_do_not_cross_between_sessions_committing_different_streams"
-    ]
-   },
-   "FetchForWriting/caching_live_aggregates_for_writing.cs": {
-    "caching_live_aggregates_for_writing": [
-     "cold_fetch_matches_the_uncached_aggregate_and_seeds_the_cache",
-     "a_cache_hit_folds_only_the_events_after_the_cached_version",
-     "an_exclusive_fetch_uses_the_cache_too",
-     "each_hop_of_a_chain_reads_only_the_previous_hops_events",
-     "a_stale_entry_still_yields_the_correct_aggregate",
-     "optimistic_concurrency_still_fires_against_a_warm_cache",
-     "a_cache_ahead_of_the_database_falls_back_to_the_uncached_path",
-     "an_archived_stream_is_not_served_from_the_cache",
-     "a_tombstoned_stream_is_not_served_from_the_cache",
-     "folding_this_sessions_own_events_in_session_does_not_reach_the_cache",
-     "cached_aggregates_do_not_leak_across_tenants",
-     "caching_is_off_unless_the_aggregate_type_opts_in"
     ]
    },
    "FetchForWriting/conjoined_tenancy_natural_key_tests.cs": {
@@ -7100,14 +7260,8 @@
     "fetching_by_natural_key": [
      "fetch_for_writing_new_stream_by_natural_key_returns_null_aggregate",
      "fetch_for_writing_existing_stream_by_natural_key",
-     "fetch_for_writing_and_append_events_by_natural_key",
      "fetch_latest_by_natural_key",
-     "fetch_for_exclusive_writing_by_natural_key",
      "null_natural_key_value_is_silently_skipped",
-     "natural_key_with_wrapped_string_type",
-     "live_fetch_for_writing_by_natural_key",
-     "live_fetch_latest_by_natural_key",
-     "string_identity_fetch_for_writing_by_natural_key",
      "fetch_for_writing_with_expected_version_by_natural_key",
      "concurrent_fetches_by_natural_key_with_optimistic_concurrency",
      "natural_key_source_on_projection_class_with_string_streams"
@@ -7292,8 +7446,6 @@
    },
    "FetchForWriting/natural_key_stream_identity_clash.cs": {
     "natural_key_stream_identity_clash": [
-     "a_string_key_on_a_string_identity_store_is_refused",
-     "a_string_key_on_a_guid_identity_store_is_fine",
      "a_wrapped_string_key_on_a_string_identity_store_is_fetched_by_key"
     ]
    },
@@ -7319,13 +7471,6 @@
    },
    "FetchForWriting/reading_after_fetch_for_writing_in_the_same_session.cs": {
     "reading_after_fetch_for_writing_in_the_same_session": [
-     "project_latest_applies_the_appended_event_once",
-     "project_latest_answers_the_same_when_called_twice",
-     "project_latest_after_fetch_latest_applies_the_appended_event_once",
-     "committing_after_project_latest_leaves_the_aggregate_counted_once",
-     "fetch_latest_answers_the_same_when_called_twice_after_the_commit",
-     "fetch_latest_answers_the_same_twice_when_an_event_replaces_the_aggregate",
-     "project_latest_applies_an_event_appended_after_the_commit",
      "fetch_latest_after_the_commit_returns_the_committed_aggregate"
     ]
    },
@@ -7404,6 +7549,18 @@
      "building_the_daemon_logs_how_each_async_projection_handles_a_failing_identity"
     ]
    },
+   "Parking/slice_index_identity_types.cs": {
+    "slice_index_identity_types": [
+     "guids",
+     "strings",
+     "ints",
+     "longs",
+     "dates",
+     "strong_typed_guids",
+     "strong_typed_ints",
+     "strong_typed_strings"
+    ]
+   },
    "Projections/AggregationProjectionTests.cs": {
     "AggregationProjectionTests": [
      "applies_to_type"
@@ -7456,6 +7613,15 @@
      "nullable_value_type_with_null_writes_dbnull"
     ]
    },
+   "Projections/Flattened/Bug_6468_6466_flat_table_projections.cs": {
+    "Bug_6468_6466_flat_table_projections": [
+     "two_event_types_with_one_simple_name_are_refused",
+     "a_table_name_with_upper_case_letters_upserts_and_counts",
+     "with_AutoCreate_None_the_handlers_are_compiled_when_the_store_is_built",
+     "set_value_with_a_quote_in_the_text",
+     "a_primary_key_from_a_nested_member_of_the_event"
+    ]
+   },
    "Projections/Flattened/FlatTableProjectionTests.cs": {
     "FlatTableProjectionTests": [
      "validation_fails_with_no_event_handlers",
@@ -7473,6 +7639,36 @@
      "add_column_by_property"
     ]
    },
+   "Projections/Flattened/flat_table_batched_writes.cs": {
+    "flat_table_batched_writes": [
+     "combined_rows_are_what_one_statement_per_event_writes",
+     "a_projection_after_the_flat_table_in_the_same_unit_of_work_reads_its_own_result",
+     "several_events_for_one_row_are_one_statement",
+     "rows_that_change_in_the_same_way_share_one_statement",
+     "a_row_that_is_deleted_and_created_again_in_one_page",
+     "events_whose_result_depends_on_the_row_being_there_are_written_one_by_one",
+     "many_rows_are_split_over_statements",
+     "floating_point_and_scaled_columns_are_written_as_one_statement_per_event_writes_them",
+     "a_text_from_SetValue_on_a_column_that_is_not_text",
+     "what_keeps_a_projection_from_combining_rows",
+     "a_table_with_a_unique_index_is_written_in_the_order_of_the_events",
+     "rows_written_in_the_order_of_the_events_are_what_one_statement_per_event_writes"
+    ]
+   },
+   "Projections/Flattened/flat_table_constraint_order.cs": {
+    "flat_table_constraint_order": [
+     "rows_that_are_created_next_to_each_other_share_a_statement",
+     "a_value_that_is_taken_is_refused_at_the_same_event",
+     "a_value_that_is_taken_only_for_a_while_is_still_refused",
+     "a_value_that_is_given_away_can_be_taken_by_another_row_in_the_same_page",
+     "updates_of_a_unique_column_pass_a_value_along_in_their_order",
+     "event_types_that_create_a_row_in_different_ways_share_a_statement",
+     "random_pages_end_as_one_statement_per_event_ends_them",
+     "a_foreign_key_checks_every_value_and_lets_rows_share_a_statement",
+     "a_row_that_refers_to_a_row_of_the_same_page",
+     "a_timestamp_key_is_compared_as_PostgreSQL_stores_it"
+    ]
+   },
    "Projections/Flattened/flat_table_projection_with_event_member_identifier_end_to_end.cs": {
     "flat_table_projection_with_event_member_identifier_end_to_end": [
      "table_should_be_built",
@@ -7486,7 +7682,7 @@
    "Projections/Flattened/flat_table_projection_with_stream_id_identifier_end_to_end.cs": {
     "flat_table_projection_with_stream_id_identifier_end_to_end": [
      "table_should_be_built",
-     "functions_are_built",
+     "functions_are_not_built",
      "try_compilation"
     ]
    },
@@ -7498,6 +7694,15 @@
      "increment_values_on_existing_row",
      "decrement_values_on_existing_row",
      "delete_a_row"
+    ]
+   },
+   "Projections/Flattened/flat_table_projections_without_functions.cs": {
+    "flat_table_projections_without_functions": [
+     "the_statements_of_the_event_types",
+     "functions_of_an_earlier_version_stay_and_are_not_a_difference",
+     "a_changed_mapping_migrates_with_the_old_functions_in_place",
+     "the_unused_functions_are_dropped_on_request_and_only_then",
+     "the_upsert_function_of_a_document_with_the_same_name_is_not_dropped"
     ]
    },
    "Projections/MultiStreamProjections/CustomGroupers/Bug_4261_multistream_sample_coverage.cs": {
@@ -7663,15 +7868,12 @@
     "project_latest_for_commit_tests": [
      "returns_the_aggregate_the_commit_writes",
      "async_snapshot_built_by_the_daemon_equals_the_returned_aggregate",
-     "calling_again_after_another_append_covers_the_new_event",
      "the_commit_keeps_the_values_the_call_assigned",
      "session_metadata_unset_at_the_call_is_filled_at_commit",
      "metadata_set_on_a_pending_event_is_kept",
      "for_tenant_session_on_a_conjoined_store",
      "global_aggregate_through_a_for_tenant_session",
-     "string_keyed_stream",
      "strong_typed_id_aggregate",
-     "without_pending_events_it_is_fetch_latest",
      "starting_a_stream_whose_id_already_exists",
      "refuses_a_natural_key_without_touching_the_pending_events",
      "refuses_without_touching_the_pending_events",
@@ -7679,7 +7881,6 @@
      "calling_again_after_the_expected_version_changed_lets_the_commit_through",
      "appending_to_the_guarded_stream_after_the_call_still_commits",
      "a_session_that_never_called_is_free_to_fetch_for_writing_again",
-     "ejecting_the_pending_changes_forgets_the_call",
      "a_refused_commit_sends_nothing_to_the_database",
      "retrying_on_the_same_session_after_a_failed_commit"
     ]
@@ -7843,16 +8044,6 @@
      "marten_stub_honors_configured_event_aliases"
     ]
    },
-   "Unions/union_event_tests.cs": {
-    "union_event_tests": [
-     "an_appended_union_is_stored_as_its_case",
-     "appending_to_an_existing_stream_unwraps_too",
-     "live_aggregation_through_apply_of_the_union",
-     "an_inline_snapshot_through_apply_of_the_union",
-     "registering_a_union_registers_its_cases",
-     "a_default_union_has_no_event_to_append"
-    ]
-   },
    "advanced_async_tracking.cs": {
     "advanced_async_tracking": [
      "should_have_the_skips_table",
@@ -7982,6 +8173,23 @@
     "capturing_event_versions_on_existing_streams_after_append": [
      "running_synchronously",
      "running_asynchronously"
+    ]
+   },
+   "commit_travels_with_the_writes.cs": {
+    "commit_travels_with_the_writes": [
+     "an_append_with_an_inline_snapshot",
+     "a_dcb_boundary",
+     "a_lost_dcb_boundary_saves_nothing_and_names_every_tag_that_moved",
+     "a_lost_stream_version_saves_nothing",
+     "a_commit_that_fails_on_a_deferred_constraint_saves_nothing",
+     "cancelling_a_save_that_waits_on_a_lock_saves_nothing",
+     "the_save_runs_at_read_committed_whatever_the_database_defaults_to",
+     "a_refusal_made_in_code_keeps_its_own_commit",
+     "a_document_insert_keeps_its_own_commit",
+     "queued_sql_ahead_of_an_answer_keeps_its_own_commit",
+     "a_transaction_participant_keeps_its_own_commit",
+     "a_transaction_of_the_callers_is_not_committed",
+     "a_failure_to_read_the_results_is_reported_as_committed_and_never_replayed"
     ]
    },
    "delete_single_event_stream.cs": {
@@ -8997,38 +9205,7 @@
    },
    "Bugs/ChildCollections/Bug_5949_indexing_document_arrays.cs": {
     "child_collection_regressions": [
-     "where_matches_linq_to_objects",
-     "an_index_past_the_end_matches_nothing",
-     "selecting_an_index_past_the_end_reads_null_or_default",
-     "order_by_value_array_index_from_a_local",
-     "order_by_element_at",
-     "order_by_string_array_index",
-     "order_by_string_list_indexer",
-     "order_by_double_array_index",
-     "order_by_jagged_array_index_from_locals",
-     "order_by_nested_list_indexer",
-     "order_by_jagged_string_array_index",
-     "order_by_three_deep_index",
-     "order_by_member_of_indexed_child",
-     "order_by_member_of_list_indexed_child",
-     "order_by_member_of_jagged_indexed_child",
-     "then_by_an_index",
-     "order_by_an_index_past_the_end_sorts_the_missing_values_last",
-     "select_value_array_index_from_a_local",
-     "select_element_at",
-     "select_string_list_indexer",
-     "select_bool_array_index",
-     "select_double_array_index",
-     "select_jagged_array_index_from_locals",
-     "select_nested_list_indexer",
-     "select_jagged_string_array_index",
-     "select_three_deep_index",
-     "select_member_of_list_indexed_child",
-     "select_member_of_jagged_indexed_child",
-     "select_indexed_child",
-     "select_indexed_row_of_a_jagged_array",
-     "select_indexes_into_an_anonymous_type",
-     "select_indexes_into_a_record"
+     "where_matches_linq_to_objects"
     ]
    },
    "Bugs/ChildCollections/Bug_834_querying_inside_of_child_collections.cs": {
@@ -9138,6 +9315,45 @@
      "do_not_blow_up_with_exceptions"
     ]
    },
+   "Bugs/CompiledQueries/compiled_query_enums_beside_other_values.cs": {
+    "compiled_query_enums_beside_other_values": [
+     "finds_what_linq_to_objects_finds",
+     "a_query_can_refuse_a_number_that_is_no_value_of_its_enum",
+     "a_converter_can_refuse_the_number_of_an_enum"
+    ]
+   },
+   "Bugs/CompiledQueries/compiled_query_filters_in_every_clause.cs": {
+    "compiled_query_filters_in_every_clause": [
+     "behind_select_many",
+     "a_wildcard_behind_select_many_is_escaped",
+     "after_a_page",
+     "in_having",
+     "in_the_order_of_groups",
+     "in_a_projection_with_statistics",
+     "a_value_that_cannot_bind_is_refused"
+    ],
+    "compiled_query_with_a_custom_filter": [
+     "binds_on_every_execution"
+    ]
+   },
+   "Bugs/CompiledQueries/compiled_query_keys_and_positions.cs": {
+    "compiled_query_keys_and_positions": [
+     "a_dictionary_key_from_the_query_object_is_refused",
+     "a_numeric_dictionary_key_from_the_query_object_is_refused",
+     "a_position_from_the_query_object_is_refused",
+     "a_constant_key_and_position_bind_the_other_values"
+    ]
+   },
+   "Bugs/CompiledQueries/compiled_query_negated_filters.cs": {
+    "compiled_query_regressions": [
+     "negated_string_filters_bind_on_every_execution",
+     "a_filter_inside_a_negated_or_binds_on_every_execution",
+     "a_negated_filter_in_a_grouped_count_binds_on_every_execution",
+     "a_negated_filter_inside_a_child_collection_any_binds_on_every_execution",
+     "a_dictionary_key_binds_when_it_is_a_string",
+     "any_other_dictionary_key_is_refused_unless_it_is_a_constant"
+    ]
+   },
    "Bugs/CompiledQueries/compiled_query_problem_with_includes_and_ICompiledQuery_reuse.cs": {
     "compiled_query_regressions": [
      "can_get_includes_with_compiled_queries",
@@ -9152,6 +9368,17 @@
    "Bugs/CompiledQueries/compiled_query_problem_with_search_by_string_and_string_collections.cs": {
     "compiled_query_regressions": [
      "can_search_isOneOf_strings_with_compiled_queries_and_query_planning"
+    ]
+   },
+   "Bugs/CompiledQueries/compiled_query_renamed_enum_members.cs": {
+    "compiled_query_renamed_enum_members": [
+     "the_enum_of_a_duplicated_field_can_be_a_byte",
+     "finds_every_color"
+    ]
+   },
+   "Bugs/CompiledQueries/compiled_query_with_a_caret_in_its_sql.cs": {
+    "compiled_query_with_a_caret_in_its_sql": [
+     "binds_the_parameters_around_it"
     ]
    },
    "Bugs/DateTimes/Bug_2198_querying_against_UTC_DateTime_with_Npgsql.cs": {
@@ -9212,11 +9439,60 @@
      "read_only_dictionary_order_by_indexer"
     ]
    },
+   "Bugs/Dictionaries/Bug_6504_dictionary_keys_the_serializer_escapes.cs": {
+    "serializer_regressions": [
+     "every_key_form_finds_a_key_the_serializer_escapes",
+     "a_numeric_key_is_still_found"
+    ]
+   },
+   "Bugs/Dictionaries/Bug_6504_dictionary_silent_misses.cs": {
+    "dictionary_regressions": [
+     "bug_6504_negated_contains_key_keeps_documents_without_the_dictionary",
+     "bug_6504_finds_enum_keys",
+     "bug_6504_finds_an_enum_in_a_list",
+     "bug_6504_reads_the_keys_of_a_dictionary_whatever_its_values_are",
+     "bug_6504_finds_entries_of_a_dictionary_behind_an_array_position",
+     "bug_6504_finds_entries_of_a_dictionary_inside_a_child_collection_any",
+     "bug_6504_method_calls_behind_an_array_position_keep_the_position",
+     "bug_6504_finds_values_that_are_not_strings",
+     "bug_6504_compiled_query_binds_a_string_value_and_refuses_any_other",
+     "bug_6504_compiled_query_binds_a_string_key",
+     "bug_6504_compiled_query_refuses_a_negated_key_or_value_it_cannot_bind",
+     "bug_6504_compiled_query_keeps_constant_keys_and_values_beside_a_member"
+    ]
+   },
    "Bugs/Dictionaries/dictionary_key_sql_injection.cs": {
     "dictionary_regressions": [
      "indexer_key_with_quote_cannot_break_out_of_literal",
      "indexer_key_quote_is_escaped_in_generated_sql",
      "containskey_with_quote_cannot_break_out_of_literal"
+    ]
+   },
+   "Bugs/Dictionaries/dictionary_keys_as_the_serializer_names_them.cs": {
+    "dictionary_regressions": [
+     "an_enum_value_stored_as_a_string_cannot_be_compared_by_order",
+     "finds_dictionary_keys_of_renamed_enum_members",
+     "finds_dictionary_keys_of_renamed_enum_members_with_a_source_generated_resolver",
+     "finds_dictionary_keys_the_serializer_cases",
+     "a_key_or_value_inside_the_value_of_a_pair_is_refused",
+     "finds_dictionary_keys_that_are_dates"
+    ]
+   },
+   "Bugs/Dictionaries/dictionary_values_by_key_against_linq_to_objects.cs": {
+    "dictionary_values_by_key_against_linq_to_objects": [
+     "a_changed_string",
+     "a_changed_string_in_a_method_call",
+     "a_value_in_a_list_of_values",
+     "a_changed_string_behind_a_position_and_inside_any",
+     "a_bool_as_the_condition",
+     "an_object_compared_as_the_type_it_holds",
+     "a_question_mark_in_the_key",
+     "a_nullable_value",
+     "a_member_of_any_value",
+     "orders_by_the_changed_value",
+     "selects_the_value_alone",
+     "selects_into_a_new_object",
+     "what_cannot_be_translated_is_refused"
     ]
    },
    "Bugs/Enums/Bug_2946_querying_on_value_collection_of_enums_serialized_as_string.cs": {
@@ -10040,6 +10316,13 @@
      "query_with_an_empty_captured_nullable"
     ]
    },
+   "Bugs/Where/linq_leaves_the_serializer_options_configurable.cs": {
+    "linq_leaves_the_serializer_options_configurable": [
+     "the_control_a_plain_member_query_leaves_the_options_configurable",
+     "a_query_through_a_registered_value_type_leaves_the_options_configurable",
+     "a_query_through_an_unregistered_value_type_inner_member_leaves_the_options_configurable"
+    ]
+   },
    "Bugs/full_text_regconfig_sql_injection.cs": {
     "full_text_regconfig_sql_injection": [
      "rejects_injection_payloads_in_regConfig",
@@ -10074,6 +10357,26 @@
      "all_with_datetime_comparison_uses_not_exists",
      "value_collection_datetime_inequality_now_works",
      "duplicated_array_field_inequality_uses_exists"
+    ]
+   },
+   "ChildCollections/child_collection_filters_against_linq_to_objects.cs": {
+    "child_collection_filters_against_linq_to_objects": [
+     "a_collection_behind_a_position",
+     "a_position_inside_any",
+     "a_negated_contains_inside_any",
+     "an_element_that_differs",
+     "a_key_or_a_value_of_a_dictionary",
+     "a_dictionary_value_by_key_inside_any_and_all",
+     "an_empty_collection_inside_any_and_all",
+     "a_null_or_missing_list_is_empty_and_a_list_with_a_null_is_not",
+     "a_changed_case_inside_any_and_all",
+     "a_changed_case_in_string_filters",
+     "a_changed_case_in_a_scalar_list",
+     "all_with_other_predicates",
+     "what_cannot_be_translated_is_refused",
+     "all_over_dates",
+     "a_whole_element_behind_a_position",
+     "compiled_queries_bind_each_value"
     ]
    },
    "ChildCollections/collection_aggregate_predicates.cs": {
@@ -10537,10 +10840,7 @@
    "Operators/group_by_operator.cs": {
     "group_by_operator": [
      "group_by_simple_key_with_count",
-     "group_by_simple_key_with_multiple_aggregates",
      "group_by_with_having",
-     "group_by_with_average",
-     "group_by_with_long_count",
      "order_and_page_a_grouped_projection_by_renamed_aggregate_and_key",
      "order_and_page_composite_groups_by_renamed_key_and_aggregate",
      "take_and_skip_between_group_by_and_select_page_the_groups",
@@ -10565,7 +10865,6 @@
      "GroupJoin_select_outer_entity_properties",
      "GroupJoin_project_to_anonymous_type",
      "GroupJoin_on_string_field",
-     "GroupJoin_DefaultIfEmpty_left_join",
      "GroupJoin_as_final_operator_should_throw",
      "GroupJoin_inner_join_with_duplicated_inner_key",
      "GroupJoin_inner_join_with_duplicated_outer_key",
@@ -10577,8 +10876,7 @@
      "GroupJoin_with_Count_and_duplicated_key",
      "GroupJoin_with_Count",
      "GroupJoin_with_First",
-     "GroupJoin_left_join_on_id_with_query_session",
-     "GroupJoin_inner_join_with_multiple_wheres_on_inner_source"
+     "GroupJoin_left_join_on_id_with_query_session"
     ]
    },
    "Operators/grouped_projection_ordering.cs": {
@@ -10663,14 +10961,8 @@
      "join_where_on_the_outer_side_after_the_join",
      "count_and_any_over_a_join_sql_is_the_group_join_sql",
      "join_on_a_string_key",
-     "left_join_keeps_an_unmatched_outer_with_a_null_inner",
      "left_join_sql_is_the_group_join_default_if_empty_sql",
-     "left_join_with_where_before_and_ordering_after",
-     "left_join_then_a_where_on_the_outer_side",
-     "count_over_a_left_join",
-     "right_join_keeps_an_unmatched_inner_with_a_null_outer",
      "right_join_sql_is_the_swapped_left_join_sql",
-     "right_join_filters_both_sources",
      "tuple_result_selector_returns_both_documents",
      "tuple_of_members_returns_both_values",
      "a_document_holding_a_tuple_serializes_as_the_serializer_writes_it",
@@ -10764,34 +11056,20 @@
      "a_type_that_is_not_a_case_is_refused"
     ]
    },
-   "Unions/Bug_6329_union_case_gains_a_property.cs": {
-    "Bug_6329_union_case_gains_a_property": [
-     "rows_stored_before_a_case_gained_a_property_are_still_that_case",
-     "a_case_still_requires_the_property_that_tells_it_from_another_case"
-    ]
-   },
-   "Unions/polecat_1234_patch_through_union_value.cs": {
-    "polecat_1234_patch_through_union_value": [
-     "patching_the_value_of_a_union_is_refused_and_nothing_is_written"
-    ]
-   },
    "Unions/union_member_linq_tests.cs": {
     "union_member_linq_tests": [
      "type_test_on_an_object_case",
-     "the_documents_read_back_with_their_cases",
      "a_member_of_a_case",
-     "a_case_member_is_only_read_while_the_union_holds_that_case",
-     "ordering_and_projecting_a_case_member",
-     "a_primitive_case",
-     "the_default_union",
      "a_cast_compared_to_null_is_a_type_test",
-     "a_nullable_union_and_a_nested_one",
-     "one_case_whose_shape_contains_the_other",
      "refusals",
      "the_case_shapes_come_from_the_serializer_options",
      "a_union_inside_a_child_collection_predicate_is_refused",
-     "patching_through_a_case_is_refused_and_the_whole_union_can_be_patched",
      "newtonsoft_is_refused_because_it_does_not_write_the_bare_case"
+    ]
+   },
+   "Unions/union_type_test_leaves_the_serializer_options_configurable.cs": {
+    "union_type_test_leaves_the_serializer_options_configurable": [
+     "a_union_type_test_leaves_the_options_configurable"
     ]
    },
    "playing.cs": {
@@ -10851,15 +11129,12 @@
      "the_default_check_still_needs_the_default_store",
      "a_stalled_mark_on_the_ancillary_store_is_reported",
      "auto_restart_goes_through_the_ancillary_stores_own_coordinator",
-     "each_store_keeps_its_own_settings_and_tracking",
      "registering_an_ancillary_check_does_not_reconfigure_the_default_one"
     ]
    },
    "parked_identities_health_check.cs": {
     "parked_identities_health_check": [
-     "degraded_while_an_identity_is_parked_and_healthy_again_after_a_discard",
      "the_detail_lists_the_first_parked_identities_with_their_natural_keys",
-     "unhealthy_while_a_shard_is_paused_at_the_parking_cap",
      "a_store_registered_through_AddMartenStore_gets_its_own_check"
     ]
    },
@@ -10872,6 +11147,8 @@
      "stream_events_honors_a_version_cap_through_the_plan_constructor",
      "stream_events_can_opt_into_an_empty_array_instead_of_404",
      "stream_events_sets_content_length",
+     "stream_event_state_writes_the_same_json_as_the_obsolete_marten_record",
+     "stream_events_writes_the_same_json_as_the_obsolete_marten_record",
      "stream_event_state_endpoint_advertises_produces_response_and_404",
      "stream_events_endpoint_advertises_produces_array_and_404"
     ]
@@ -11094,6 +11371,12 @@
      "should_map_json_columns_from_owned_entities_with_to_json",
      "json_columns_should_be_jsonb_type",
      "can_apply_migration_with_json_columns"
+    ]
+   },
+   "ef_core_projection_definitions.cs": {
+    "ef_core_projection_definitions": [
+     "an_event_projection_names_its_db_context_and_takes_every_event",
+     "an_aggregation_projection_is_described_by_its_base_class"
     ]
    }
   },
@@ -11381,6 +11664,11 @@
    }
   },
   "Marten.Testing": {
+   "Examples/Bug_6474_flat_import_sample_writes_a_row.cs": {
+    "Bug_6474_flat_import_sample_writes_a_row": [
+     "the_documented_flat_import_projection_writes_and_updates_its_row"
+    ]
+   },
    "Examples/FlatTableProjection.cs": {
     "KebabNamingTests": [
      "get_the_name_with_underscores"
@@ -11532,6 +11820,11 @@
      "a_tenant_disabled_and_enabled_again_projects_again"
     ]
    },
+   "Bug_6510_sharded_tenancy_provisioning_pool.cs": {
+    "Bug_6510_sharded_tenancy_provisioning_pool": [
+     "more_concurrent_new_tenants_than_the_pool_holds_all_save"
+    ]
+   },
    "DocumentStore_IMartenStorage_implementation.cs": {
     "DocumentStore_IMartenStorage_implementation": [
      "can_get_all_schemas",
@@ -11613,10 +11906,6 @@
     ]
    },
    "query_across_all_databases.cs": {
-    "query_across_all_conjoined_databases": [
-     "a_plain_query_reads_every_tenant_in_every_database",
-     "tenant_ids_read_only_those_tenants_in_only_their_databases"
-    ],
     "query_across_all_sharded_databases": [
      "a_plain_query_reads_every_tenant_on_every_shard",
      "any_tenant_finds_every_tenants_rows_on_every_shard",
@@ -11630,19 +11919,23 @@
      "no_tenant_ids_is_an_empty_result"
     ]
    },
-   "read_your_writes_per_database.cs": {
-    "read_your_writes_per_database": [
-     "the_position_names_the_tenants_database",
-     "each_database_is_waited_on_by_its_own_progression",
-     "a_position_read_back_from_a_header_finds_its_database"
-    ]
-   },
    "rebuild_single_stream_tenant_overloads.cs": {
     "rebuild_single_stream_tenant_overloads": [
      "conjoined_rebuild_by_guid_with_tenant_id",
      "conjoined_rebuild_by_string_key_with_tenant_id",
      "per_database_rebuild_by_guid_with_tenant_id",
      "per_database_rebuild_by_string_key_with_tenant_id"
+    ]
+   },
+   "removing_one_from_the_tenancy_caches_keeps_the_others.cs": {
+    "a_daemon_that_leaves_the_coordinator_leaves_the_others": [
+     "every_other_database_keeps_its_daemon"
+    ],
+    "disabling_a_tenant_of_a_sharded_store_keeps_the_others": [
+     "every_other_tenant_stays_active"
+    ],
+    "a_tenant_disabled_by_another_node_leaves_the_others": [
+     "every_other_tenant_stays_active_on_this_node"
     ]
    },
    "rewriting_stored_events_per_database.cs": {
@@ -11788,6 +12081,11 @@
     "sharded_tenancy_auto_create_override": [
      "create_or_update_on_the_tenancy_migrates_the_pool_tables_when_the_store_is_create_only",
      "create_only_on_the_tenancy_is_not_overruled_by_a_create_or_update_store"
+    ]
+   },
+   "unused_flat_table_functions_per_database.cs": {
+    "unused_flat_table_functions_per_database": [
+     "are_dropped_in_the_database_of_every_tenant"
     ]
    },
    "using_bucketed_database_sharding_and_document_partitioning.cs": {
@@ -12570,6 +12868,18 @@
      "event_projection_async_via_RebuildProjectionAsync_materializes_per_tenant"
     ]
    },
+   "Projections/flat_table_projection_async_per_tenant.cs": {
+    "flat_table_projection_async_per_tenant": [
+     "the_continuous_daemon_writes_the_rows_of_every_tenant",
+     "a_store_wide_rebuild_empties_the_table_and_replays_every_tenant",
+     "a_store_wide_rebuild_while_the_shards_of_the_tenants_run",
+     "a_rebuild_of_one_tenant_is_refused_and_changes_nothing",
+     "the_store_refuses_the_teardown_of_one_tenant_as_well"
+    ],
+    "composite_with_a_flat_table_async_per_tenant": [
+     "a_store_wide_rebuild_empties_the_table_once_and_the_documents_per_tenant"
+    ]
+   },
    "Projections/flat_table_projection_per_tenant.cs": {
     "flat_table_projection_per_tenant": [
      "ddl_applies_cleanly_under_partitioning",
@@ -13296,6 +13606,398 @@
     "EventSourcingQuickstart": [
      "capture_events",
      "quest_projection"
+    ]
+   }
+  }
+ },
+ "removed": {
+  "DaemonTests.ManualOnly": {
+   "HealthChecks/HighWaterHealthCheckTests.cs": {
+    "HighWaterHealthCheckTests": [
+     "healthy_when_no_async_projections_even_if_mark_is_stuck",
+     "healthy_when_daemon_mode_is_disabled_even_if_mark_is_stuck",
+     "healthy_when_mark_is_caught_up",
+     "healthy_within_grace_window_when_mark_first_seen_behind",
+     "unhealthy_when_mark_stuck_behind_past_threshold",
+     "healthy_when_mark_advances_before_threshold",
+     "autorestart_triggers_a_restart_once_and_still_reports_unhealthy",
+     "without_autorestart_no_restart_is_attempted"
+    ]
+   }
+  },
+  "DocumentDbTests": {
+   "BinaryDocuments/binary_documents.cs": {
+    "binary_documents": [
+     "an_empty_payload_is_not_null",
+     "large_payload_round_trip",
+     "load_many_and_linq_queries_carry_the_payload",
+     "batched_queries_carry_the_payload",
+     "identity_map_returns_the_same_instance_with_the_payload",
+     "soft_deleted_binary_documents_keep_their_payload",
+     "conjoined_tenancy_keeps_each_tenants_payload",
+     "works_with_a_string_identity",
+     "include_carries_the_payload_of_the_included_document"
+    ]
+   },
+   "Bugs/Tenancy/Bug_4801_identity_map_cross_tenant_load.cs": {
+    "document_tenancy_regressions": [
+     "optimistic_concurrency_version_tracking_is_tenant_scoped",
+     "load_across_tenants_via_for_tenant_dirty_tracking",
+     "store_across_tenants_does_not_overwrite_other_tenant_cache",
+     "delete_via_for_tenant_ejects_only_that_tenants_cache",
+     "for_tenant_matching_the_sessions_own_tenant_shares_the_identity_map",
+     "load_across_tenants_via_for_tenant_identity_only"
+    ]
+   },
+   "Bugs/Tenancy/Bug_4956_for_tenant_conjoined_isolation.cs": {
+    "document_tenancy_regressions": [
+     "base_session_cannot_see_other_tenants_pending_conjoined_write",
+     "same_tenant_view_sees_its_own_pending_conjoined_write",
+     "for_tenant_matching_base_tenant_shares_pending_writes_both_directions"
+    ]
+   },
+   "Concurrency/assert_expected_version.cs": {
+    "assert_expected_version": [
+     "assert_expected_version_on_a_type_without_concurrency_throws",
+     "matching_version_succeeds_without_changing_the_document",
+     "stale_version_throws_and_rolls_back_other_writes",
+     "missing_document_throws_concurrency_exception",
+     "entity_overload_checks_the_loaded_version",
+     "matching_revision_succeeds_without_changing_the_revision",
+     "stale_revision_throws",
+     "soft_deleted_document_fails_the_assertion",
+     "mixed_batch_with_a_revisioned_upsert_keeps_result_sets_aligned"
+    ]
+   },
+   "Concurrency/delete_expected_version.cs": {
+    "delete_expected_version": [
+     "delete_expected_version_on_a_type_without_concurrency_throws",
+     "delete_expected_revision_on_a_guid_versioned_type_throws",
+     "matching_version_deletes_the_document",
+     "stale_version_throws_and_leaves_the_document",
+     "ordinary_delete_still_succeeds_after_a_concurrent_update",
+     "missing_document_throws_concurrency_exception",
+     "entity_overload_deletes_when_the_version_matches",
+     "matching_revision_deletes_the_document",
+     "stale_revision_throws_and_leaves_the_document",
+     "soft_delete_with_matching_version_marks_the_row_deleted_without_changing_version",
+     "mixed_batch_with_a_revisioned_upsert_keeps_result_sets_aligned",
+     "a_revision_is_matched_on_equality",
+     "a_soft_deleted_row_is_refused_by_the_revision_check_too",
+     "a_failed_check_rolls_back_the_rest_of_the_unit_of_work",
+     "the_check_is_scoped_to_the_tenant_on_a_conjoined_table"
+    ]
+   },
+   "HierarchicalStorage/persist_and_load_for_hierarchy_Tests.cs": {
+    "persist_and_load_for_hierarchy_Tests": [
+     "persist_and_delete_subclass",
+     "persist_and_delete_subclass_2",
+     "persist_and_delete_top",
+     "persist_and_delete_top_2",
+     "persist_and_load_subclass",
+     "persist_and_load_subclass_async",
+     "persist_and_load_top_level"
+    ]
+   },
+   "MultiTenancy/conjoined_multi_tenancy_with_partitioning.cs": {
+    "conjoined_multi_tenancy_with_partitioning": [
+     "write_to_tenant"
+    ]
+   }
+  },
+  "EventSourcingTests": {
+   "Aggregation/stream_compacting_and_async_shards.cs": {
+    "stream_compacting_and_async_shards": [
+     "compaction_is_refused_while_an_async_projection_and_a_subscription_have_not_processed_the_events",
+     "compaction_is_refused_while_only_a_subscription_is_behind",
+     "compaction_proceeds_once_every_shard_has_processed_the_events",
+     "the_compacted_aggregates_own_async_projection_being_behind_does_not_block_compaction",
+     "another_aggregates_async_projection_of_the_stream_still_blocks_compaction"
+    ]
+   },
+   "Aggregation/stream_compacting_safety.cs": {
+    "stream_compacting_safety": [
+     "a_string_stream_folding_to_null_keeps_every_event"
+    ]
+   },
+   "Archiving/aggregate_stream_stats_with_archived_partitioning.cs": {
+    "aggregate_stream_stats_with_archived_partitioning": [
+     "archived_partition_counts_only_when_asked_for"
+    ]
+   },
+   "Archiving/event_range_counts_with_archived_stream_partitioning.cs": {
+    "event_range_counts_with_archived_stream_partitioning": [
+     "archived_partition_never_counts"
+    ]
+   },
+   "Bugs/Schema/Bug_6459_two_stores_with_different_metadata_flags.cs": {
+    "event_schema_regressions": [
+     "a_flags_off_store_does_not_replace_the_append_function_of_a_flags_on_store"
+    ]
+   },
+   "Dcb/Bug_6078_operations_move_dcb_tag_versions.cs": {
+    "dcb_boundary_regressions": [
+     "a_boundary_that_read_an_archived_stream_conflicts",
+     "a_boundary_that_read_while_the_stream_was_archived_conflicts_with_the_un_archive",
+     "a_boundary_conflicts_with_a_tag_assigned_to_events_it_did_not_read"
+    ]
+   },
+   "Dcb/Bug_6080_assign_tag_where_stays_in_its_tenant.cs": {
+    "dcb_tag_storage_regressions": [
+     "assign_tag_where_can_tag_an_archived_event"
+    ]
+   },
+   "Dcb/Bug_6331_unsupported_tag_value_types_are_refused_at_registration.cs": {
+    "dcb_tag_storage_regressions": [
+     "register_tag_type_accepts_a_date_only_tag",
+     "a_refused_registration_leaves_nothing_registered",
+     "a_registration_made_around_the_store_options_is_refused_when_the_store_is_built",
+     "discovery_passes_over_an_identity_wrapping_an_unsupported_type_and_says_why",
+     "discovery_keeps_an_identity_it_can_store"
+    ]
+   },
+   "Dcb/Bug_6342_tag_values_do_not_change_with_the_culture.cs": {
+    "dcb_tag_storage_regressions": [
+     "the_hostile_culture_changes_a_plain_to_string",
+     "tags_written_under_another_culture_are_found_under_the_invariant_culture",
+     "tags_written_under_the_invariant_culture_are_found_under_another_culture"
+    ]
+   },
+   "Dcb/dcb_append_condition_exploration.cs": {
+    "dcb_append_condition_exploration": [
+     "disjoint_boundaries_in_parallel_never_conflict",
+     "an_event_in_flight_below_what_the_decision_read_still_conflicts",
+     "a_raced_username_is_claimed_exactly_once",
+     "concurrently_allocated_invoice_numbers_are_gapless_and_unique",
+     "raced_course_subscriptions_respect_both_limits"
+    ]
+   },
+   "Dcb/dcb_tag_queries_in_a_batch.cs": {
+    "dcb_tag_queries_in_a_batch": [
+     "query_and_aggregate_by_tags_in_a_query_session_batch"
+    ]
+   },
+   "Dcb/single_tag_projections.cs": {
+    "single_tag_projections": [
+     "an_aggregate_by_tag_document_in_a_composite",
+     "rebuilding_an_async_projection_with_no_daemon_folds_up_to_the_committed_position"
+    ]
+   },
+   "FetchForWriting/Bug_5144_strong_typed_id_fetch_overloads.cs": {
+    "fetch_for_writing_regressions": [
+     "fetch_for_writing_by_a_guid_backed_strong_typed_id",
+     "fetch_for_exclusive_writing_by_a_strong_typed_id",
+     "fetch_latest_by_a_strong_typed_id",
+     "fetch_for_writing_by_a_string_backed_strong_typed_id",
+     "an_unknown_strong_typed_id_yields_an_empty_handle"
+    ]
+   },
+   "FetchForWriting/Bug_6147_6148_fetch_plan_folds.cs": {
+    "fetch_for_writing_regressions": [
+     "reading_back_after_an_append_does_not_double_count_the_next_fetch_for_writing"
+    ]
+   },
+   "FetchForWriting/aggregate_write_cache_session.cs": {
+    "aggregate_write_cache_session": [
+     "async_fetch_puts_nothing_in_the_cache_before_the_commit"
+    ]
+   },
+   "FetchForWriting/caching_aggregates_on_every_fetch_for_writing_path.cs": {
+    "caching_aggregates_on_every_fetch_for_writing_path": [
+     "a_cache_ahead_of_the_stream_is_not_used",
+     "a_stale_entry_still_yields_the_correct_aggregate",
+     "the_expected_version_is_checked_against_the_stream_not_the_cache",
+     "cached_aggregates_do_not_cross_tenants",
+     "an_archived_live_stream_is_not_served_from_the_cache",
+     "a_tombstoned_stream_is_not_served_from_the_cache_in_a_batch"
+    ]
+   },
+   "FetchForWriting/caching_async_aggregates_for_writing.cs": {
+    "caching_async_aggregates_for_writing": [
+     "cold_fetch_matches_the_uncached_aggregate_and_seeds_the_cache",
+     "cache_hit_folds_only_the_delta",
+     "stale_cache_entry_still_yields_the_correct_aggregate",
+     "optimistic_concurrency_still_fires_against_a_warm_cache",
+     "cache_ahead_of_the_database_falls_back_to_the_uncached_path",
+     "cached_aggregates_do_not_leak_across_tenants",
+     "caching_is_off_unless_the_aggregate_type_opts_in"
+    ]
+   },
+   "FetchForWriting/caching_live_aggregates_for_writing.cs": {
+    "caching_live_aggregates_for_writing": [
+     "cold_fetch_matches_the_uncached_aggregate_and_seeds_the_cache",
+     "a_cache_hit_folds_only_the_events_after_the_cached_version",
+     "an_exclusive_fetch_uses_the_cache_too",
+     "each_hop_of_a_chain_reads_only_the_previous_hops_events",
+     "a_stale_entry_still_yields_the_correct_aggregate",
+     "optimistic_concurrency_still_fires_against_a_warm_cache",
+     "a_cache_ahead_of_the_database_falls_back_to_the_uncached_path",
+     "an_archived_stream_is_not_served_from_the_cache",
+     "a_tombstoned_stream_is_not_served_from_the_cache",
+     "folding_this_sessions_own_events_in_session_does_not_reach_the_cache",
+     "cached_aggregates_do_not_leak_across_tenants",
+     "caching_is_off_unless_the_aggregate_type_opts_in"
+    ]
+   },
+   "FetchForWriting/fetching_by_natural_key.cs": {
+    "fetching_by_natural_key": [
+     "fetch_for_writing_and_append_events_by_natural_key",
+     "fetch_for_exclusive_writing_by_natural_key",
+     "natural_key_with_wrapped_string_type",
+     "live_fetch_for_writing_by_natural_key",
+     "live_fetch_latest_by_natural_key",
+     "string_identity_fetch_for_writing_by_natural_key"
+    ]
+   },
+   "FetchForWriting/natural_key_stream_identity_clash.cs": {
+    "natural_key_stream_identity_clash": [
+     "a_string_key_on_a_string_identity_store_is_refused",
+     "a_string_key_on_a_guid_identity_store_is_fine"
+    ]
+   },
+   "FetchForWriting/reading_after_fetch_for_writing_in_the_same_session.cs": {
+    "reading_after_fetch_for_writing_in_the_same_session": [
+     "project_latest_applies_the_appended_event_once",
+     "project_latest_answers_the_same_when_called_twice",
+     "project_latest_after_fetch_latest_applies_the_appended_event_once",
+     "committing_after_project_latest_leaves_the_aggregate_counted_once",
+     "fetch_latest_answers_the_same_when_called_twice_after_the_commit",
+     "fetch_latest_answers_the_same_twice_when_an_event_replaces_the_aggregate",
+     "project_latest_applies_an_event_appended_after_the_commit"
+    ]
+   },
+   "Projections/Flattened/flat_table_projection_with_stream_id_identifier_end_to_end.cs": {
+    "flat_table_projection_with_stream_id_identifier_end_to_end": [
+     "functions_are_built"
+    ]
+   },
+   "Projections/project_latest_for_commit_tests.cs": {
+    "project_latest_for_commit_tests": [
+     "calling_again_after_another_append_covers_the_new_event",
+     "string_keyed_stream",
+     "without_pending_events_it_is_fetch_latest",
+     "ejecting_the_pending_changes_forgets_the_call"
+    ]
+   },
+   "Unions/union_event_tests.cs": {
+    "union_event_tests": [
+     "an_appended_union_is_stored_as_its_case",
+     "appending_to_an_existing_stream_unwraps_too",
+     "live_aggregation_through_apply_of_the_union",
+     "an_inline_snapshot_through_apply_of_the_union",
+     "registering_a_union_registers_its_cases",
+     "a_default_union_has_no_event_to_append"
+    ]
+   }
+  },
+  "LinqTests": {
+   "Bugs/ChildCollections/Bug_5949_indexing_document_arrays.cs": {
+    "child_collection_regressions": [
+     "an_index_past_the_end_matches_nothing",
+     "selecting_an_index_past_the_end_reads_null_or_default",
+     "order_by_value_array_index_from_a_local",
+     "order_by_element_at",
+     "order_by_string_array_index",
+     "order_by_string_list_indexer",
+     "order_by_double_array_index",
+     "order_by_jagged_array_index_from_locals",
+     "order_by_nested_list_indexer",
+     "order_by_jagged_string_array_index",
+     "order_by_three_deep_index",
+     "order_by_member_of_indexed_child",
+     "order_by_member_of_list_indexed_child",
+     "order_by_member_of_jagged_indexed_child",
+     "then_by_an_index",
+     "order_by_an_index_past_the_end_sorts_the_missing_values_last",
+     "select_value_array_index_from_a_local",
+     "select_element_at",
+     "select_string_list_indexer",
+     "select_bool_array_index",
+     "select_double_array_index",
+     "select_jagged_array_index_from_locals",
+     "select_nested_list_indexer",
+     "select_jagged_string_array_index",
+     "select_three_deep_index",
+     "select_member_of_list_indexed_child",
+     "select_member_of_jagged_indexed_child",
+     "select_indexed_child",
+     "select_indexed_row_of_a_jagged_array",
+     "select_indexes_into_an_anonymous_type",
+     "select_indexes_into_a_record"
+    ]
+   },
+   "Operators/group_by_operator.cs": {
+    "group_by_operator": [
+     "group_by_simple_key_with_multiple_aggregates",
+     "group_by_with_average",
+     "group_by_with_long_count"
+    ]
+   },
+   "Operators/group_join_operator.cs": {
+    "group_join_operator": [
+     "GroupJoin_DefaultIfEmpty_left_join",
+     "GroupJoin_inner_join_with_multiple_wheres_on_inner_source"
+    ]
+   },
+   "Operators/join_operators.cs": {
+    "join_operators": [
+     "left_join_keeps_an_unmatched_outer_with_a_null_inner",
+     "left_join_with_where_before_and_ordering_after",
+     "left_join_then_a_where_on_the_outer_side",
+     "count_over_a_left_join",
+     "right_join_keeps_an_unmatched_inner_with_a_null_outer",
+     "right_join_filters_both_sources"
+    ]
+   },
+   "Unions/Bug_6329_union_case_gains_a_property.cs": {
+    "Bug_6329_union_case_gains_a_property": [
+     "rows_stored_before_a_case_gained_a_property_are_still_that_case",
+     "a_case_still_requires_the_property_that_tells_it_from_another_case"
+    ]
+   },
+   "Unions/polecat_1234_patch_through_union_value.cs": {
+    "polecat_1234_patch_through_union_value": [
+     "patching_the_value_of_a_union_is_refused_and_nothing_is_written"
+    ]
+   },
+   "Unions/union_member_linq_tests.cs": {
+    "union_member_linq_tests": [
+     "the_documents_read_back_with_their_cases",
+     "a_case_member_is_only_read_while_the_union_holds_that_case",
+     "ordering_and_projecting_a_case_member",
+     "a_primitive_case",
+     "the_default_union",
+     "a_nullable_union_and_a_nested_one",
+     "one_case_whose_shape_contains_the_other",
+     "patching_through_a_case_is_refused_and_the_whole_union_can_be_patched"
+    ]
+   }
+  },
+  "Marten.AspNetCore.Testing": {
+   "high_water_health_check_for_ancillary_stores.cs": {
+    "high_water_health_check_for_ancillary_stores": [
+     "each_store_keeps_its_own_settings_and_tracking"
+    ]
+   },
+   "parked_identities_health_check.cs": {
+    "parked_identities_health_check": [
+     "degraded_while_an_identity_is_parked_and_healthy_again_after_a_discard",
+     "unhealthy_while_a_shard_is_paused_at_the_parking_cap"
+    ]
+   }
+  },
+  "MultiTenancyTests": {
+   "query_across_all_databases.cs": {
+    "query_across_all_conjoined_databases": [
+     "a_plain_query_reads_every_tenant_in_every_database",
+     "tenant_ids_read_only_those_tenants_in_only_their_databases"
+    ]
+   },
+   "read_your_writes_per_database.cs": {
+    "read_your_writes_per_database": [
+     "the_position_names_the_tenants_database",
+     "each_database_is_waited_on_by_its_own_progression",
+     "a_position_read_back_from_a_header_finds_its_database"
     ]
    }
   }

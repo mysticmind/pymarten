@@ -3,13 +3,13 @@
 **Status:** in development. The document store and the event store are usable; the README shows how. Phase 2 lacks some
 suites and append notifications. `tests/parity/plan.toml` lists the suites that are ported
 in full.
-**Reference:** the released Marten 10.7.0 package, which the tests run. The source in `../marten` is commit `f066b68f7`,
-49 commits later, so it can describe fixes that 10.7.0 lacks. File paths below are relative to that repo.
+**Reference:** the Marten 10.8.0-alpha.3 package, which the tests run. The source in `../marten` is
+commit `f066b68f7`, between 10.7.0 and 10.8.0. File paths below are relative to that repo.
 
 PyMarten is Marten for Python: the same features, API concepts and storage as the latest .NET Marten, written in
 modern, idiomatic Python.
 
-- **Parity** in features, API, stored data and behaviour, measured against Marten 10.7.
+- **Parity** in features, API, stored data and behaviour, measured against Marten 10.8.
 - **Python style** in names, typing, async code and configuration. It is not a line-by-line port of the C# code.
 - **The recommended way only.** Where Marten 10.7 offers several ways to do something, PyMarten has the one Marten's
   documentation recommends. Nothing exists to support older versions or older approaches.
@@ -25,7 +25,7 @@ modern, idiomatic Python.
 | SQL generation for queries | SQLAlchemy Core, never its ORM | Adopted (section 8) |
 | JSON format | Settings that mirror the .NET store | Agreed |
 | End goal | Feature, API and storage parity with .NET Marten | Agreed |
-| Marten version | 10.7 only, and only what it recommends | Agreed |
+| Marten version | 10.8 only, and only what it recommends | Agreed |
 | Python | 3.14 or later, tested on 3.14 and 3.15 | Agreed |
 | Main use | Python services sharing a live database with .NET Marten | Agreed |
 | Inline projections | Target stores use them on streams Python writes to; move them to async (section 3.2) | Need agreed, **fix proposed** |
@@ -243,7 +243,7 @@ types, not only the stream's own aggregate.
 
 - **Shared with .NET:** .NET creates and migrates the schema. PyMarten only validates it at startup, checking tables,
   column types and function signatures, and stops with a clear list of differences.
-- **Standalone:** PyMarten creates and migrates the schema itself, and the result matches Marten 10.7's exactly for the
+- **Standalone:** PyMarten creates and migrates the schema itself, and the result matches Marten 10.8's exactly for the
   same settings.
 
 To find out what must change, PyMarten creates what the store needs among the temporary objects of its connection, reads
@@ -497,7 +497,7 @@ tests/
   compliance/         ported compliance suites
   unit/
   compat/             two-way tests
-  compat/dotnet/      small .NET app using Marten 10.7
+  compat/dotnet/      small .NET app using Marten 10.8
 ```
 
 PyMarten depends on psycopg, Pydantic and SQLAlchemy Core.
@@ -514,7 +514,7 @@ Three layers, each answering a different question:
 
 ### 7.1 Compliance and baseline tests
 
-Marten 10.7 runs shared suites from the MIT-licensed `JasperFx.Events.ComplianceTests` package (3.38.1), which ships as
+Marten 10.8 runs shared suites from the MIT-licensed `JasperFx.Events.ComplianceTests` package (3.44.0-alpha.3), which ships as
 C# source, alongside its own test projects. `tests/parity` catalogues both:
 
 | Source | Contents |
@@ -752,9 +752,7 @@ missing.
 | A version of a part of a composite projection | Ignored; that of the composite projection counts | Refused | It would have no effect |
 | Inline documents of a stream to which the daemon appends | Updated with the next save to that stream | Updated at once | They should not be out of date |
 | Lists with a column of their own | `List<T>` cannot be saved in 10.7.0, arrays can | A list of plain values has an array column, others `jsonb` | Fixed the same way in .NET after 10.7.0 |
-| Patches that rename or duplicate a property that a document lacks | The save fails | The document stays as it is | Fixed in .NET after 10.7.0 |
 | Patches with a field of another type, a value the model would not accept, or the id | Written | Refused | The document could not be read afterwards |
-| Patches inside a dictionary, under a key with a dot | Change nothing | Refused | Fixed in .NET after 10.7.0, with a newer SQL function |
 | Documents that events refer to | `EnrichEventsAsync` with `group.EnrichWith<T>().ForEvent<E>().ForEntityIds(…).AddReferences()` | `enrich_with(T, E, rule)` and `enrich_with_many` in the constructor of the projection | `References[T]` comes right after the event that refers to it, so the result does not depend on how events fall into pages. Everything else is code in `enrich_events` |
 | Event projections that append events | Possible | Refused; a subscription can do that, and an aggregate projection in `raise_side_effects` | A rebuild would append them again |
 | Enriched events | Only for projections in the daemon | Wherever the aggregate is built, also inline and live | The same events must give the same aggregate |
@@ -848,7 +846,7 @@ row has not changed, and both use the same advisory locks to divide the work. Th
 
 **Risks**
 
-- **Key behaviour lives outside the Marten repo.** Marten 10.7 uses JasperFx.Events 3.38.1 and Weasel 10.5.0. Neither
+- **Key behaviour lives outside the Marten repo.** Marten 10.8.0-alpha.3 uses JasperFx.Events 3.44.0-alpha.3 and Weasel 10.6.4. Neither
   source is checked out on this machine, and those package versions are not in the local NuGet cache. Event naming edge
   cases, tombstones and daemon rules must be checked there.
 - **Parity is a large, moving target.** Marten's core library alone is over 100,000 lines, and it keeps changing.

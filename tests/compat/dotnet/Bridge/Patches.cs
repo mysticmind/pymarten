@@ -58,6 +58,12 @@ public static class Patches
             "rename_deep" => p.Rename("Sku", x => x.Inner!.Note!),
             "duplicate" => p.Set(x => x.Name, "copied").Duplicate(x => x.Name, x => x.Nick!, x => x.Inner!.Sku, x => x.Nothing!.Sku),
             "delete" => p.Delete(x => x.Inner).Delete("Name").Delete("Sku", x => x.LinesByKey["one"]),
+            "dotted" => p.Set(x => x.ByKey["north.east"], 7).Increment(x => x.ByKey["north.east"], 2)
+                .Set(x => x.LinesByKey["v1.2"], line).Set(x => x.LinesByKey["v1.2"].Note, "n")
+                .Rename("Sku", x => x.LinesByKey["v1.2"].Note!).Duplicate(x => x.ByKey["north.east"], x => x.Count)
+                .Delete("Sku", x => x.LinesByKey["one"]),
+            "gone" => p.Rename("Unknown", x => x.Nick!).Duplicate(x => x.LinesByKey["none"].Sku, x => x.Nick!)
+                .Set(x => x.Count, 6),
             "nothing" => p,
             _ => throw new ArgumentException($"Unknown patch {request.Start}")
         };

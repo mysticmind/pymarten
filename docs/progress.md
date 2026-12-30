@@ -4,7 +4,7 @@
 
 The document store and the event store can both be used: documents, queries, events, projections, the async daemon,
 tags and boundaries (DCB), natural keys, multi-tenancy, schema migrations and the command line. The tests compare with
-Marten 10.7.0. What differs from .NET on purpose is listed in [design.md](design.md).
+Marten 10.8.0-alpha.3. What differs from .NET on purpose is listed in [design.md](design.md).
 
 ## Parity with the tests of .NET Marten
 
@@ -53,7 +53,7 @@ Open on purpose, because Python behaves differently:
 - `query_for_non_stale_data` does not wait for a gap after the last event. .NET runs into its timeout.
 - A tag that is given with an event replaces the one of a `tag_with` rule. .NET adds it if the event was built first.
 - Stores with different `event_metadata` on one schema replace each other's append function.
-- Patches of dictionary keys that contain a dot are refused.
+- Patches can copy a value from a dictionary key that contains a dot, but not to one.
 - A natural key needs a registered projection. .NET registers one when the key is first used.
 - Registering a tag type twice is refused. .NET keeps the first registration.
 - Streams can be ordered by the type of their aggregate, which .NET refuses.

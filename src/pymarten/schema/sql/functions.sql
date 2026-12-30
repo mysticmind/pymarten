@@ -159,6 +159,11 @@ DECLARE
     tmp_value jsonb;
 BEGIN
     tmp_value = retval #> src_path;
+    -- GH-6437: a source the document does not hold is SQL NULL here, and jsonb_set is strict, so
+    -- passing it on would null the whole document. Leave the document as it is instead.
+    IF tmp_value IS NULL THEN
+        RETURN retval;
+    END IF;
     retval = pg_temp.mt_jsonb_fix_null_parent(retval, dst_path);
     RETURN jsonb_set(retval, dst_path, tmp_value::jsonb, TRUE);
 END;
@@ -284,6 +289,11 @@ DECLARE
     tmp_value jsonb;
 BEGIN
     tmp_value = retval #> src_path;
+    -- GH-6437: a source the document does not hold is SQL NULL here, and jsonb_set is strict, so
+    -- passing it on would null the whole document. Leave the document as it is instead.
+    IF tmp_value IS NULL THEN
+        RETURN retval;
+    END IF;
     retval = retval #- src_path;
     dst_path = src_path;
     dst_path[array_length(dst_path, 1)] = dst_name;
@@ -406,7 +416,13 @@ DECLARE
 BEGIN
     FOR patch IN SELECT * from jsonb_array_elements(patchset)
     LOOP
-        patch_path = pg_temp.mt_jsonb_path_to_array((patch->>'path')::text, '\.');
+        -- GH-6438: a path whose segments hold a '.' (a dictionary key such as 'north.east') also comes as its
+        -- segments joined by the ASCII unit separator, which must not be split at the '.' again
+        IF patch ? 'path_segments' THEN
+            patch_path = string_to_array(patch->>'path_segments', chr(31));
+        ELSE
+            patch_path = pg_temp.mt_jsonb_path_to_array((patch->>'path')::text, '\.');
+        END IF;
 
         patch_expression = null;
         IF (patch->>'type') IN ('remove', 'append_if_not_exists', 'insert_if_not_exists') AND (patch->>'expression') IS NOT NULL THEN
