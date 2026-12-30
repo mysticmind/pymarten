@@ -8,7 +8,8 @@ Your documents and events are plain [Pydantic](https://docs.pydantic.dev) models
 code to generate, and no mapping to write before you can start.
 
 ::: warning Status
-PyMarten is in development, and ready to try out. Do not use it on production data yet.
+PyMarten is in development, and ready to try out. Do not use it on production data yet. See
+[what can change](/versions) between versions.
 :::
 
 ## Main features

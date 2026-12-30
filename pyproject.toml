@@ -34,6 +34,7 @@ pymarten = "pymarten.cli:main"
 [project.urls]
 Documentation = "https://mysticmind.github.io/pymarten/"
 Repository = "https://github.com/mysticmind/pymarten"
+Changelog = "https://github.com/mysticmind/pymarten/blob/main/CHANGELOG.md"
 
 [tool.hatch.build.targets.sdist]
 only-include = ["src", "README.md", "LICENSE"]

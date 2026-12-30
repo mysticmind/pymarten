@@ -10,7 +10,9 @@ JSON as .NET Marten 10.7, so both can work on one database.
 
 **Documentation:** [mysticmind.github.io/pymarten](https://mysticmind.github.io/pymarten/)
 
-**Status:** in development, and ready to try out. Do not use it on production data yet.
+**Status:** in development, and ready to try out. Do not use it on production data yet. See
+[what can change](https://mysticmind.github.io/pymarten/versions) between versions, and
+[what has changed](https://github.com/mysticmind/pymarten/blob/main/CHANGELOG.md).
 
 Needs Python 3.14 and PostgreSQL.
 
@@ -144,6 +146,8 @@ npm run dev
 ```
 
 ## Development
+
+[CONTRIBUTING.md](CONTRIBUTING.md) explains how to report a bug, set up the project and send a change.
 
 `uv run pytest` needs Docker, and the .NET 10 SDK for the tests against .NET Marten. The design is in
 [docs/design.md](docs/design.md), and what is done in [docs/progress.md](docs/progress.md).

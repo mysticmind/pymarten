@@ -1,7 +1,5 @@
 # Where the work stands
 
-Work goes on in the local branch `parity`, which starts from `main`.
-
 ## What works
 
 The document store and the event store can both be used: documents, queries, events, projections, the async daemon,
@@ -47,8 +45,6 @@ That is 118 open. Many of them are the differences listed below.
 
 The remaining tests are mostly the differences below. The others are rather about how .NET does something, such as how
 many round trips a batched fetch takes.
-
-What was put off: the user guide, a license, and checks on GitHub.
 
 Open on purpose, because Python behaves differently:
 

@@ -1,0 +1,40 @@
+# Changelog
+
+What has changed for users of PyMarten. [Versions and Changes](https://mysticmind.github.io/pymarten/versions) says what
+can change from one version to the next.
+
+## 0.1.0a4 (2026-12-30)
+
+### Faster
+
+- Loading and storing documents takes fewer trips to the database. In our benchmark, with the database on the same
+  machine, about 1.6 times as many documents are loaded per second, and 1.2 times as many stored.
+- Events for several streams in one `save_changes` are sent together. The further away the database is, the more this
+  helps.
+- The daemon loads the next events while it applies those before, if a connection is free.
+- Commands read the version and the events of a stream in one trip, if the aggregate is built from its events each time.
+
+### Changed
+
+- If the server ends the connection while a single document is saved, the error is `psycopg.OperationalError`. It was
+  `AdminShutdown`, which is a subclass, so code that catches `OperationalError` handles both.
+
+### Documentation
+
+- This changelog, a guide to contributing, and what can change between versions.
+
+## 0.1.0a3 (2026-12-29)
+
+- The daemon handles about twice as many events per second in our benchmark, and large queries read about three times as
+  many documents.
+- If an enum with text values cannot be stored, the error names the setting that allows it.
+- A sample of a [web service with FastAPI](https://mysticmind.github.io/pymarten/tutorials/fastapi).
+
+## 0.1.0a2 (2026-12-29)
+
+- The page on PyPI has the logo and a link to the documentation. The library is the same as in 0.1.0a1.
+
+## 0.1.0a1 (2026-12-29)
+
+- The first release: documents, events, projections, the async daemon, multi-tenancy, migrations and a command line, on
+  the same tables as .NET Marten 10.7.
