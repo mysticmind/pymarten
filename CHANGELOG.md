@@ -5,6 +5,13 @@ can change from one version to the next.
 
 ## Unreleased
 
+### Added
+
+- PyMarten notices when a projection has changed, but its `version` has not. `projections fingerprint` compares the
+  projections with a file in your repository, without a database. With `StoreOptions.track_definitions`, the database
+  remembers them, and a daemon or a save warns, or refuses to run the projection until it is rebuilt or the change is
+  accepted. See "Noticing Changes of Projections" in the documentation.
+
 ### Faster
 
 - A `FlatTableProjection` is rebuilt within the database, without reading the events into Python. In our benchmark, that

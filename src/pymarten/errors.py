@@ -81,6 +81,14 @@ class RebuildReplacedError(MartenError):
         super().__init__(f"the rebuild of {name} was finished, abandoned or started anew by somebody else")
 
 
+class ProjectionDefinitionChangedError(MartenError):
+    """A projection has changed, but not its version, and `DefinitionTracking.REFUSE` keeps it from running."""
+
+    def __init__(self, name: str, reason: str) -> None:
+        super().__init__(reason)
+        self.name = name
+
+
 class SchemaMismatchError(MartenError):
     """The database does not have the schema these store options need."""
 

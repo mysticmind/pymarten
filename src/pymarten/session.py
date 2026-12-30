@@ -788,6 +788,8 @@ class DocumentSession(QuerySession):
             return True
         may_commit = may_commit and writers == 1
         projects = bool(self._context.projections.inline)
+        if projects and writers:
+            await self._context.definitions.check_inline(connection)
         for session in self._all:
             session._log = self._log
             drawn = effects.drawn[session.tenant_id]

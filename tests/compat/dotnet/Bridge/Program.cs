@@ -100,6 +100,7 @@ public static class Bridge
             else if (request.Command == "across_tenants") AcrossTenants.Configure(opts, request);
             else if (request.Command == "databases") Databases.Configure(opts, request);
             else if (request.Command == "shards") Shards.Configure(opts, request);
+            else if (request.Command == "definitions") Definitions.Configure(opts, request);
             else if (request.Setup is not null) Migrations.Configure(opts, request);
             else if (request.Schema is not null)
             {
@@ -181,6 +182,7 @@ public static class Bridge
         });
         if (request.Command == "databases") return await Databases.HandleAsync(store, request);
         if (request.Command == "shards") return await Shards.HandleAsync(store, request);
+        if (request.Command == "definitions") return await Definitions.HandleAsync(store, request);
 
         await using var session = request.Tenant is null
             ? store.LightweightSession()

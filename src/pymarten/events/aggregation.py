@@ -223,6 +223,14 @@ class Aggregator[T: BaseModel]:
         return [kind for kind in self._handled() if not issubclass(kind, References)]
 
     @property
+    def handlers(self) -> Iterator[tuple[type, str]]:
+        """Everything that is handled, and how."""
+        for how, handlers in (("Create", self._create), ("Apply", self._apply), ("ShouldDelete", self._delete)):
+            yield from ((kind, how) for kind in handlers)
+        if self._code is not None:
+            yield from ((kind, "handled") for kind in self._code.handled)
+
+    @property
     def referenced_types(self) -> list[type]:
         """The `References` it receives."""
         return [kind for kind in self._handled() if issubclass(kind, References)]

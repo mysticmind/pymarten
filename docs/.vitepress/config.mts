@@ -207,6 +207,7 @@ export default defineConfig({
           { text: 'Failures and Parking', link: '/events/projections/failures' },
           { text: 'Rebuilding', link: '/events/projections/rebuilding' },
           { text: 'New Versions', link: '/events/projections/versioning' },
+          { text: 'Noticing Changes', link: '/events/projections/definitions' },
           { text: 'Event Subscriptions', link: '/events/subscriptions' },
         ],
       },

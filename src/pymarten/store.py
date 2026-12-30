@@ -47,6 +47,7 @@ from pymarten.events.daemon import (
     ProjectionDaemon,
 )
 from pymarten.events.deciders import Decide, repeat
+from pymarten.events.definition_tracking import ProjectionDefinitionState
 from pymarten.events.high_water import HighWaterAdvance, HighWaterDetector, HighWaterPreview
 from pymarten.events.insight import AggregateStreamStats, EventStoreUsage, describe, fetch_stream_stats
 from pymarten.events.model import Event, StreamState
@@ -955,6 +956,29 @@ class DocumentStore:
             await write_floor(
                 context, connection, context.projections.find_async(projection).name, floor, self._partition(tenant)
             )
+
+    async def projection_definitions(self) -> list[ProjectionDefinitionState]:
+        """What the database remembers about the definitions of projections.
+
+        This is empty without `StoreOptions.track_definitions`.
+        """
+        context, _, _ = self._require_open()
+        if self.options.track_definitions is None:
+            return []
+        await context.prepare()
+        async with context.connect() as connection:
+            return await context.definitions.states(connection)
+
+    async def accept_projection_definition(self, projection: str | type) -> bool:
+        """Say that a change of a projection makes no difference to its documents, such as a refactoring.
+
+        Returns whether there was a change. This can happen before any process runs the new code.
+        """
+        context, _, _ = self._require_open()
+        found = context.projections.find(projection)
+        await context.prepare()
+        async with context.connect() as connection, connection.transaction():
+            return await context.definitions.accept(connection, found)
 
     async def _open_event_store(self) -> EventSchema:
         async with await self._lifeline.connect() as connection:

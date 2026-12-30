@@ -7,8 +7,9 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
+from functools import cached_property
 from types import NoneType
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 from psycopg import AsyncConnection, sql
@@ -36,6 +37,9 @@ from pymarten.schema.tags import HSTORE_PARAMETER
 from pymarten.schema.tenants import registered_tenants
 from pymarten.schema.validation import EventSchema, unknown_tags
 from pymarten.serialization import JsonSerializer
+
+if TYPE_CHECKING:
+    from pymarten.events.definition_tracking import DefinitionTracker
 
 
 def find_tag_types(options: StoreOptions, registry: EventRegistry, projections: ProjectionRegistry) -> TagTypes:
@@ -73,7 +77,7 @@ def _is_flat(data: BaseModel) -> bool:
     )
 
 
-@dataclass(slots=True)
+@dataclass
 class EventStoreContext:
     options: StoreOptions
     registry: EventRegistry
@@ -98,6 +102,12 @@ class EventStoreContext:
     tag_queries: dict[str, bytes] = field(default_factory=dict, init=False)
     """Statements for the versions of tags, by their text before the names of this store were filled in."""
     _tag_types: tuple[object, TagTypes] | None = None
+
+    @cached_property
+    def definitions(self) -> DefinitionTracker:
+        from pymarten.events.definition_tracking import DefinitionTracker
+
+        return DefinitionTracker(self)
 
     async def prepare(self) -> None:
         """Make sure there is an event store. A store that only holds documents need not have one."""

@@ -823,6 +823,12 @@ row has not changed, and both use the same advisory locks to divide the work. Th
   and fails when an event deletes a row. Register it on its own if .NET runs it. PyMarten supports it.
 - Flat tables are written with plain upserts that do what the functions of .NET do, so those functions need not exist. The
   columns must be exactly those of the projection, because only an event that changes all of them may add a row.
+- The definition of a projection is stored in the table and JSON of .NET, but in Python's words: names of modules and
+  types, and hashes of the syntax tree of each method, without comments, docstrings and layout. So the two sides cannot
+  compare theirs. PyMarten takes over a definition that .NET stored without a warning. .NET warns about one of PyMarten,
+  because it does not know better. A mix that .NET has noted stays one until a rebuild.
+- Unlike .NET, the columns of a flat table are a part of its definition, and a rebuild by identity that goes on with
+  other code than it began with does not count as clean.
 - Flat tables combine the changes to a row in Python, as .NET 10.8 does in SQL, but only where the result is certain:
   tables with constraints are written event by event, where .NET keeps their order in groups. A rebuild in SQL is one
   statement in one transaction, not ranges of 50,000 events. Before it, a query checks every value, where .NET compares a

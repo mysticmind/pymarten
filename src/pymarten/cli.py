@@ -36,6 +36,15 @@ from pymarten.documents.expressions import Predicate
 from pymarten.documents.mapping import plain
 from pymarten.errors import MartenError, SchemaMismatchError
 from pymarten.events.daemon import DaemonOptions, ProjectionDaemon
+from pymarten.events.definitions import (
+    ChangeNeeds,
+    DefinitionChange,
+    ProjectionDefinition,
+    compare,
+    define,
+    read_lock,
+    write_lock,
+)
 from pymarten.events.expressions import RECORDS, has_tag
 from pymarten.events.model import Event, StreamState
 from pymarten.events.parking import ParkedIdentity, ParkedOutcome
@@ -411,6 +420,58 @@ async def _rebuild_one(
             print(f"{database}: {done} {name} in {time.perf_counter() - start:.1f} s")
             return True
         return False
+
+
+async def _fingerprint(store: Store, options: Namespace) -> bool:
+    """Show how projections are defined, or compare that with a file. Only `--accept` needs a database."""
+    if options.accept:
+        return await _accept_definition(store, options)
+    subject = options.name or store.options.schema
+    current = [define(projection, lifecycle) for lifecycle, projection in store.projections.stored]
+    text = write_lock({subject: current})
+    if options.write:
+        await asyncio.to_thread(options.write.write_text, text, encoding="utf-8")
+        print(f"wrote {options.write}")
+        return True
+    if not options.check:
+        print(text, end="")
+        return True
+    try:
+        text = await asyncio.to_thread(options.check.read_text, encoding="utf-8")
+        known = read_lock(text).get(subject, [])
+    except (OSError, ValueError, KeyError) as error:
+        raise CommandError(f"cannot read {options.check}: {error}") from error
+    changes = _changes_of(known, current)
+    for change in changes:
+        print(change)
+    if any(change.needs >= ChangeNeeds[options.fail_on.upper()] for change in changes):
+        advice = f"raise the version of what needs it, and then run: projections fingerprint --write {options.check}"
+        print(advice, file=sys.stderr)
+        return False
+    print(f"nothing here needs that much: {options.fail_on}" if changes else f"{options.check} is up to date")
+    return True
+
+
+def _changes_of(
+    known: Sequence[ProjectionDefinition], current: Sequence[ProjectionDefinition]
+) -> list[DefinitionChange]:
+    before = {(each.name, each.version): each for each in known}
+    after = {(each.name, each.version): each for each in current}
+    keys = sorted(before.keys() | after.keys())
+    return [compare(before.get(key), after.get(key)) for key in keys if before.get(key) != after.get(key)]
+
+
+async def _accept_definition(store: Store, options: Namespace) -> bool:
+    name = store.projections.find(options.accept).name
+    if store.options.track_definitions is None:
+        raise CommandError("this store has no track_definitions, so there is nothing to accept")
+    if not await _confirmed(f"accept the documents of {name} as they are", options):
+        return False
+    async with _open(store, options) as stores:
+        for database, each in stores:
+            accepted = await each.accept_projection_definition(name)
+            print(f"{database}: {'accepted' if accepted else 'nothing to accept for'} {name}")
+    return True
 
 
 async def _floor(store: Store, options: Namespace) -> bool:
@@ -1006,6 +1067,19 @@ def _parser(*, finds_store: bool) -> ArgumentParser:
         "--resume", action="store_true", help="do the rest of a rebuild by identity that was interrupted"
     )
     change.add_argument("--abandon", action="store_true", help="give it up, and delete what it has built")
+    fingerprint = add("fingerprint", _fingerprint, "show how projections are defined, and what changed", within=actions)
+    change = fingerprint.add_mutually_exclusive_group()
+    change.add_argument("--write", type=Path, metavar="FILE", help="write this to a file, for your repository")
+    change.add_argument("--check", type=Path, metavar="FILE", help="fail if projections differ from that file")
+    change.add_argument("--accept", metavar="NAME", help="say that a change makes no difference to the documents")
+    fingerprint.add_argument(
+        "--fail-on",
+        choices=[each.name.lower() for each in ChangeNeeds],
+        default="nothing",
+        help="only fail for changes that need at least this",
+    )
+    fingerprint.add_argument("--name", help="what the file calls this store, if not by its schema")
+    fingerprint.add_argument("--yes", action="store_true", help=yes)
     floor = add("floor", _floor, "show or change after which event projections start", within=actions)
     change = floor.add_mutually_exclusive_group()
     change.add_argument("--show", action="store_true", help="the default")

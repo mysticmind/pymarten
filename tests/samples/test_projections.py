@@ -13,11 +13,13 @@ from sqlalchemy import Column, Integer, MetaData, Numeric, String, Table, Uuid
 
 from pymarten import (
     ActionType,
+    AutoCreate,
     ChangeListener,
     ChangeSet,
     DaemonMode,
     DaemonOptions,
     DeadLetterEvent,
+    DefinitionTracking,
     DocumentSession,
     DocumentStore,
     Event,
@@ -926,3 +928,17 @@ async def test_vector_projection(vector_databases: MartenDatabases, options: Sto
             print(match.id, match.distance, match.text)
         # endregion
         assert match.text == "tea green"
+
+
+async def test_tracking_definitions(marten_databases: MartenDatabases) -> None:
+    conninfo = marten_databases.new(StoreOptions())
+    # region sample_track_definitions
+    options = StoreOptions(track_definitions=DefinitionTracking.WARN)
+    # endregion
+    options = replace(options, auto_create=AutoCreate.CREATE_OR_UPDATE)
+    async with DocumentStore(conninfo, options) as store:
+        store.projections.snapshot(Trip, SnapshotLifecycle.INLINE)
+        # region sample_accept_definition
+        await store.accept_projection_definition("Trip")
+        # endregion
+        assert [state.is_mixed for state in await store.projection_definitions()] == [False]

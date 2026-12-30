@@ -115,6 +115,17 @@ class EnumStorage(Enum):
     STRING = auto()
 
 
+class DefinitionTracking(Enum):
+    """What happens if a projection has changed, but not its version. See `StoreOptions.track_definitions`."""
+
+    RECORD = "record"
+    """Log it with the level `INFO`."""
+    WARN = "warn"
+    """Log a warning."""
+    REFUSE = "refuse"
+    """Do not run the projection until it is rebuilt, or the change is accepted."""
+
+
 class TagStorage(Enum):
     """Where an event store keeps the tags of events. This cannot be changed once it has some."""
 
@@ -330,6 +341,11 @@ class StoreOptions:
     """
     auto_discover_tag_types: bool = True
     """Whether typed ids of aggregates, and types of fields marked with `EventTag`, are tag types too."""
+    track_definitions: DefinitionTracking | None = None
+    """Remember how each inline and async projection was defined, and notice if that changes but its version does not.
+
+    The table `mt_projection_definitions` is for this. By default, nothing is compared.
+    """
     aggregate_write_cache: AggregateWriteCache = field(
         default_factory=RecentlyUsedAggregates, compare=False, repr=False
     )

@@ -583,13 +583,13 @@ pending = [
     "UpcastingCompliance",
 ]
 8 = [ # New in Marten 10.8
-    "ProjectionRolloutCompliance",
     "RebuildByIdentityCompliance",
     "RebuildByIdentityFromTagCompliance",
     "ShardCountCompliance",
 ]
 
 [excluded]
+ProjectionRolloutCompliance = "Marten 10.8.0-alpha.3 excuses this suite too: it cannot hold back a version until its release (marten#6420)"
 EventRangeMarkCompliance = "Marten keeps the places of its background jobs there; here the caller of rewrite_events keeps the cursor"
 BackfillCompliance = "Marten 10.7 excuses this suite too: it does not run projection backfills yet (marten#5632)"
 CompositeKeepUnchangedMembersCompliance = "Marten 10.7 excuses this suite too (marten#5247)"

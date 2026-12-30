@@ -14,3 +14,5 @@ The new version builds documents of its own, in a table such as `mt_doc_driver_2
 4. Drop the old table, and `store.delete_projection_progress("Driver:All")`.
 
 While it catches up, the new version has no [side effects](./side-effects) for events that the old one has handled. `gate_side_effects_behind_prior_version = False` changes that.
+
+PyMarten can [tell you](./definitions) when a projection has changed and you forgot this.

@@ -88,7 +88,29 @@ def _event_parts(
         event_store(options, tags, [key.table for key in keys], tenants),
         document_table(documents, documents.mapping_for(DeadLetterEvent), JsonSerializer(options.json), tenants),
         *(key_table(key.table, key.column_type, options) for key in keys),
+        *([_definitions_table(options)] if options.track_definitions else []),
     ]
+
+
+def _definitions_table(options: StoreOptions) -> SchemaPart:
+    """The table of .NET that remembers how projections were defined."""
+    name, now = "mt_projection_definitions", "timestamp with time zone not null default (transaction_timestamp())"
+    columns = (
+        "name varchar not null",
+        "version integer not null",
+        "scheme integer not null default 0",
+        "clean jsonb not null",
+        "current jsonb not null",
+        "history jsonb not null",
+        "registered_by varchar",
+        "revision integer not null default 1",
+        f"created_at {now}",
+        f"changed_at {now}",
+        f"clean_at {now}",
+        f"constraint pk_{name} primary key (name, version)",
+    )
+    statement = f"create table {TEMPORARY}.{name} ({', '.join(columns)})"
+    return SchemaPart((statement,), schema=options.schema_of_events, table=name)
 
 
 class MartenStorage:

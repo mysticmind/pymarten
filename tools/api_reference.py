@@ -72,7 +72,8 @@ PAGES = {
         "events.projections.ProjectionRegistry applies projects SnapshotLifecycle ProjectionLifecycle"
         " SingleStreamProjection MultiStreamProjection EventGrouping IdentityAccess EventProjection"
         " FlatTableProjection RowChanges CompositeProjection VectorProjection Embedder ActionType References Updated"
-        " ProjectionDeleted EventSlice MessageOutbox MessageBatch MessageMetadata ProjectionUsage",
+        " ProjectionDeleted EventSlice MessageOutbox MessageBatch MessageMetadata ProjectionUsage DefinitionTracking"
+        " ProjectionDefinitionState StoredDefinition ProjectionDefinition DefinitionChange ComponentChange ChangeNeeds",
     ),
     "daemon": Page(
         "Daemon and subscriptions",

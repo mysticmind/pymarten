@@ -29,6 +29,7 @@ from pymarten.errors import (
     NO_PARTITION,
     ConfigurationError,
     ParkedLimitReachedError,
+    ProjectionDefinitionChangedError,
     ProjectionRunningElsewhereError,
     SerializationError,
     StreamId,
@@ -696,6 +697,8 @@ class ProjectionDaemon:
                 await self._apply_again(connect, held, connection, runnable, each, targets[each], inline=inline)
             if isinstance(runnable, AggregateSource) and runnable.natural_keys.own:
                 await self._rebuild_keys(connection, runnable, runnable.natural_keys.own, tenants)
+            if tenant is None:
+                await self._context.definitions.note_rebuilt(connection, runnable)
         self._context.options.aggregate_write_cache.clear()
 
     async def resume_rebuild(self, projection: str | type, *, tenant: str | None = None) -> None:
@@ -785,6 +788,8 @@ class ProjectionDaemon:
         """Delete everything, and list what is to be built."""
         queues = []
         async with self._transaction(connect) as (_, connection):
+            if tenant is None:
+                await self._context.definitions.check(connection, source, quiet=True)
             tenants = await self._partitions(connection, tenant)
             positions = {each: await self._claim(connection, source, each, rebuilds=True) for each in tenants}
             async with self._watching() as watcher:
@@ -811,6 +816,10 @@ class ProjectionDaemon:
             while await self._build_page(connect, source, queue, plan, tenant):
                 pass
         self._context.options.aggregate_write_cache.clear()
+        if queues and all(tenant is None for _, _, tenant in queues):
+            began = min(plan.started_at for _, plan, _ in queues)
+            async with self._transaction(connect) as (_, connection):
+                await self._context.definitions.note_rebuilt(connection, source, began)
 
     async def _build_page(
         self,
@@ -1712,7 +1721,10 @@ class ProjectionDaemon:
                         shard.error = error
                         delay = min(2.0**failures, _LONGEST_RETRY)
                         failures += 1
-                        logger.exception("%s failed. It will be tried again in %s seconds", shard.name, delay)
+                        if not isinstance(error, ProjectionDefinitionChangedError):
+                            logger.exception("%s failed. It will be tried again in %s seconds", shard.name, delay)
+                        elif self._context.definitions.refuse(shard.name, str(error)):
+                            logger.warning("%s does not run. %s", shard.name, error)
                         await self._note(connect, shard, ShardState.PAUSED, error)
                     else:
                         shard.error, failures = None, 0
@@ -1876,6 +1888,11 @@ class ProjectionDaemon:
         """Bring a shard to where it starts, unless it has been further, and return where it is."""
         projection, tenant = shard.projection, shard.tenant
         await self._context.prepare()
+        if not isinstance(projection, Subscription) and self._context.options.track_definitions:
+            async with self._transaction(connect) as (_, connection):
+                reason = await self._context.definitions.check(connection, projection)
+            if reason:
+                raise ProjectionDefinitionChangedError(projection.name, reason)
         async with self._transaction(connect) as (_, connection):
             at_once = [shard.slices]
             if projection.start_from.kind is StartKind.AFTER_INLINE:

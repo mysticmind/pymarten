@@ -54,6 +54,7 @@ from pymarten.errors import (
     NoDocumentError,
     OpenSkipError,
     ParkedLimitReachedError,
+    ProjectionDefinitionChangedError,
     ProjectionRunningElsewhereError,
     ProjectionsBehindError,
     RebuildIncompleteError,
@@ -79,6 +80,14 @@ from pymarten.events.boundaries import EventBoundary
 from pymarten.events.bulk import NewStream
 from pymarten.events.daemon import DaemonMode, DaemonOptions, ProjectionDaemon, ScanProgress
 from pymarten.events.deciders import Decide, Decision
+from pymarten.events.definition_tracking import ProjectionDefinitionState
+from pymarten.events.definitions import (
+    ChangeNeeds,
+    ComponentChange,
+    DefinitionChange,
+    ProjectionDefinition,
+    StoredDefinition,
+)
 from pymarten.events.document_events import DocumentEvents
 from pymarten.events.explicit import ActionType
 from pymarten.events.expressions import has_tag
@@ -143,6 +152,7 @@ from pymarten.options import (
     DEFAULT_TENANT,
     AutoCreate,
     Casing,
+    DefinitionTracking,
     DocumentDefaults,
     EnumStorage,
     Hilo,
@@ -192,10 +202,12 @@ __all__ = [
     "CascadeAction",
     "Casing",
     "ChangeListener",
+    "ChangeNeeds",
     "ChangeSet",
     "Command",
     "Compacted",
     "CompactingTooEarlyError",
+    "ComponentChange",
     "CompositeProjection",
     "Concurrency",
     "ConcurrencyError",
@@ -211,6 +223,8 @@ __all__ = [
     "Decide",
     "Decision",
     "DefaultTenantError",
+    "DefinitionChange",
+    "DefinitionTracking",
     "DeletedDocument",
     "DisabledTenantError",
     "DocumentAlreadyExistsError",
@@ -296,6 +310,9 @@ __all__ = [
     "Period",
     "PooledDatabase",
     "ProjectionDaemon",
+    "ProjectionDefinition",
+    "ProjectionDefinitionChangedError",
+    "ProjectionDefinitionState",
     "ProjectionDeleted",
     "ProjectionFailure",
     "ProjectionLifecycle",
@@ -338,6 +355,7 @@ __all__ = [
     "StartFrom",
     "StaticDatabases",
     "StoreOptions",
+    "StoredDefinition",
     "StoredIndex",
     "StreamAlreadyExistsError",
     "StreamIdentity",

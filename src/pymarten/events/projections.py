@@ -568,10 +568,29 @@ class MultiStreamProjection[T: BaseModel](_AggregateProjection[T]):
         return result
 
 
+def rules_of(projection: MultiStreamProjection[Any]) -> Iterator[tuple[type | str, str]]:
+    """What each rule is for, and its kind."""
+    for rule in projection._identities:
+        yield rule.event_type, "IdentityFromStream" if rule.by_stream else "Identity"
+    for before, rules in projection._fan_outs.items():
+        for rule in rules:
+            yield rule.event_type, "FanOutBeforeGrouping" if before else "FanOut"
+    for tag_type in projection._tag_types:
+        yield f"tag:{tag_type.__module__}.{tag_type.__qualname__}", "IdentityFromTag"
+    if projection._groupers:
+        yield "custom", "CustomGrouping"
+    if projection.shares_documents:
+        yield "tenancy", "RollUpByTenant" if projection.rolls_up_tenants else "AcrossTenants"
+
+
 def projects[F: Callable[..., Any]](method: F) -> F:
     """Mark a method of an `EventProjection` that handles an event."""
     setattr(method, _PROJECTS, True)
     return method
+
+
+def is_projecting(method: object) -> bool:
+    return hasattr(method, _PROJECTS)
 
 
 @dataclass(frozen=True, slots=True)
@@ -652,7 +671,7 @@ def _event_handlers(owner: type[EventProjection]) -> list[_EventHandler]:
     result = []
     for name in names:
         method = inspect.getattr_static(owner, name)
-        if hasattr(method, _PROJECTS):
+        if is_projecting(method):
             signature = signature_of(method, owner, (0, 1), ", and perhaps a session")
             for event_type, wants_metadata in signature.event_types:
                 rule = _Rule(event_type, wants_metadata, lambda event: event)

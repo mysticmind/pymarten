@@ -18,6 +18,8 @@ pymarten describe
 | `projections list` | List projections and subscriptions |
 | `projections run` | Run the [daemon](/events/projections/async-daemon) until stopped |
 | `projections rebuild -p Order` | [Rebuild](/events/projections/rebuilding) a projection |
+| `projections fingerprint --check FILE` | Fail if [projections have changed](/events/projections/definitions) since `--write FILE` |
+| `projections fingerprint --accept Order` | Say that a change makes no difference to the documents |
 | `projections rebuild -p Order --resume` | Do the rest of a [rebuild by identity](/events/projections/rebuilding#by-identity) that was interrupted; `--abandon` gives it up |
 | `projections parked` | List, replay or discard [parked](/events/projections/failures) documents |
 | `projections floor` | Show or change after which event a projection starts |
