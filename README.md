@@ -135,6 +135,24 @@ async def main() -> None:
 asyncio.run(main())
 ```
 
+## Performance
+
+How many operations one process does in a second, with events that are found by tag. *ES* is the
+Python library [eventsourcing](https://github.com/pyeventsourcing/eventsourcing), on PostgreSQL (*PG*) and on
+[UmaDB](https://github.com/umadb-io/umadb). The best of each row is bold:
+
+| In a second | .NET Marten | PyMarten | ES + PG | ES + UmaDB |
+|---|---:|---:|---:|---:|
+| Append 1 event | **533** | 482 | 493 | 415 |
+| Append 1 event, 10 at once | **2,920** | 1,550 | 530 | 2,130 |
+| Find 20 events by tag | **2,060** | 1,550 | 1,820 | 1,990 |
+| Load, decide, append | 357 | 289 | **459** | 320 |
+| Load, decide, append, 10 at once | 1,670 | 760 | 768 | **1,780** |
+
+.NET Marten is faster than PyMarten, most of all with many tasks at once. `eventsourcing` is measured in a
+beta version, and UmaDB stores events only. [Performance](docs/performance.md) has the other tables, the processor time,
+and how it was measured.
+
 ## Documentation
 
 Read it at [mysticmind.github.io/pymarten](https://mysticmind.github.io/pymarten/), with a search and the API reference.

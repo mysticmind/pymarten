@@ -25,7 +25,7 @@
 @media (max-width: 640px) {
   .vp-doc td,
   .vp-doc th {
-    padding: 8px 10px;
+    padding: 8px 6px;
   }
 
   .vp-doc td code {

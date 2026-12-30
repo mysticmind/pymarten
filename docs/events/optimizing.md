@@ -1,6 +1,6 @@
 # Optimizing Performance
 
-Measure first. PostgreSQL handles many events with the defaults.
+Measure first. PostgreSQL handles many events with the defaults. [Performance](/performance) has some numbers.
 
 ## Read less
 

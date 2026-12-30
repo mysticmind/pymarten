@@ -247,6 +247,7 @@ export default defineConfig({
         items: [
           { text: 'Testing', link: '/testing' },
           { text: 'Listeners', link: '/listeners' },
+          { text: 'Performance', link: '/performance' },
           { text: 'Diagnostics', link: '/diagnostics' },
           { text: 'OpenTelemetry', link: '/otel' },
           { text: 'Health Checks', link: '/health' },
