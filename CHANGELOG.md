@@ -3,6 +3,16 @@
 What has changed for users of PyMarten. [Versions and Changes](https://mysticmind.github.io/pymarten/versions) says what
 can change from one version to the next.
 
+## Unreleased
+
+### Faster
+
+- A `FlatTableProjection` is rebuilt within the database, without reading the events into Python. In our benchmark, that
+  is about 30 times as fast. If a projection does something that only Python can, such as calling a function, its
+  events are read as before, and the log says why.
+- Several events for the same row of a flat table are written at once. Saving 200 events for 20 rows takes less than half
+  as long, and so does the daemon's work. Set `event_by_event = True` if a trigger has to see every event.
+
 ## 0.1.0a6 (2026-12-30)
 
 ### Added

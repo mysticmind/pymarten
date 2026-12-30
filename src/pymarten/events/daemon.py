@@ -37,7 +37,8 @@ from pymarten.errors import (
 from pymarten.events.base import shard_name, versioned_name
 from pymarten.events.context import EventStoreContext
 from pymarten.events.document_events import find_events, slice_index_of
-from pymarten.events.flat_tables import TableProjection
+from pymarten.events.flat_rebuild import rebuild_within_database
+from pymarten.events.flat_tables import FlatTableProjection, TableProjection
 from pymarten.events.high_water import HighWaterDetector, TenantMarks
 from pymarten.events.identity_rebuild import RebuildPage, RebuildPlan, RebuildQueue, RebuildState, why_by_sequence
 from pymarten.events.key_lookup import KeyLookup, open_lookups, with_natural_keys
@@ -880,6 +881,14 @@ class ProjectionDaemon:
         position = await read_floor(self._context, connection, projection.name, tenant)
         if position is None:
             position = await self._configured_floor(connection, projection.start_from, target, tenant)
+        # With a sequence for each tenant, their events would have to be mixed.
+        if (
+            isinstance(projection, FlatTableProjection)
+            and tenant is None
+            and position < target
+            and await rebuild_within_database(self._context, connection, projection, after=position, up_to=target)
+        ):
+            position = target
         coming = _NextPage()
         try:
             while position < target:

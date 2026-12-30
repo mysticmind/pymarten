@@ -823,6 +823,10 @@ row has not changed, and both use the same advisory locks to divide the work. Th
   and fails when an event deletes a row. Register it on its own if .NET runs it. PyMarten supports it.
 - Flat tables are written with plain upserts that do what the functions of .NET do, so those functions need not exist. The
   columns must be exactly those of the projection, because only an event that changes all of them may add a row.
+- Flat tables combine the changes to a row in Python, as .NET 10.8 does in SQL, but only where the result is certain:
+  tables with constraints are written event by event, where .NET keeps their order in groups. A rebuild in SQL is one
+  statement in one transaction, not ranges of 50,000 events. Before it, a query checks every value, where .NET compares a
+  sample. A single value in another form lets the whole rebuild go through Python.
 - A subscription that starts from the present skips what was appended while no daemon ran, as in .NET. The present is noted
   before `start()` returns, so later events are never missed. A lost connection does not move it.
 - A save archives and un-archives streams before it appends, and deletes streams last, as in .NET. Streams that a
