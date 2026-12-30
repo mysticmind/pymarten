@@ -25,7 +25,7 @@ It has three methods: `take(key)` hands out an aggregate and forgets it, `store(
 - Run them [in the background](./projections/async-daemon). Every save waits for inline ones.
 - Set `index_event_types=True` if some look for few events among many others.
 - Set `notify_daemons=True` if they should follow at once, rather than after the next look.
-- Raise `batch_size` of the daemon for faster rebuilds.
+- Lower `batch_size` of the daemon if your events are large. A rebuild loads four times as many at once.
 
 ## Divide the data
 

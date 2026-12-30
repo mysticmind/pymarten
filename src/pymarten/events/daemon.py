@@ -117,6 +117,9 @@ order by e.seq_id
 """
 _EVERYTHING = 2**63 - 1
 
+_REBUILT_AT_ONCE = 4
+"""How many times as many events a rebuild loads at once."""
+
 
 class DaemonMode(Enum):
     SOLO = auto()
@@ -134,7 +137,7 @@ class DaemonOptions:
 
     mode: DaemonMode = DaemonMode.SOLO
     batch_size: int = 500
-    """The most events in one transaction."""
+    """The most events in one transaction. A rebuild, which is a single one, loads four times as many at once."""
     fast_polling: timedelta = timedelta(milliseconds=250)
     """How soon to look for more events after finding some."""
     slow_polling: timedelta = timedelta(seconds=1)
@@ -651,8 +654,8 @@ class ProjectionDaemon:
                 if (ready := await coming.take(position, target)) is not None:
                     page, _ = ready
                 else:
-                    page = await self._load(connection, projection, position, target, tenant=tenant)
-                await self._load_next(coming, connect, projection, page, target, tenant)
+                    page = await self._load(connection, projection, position, target, tenant=tenant, rebuilds=True)
+                await self._load_next(coming, connect, projection, page, target, tenant, rebuilds=True)
                 await self._project(held, connection, projection, page, isolation, tenant=tenant)
                 position = page.sequence_ceiling
         finally:
@@ -1681,12 +1684,15 @@ class ProjectionDaemon:
         types: tuple[type, ...] = (),
         *,
         tenant: str | None,
+        rebuilds: bool = False,
     ) -> EventRange:
         """The next events, at most as many as fit in one batch. With a list for failures, unreadable ones go there.
 
-        These are what the projection needs, or only some `types`, or those of a tenant.
+        These are what the projection needs, or only some `types`, or those of a tenant. A rebuild takes more of them,
+        because it is one transaction anyway.
         """
-        limit = projection.batch_size or self._options.batch_size
+        usual = projection.batch_size or self._options.batch_size
+        limit = usual * _REBUILT_AT_ONCE if rebuilds and projection.batch_size is None else usual
         only, stream_type = self._context.only_streams_of(projection.stream_type)
         types = types or tuple(projection.event_types) or (BaseModel,)
         values = {
@@ -1704,7 +1710,7 @@ class ProjectionDaemon:
         )
         async with connection.cursor(row_factory=dict_row) as cursor:
             cursor.adapters.register_loader("jsonb", TextLoader)  # The data is read from its text.
-            up_to = await self._execute_within_limits(cursor, query, values, shard_name(projection, tenant))
+            up_to = await self._execute_within_limits(cursor, query, values, usual, shard_name(projection, tenant))
             rows = await cursor.fetchall()
             events = await self._read(rows, failures)
             if isinstance(projection, Subscription) and self._context.registry.has_shared_names:
@@ -1723,6 +1729,7 @@ class ProjectionDaemon:
         tenant: str | None,
         *,
         parks: bool = False,
+        rebuilds: bool = False,
     ) -> None:
         """Begin to load what comes after a page, unless that was all or everybody is busy."""
         after = page.sequence_ceiling
@@ -1732,29 +1739,33 @@ class ProjectionDaemon:
         async def load(connect: _Connect) -> tuple[EventRange, list[Failure] | None]:
             failures: list[Failure] | None = [] if parks else None
             async with self._transaction(connect) as (_, connection):
-                return await self._load(connection, projection, after, up_to, failures, tenant=tenant), failures
+                page = await self._load(
+                    connection, projection, after, up_to, failures, tenant=tenant, rebuilds=rebuilds
+                )
+                return page, failures
 
         coming.after, coming.task = after, await connect.use_spare(load)
 
     async def _execute_within_limits(
-        self, cursor: AsyncCursor[DictRow], query: sql.Composed, values: dict[str, Any], name: str
+        self, cursor: AsyncCursor[DictRow], query: sql.Composed, values: dict[str, Any], least: int, name: str
     ) -> int:
         """Load a page, and return up to where. To find rare events among many can take longer than the server allows.
 
-        Then the page covers fewer sequence numbers. It may be empty, but the projection gets ahead.
+        Then the page covers fewer sequence numbers, though at `least` those of a usual page. It may be empty, but the
+        projection gets ahead.
         """
-        after, limit = values["after"], values["limit"]
+        after = values["after"]
         while True:
             width = self._widths.get(name)
             up_to = values["up_to"] if width is None else min(values["up_to"], after + width)
-            if up_to - after <= limit:
+            if up_to - after <= least:
                 await cursor.execute(query, {**values, "up_to": up_to})
                 return int(up_to)
             try:
                 async with cursor.connection.transaction():
                     await cursor.execute(query, {**values, "up_to": up_to})
             except psycopg.errors.QueryCanceled:
-                self._widths[name] = max(limit, (up_to - after) // 10)
+                self._widths[name] = max(least, (up_to - after) // 10)
                 logger.warning(
                     "Loading events %s to %s for %s took too long. It goes on with %s at a time",
                     after + 1,
@@ -1792,6 +1803,7 @@ class ProjectionDaemon:
     ) -> None:
         """Apply events, except to parked documents. With a list for failures, documents that fail are parked."""
         by_stream = isinstance(projection, AggregateSource) and projection.grouping is None
+        isolation.sole_reader = not isinstance(projection, CompositeProjection)
         parked, failures = isolation.parked, isolation.failures
         if by_stream:
             isolation.held_events += sum(_document(event) in parked for event in page.events)

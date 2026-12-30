@@ -124,8 +124,12 @@ class ProjectionRunner:
         """Whether the events were appended just now, by this transaction. Otherwise, they come from the daemon."""
         self._isolation = isolation or Isolation()
         self._was_read = isolation is not None and not inline
+        self._is_own = self._was_read and self._isolation.sole_reader
 
     def _as_stored(self, event: Event[Any]) -> Event[Any]:
+        """The event for a projection that may change it. Only what nobody else gets can be passed on as it is."""
+        if self._is_own:
+            return event
         return self._context.as_stored(event, was_read=self._was_read)
 
     async def run(self, projection: SingleProjection, events: Sequence[Event[Any]]) -> list[Change]:

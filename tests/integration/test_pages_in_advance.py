@@ -113,9 +113,10 @@ async def test_every_page_is_loaded_once(world: World, loads: list[tuple[int, st
             await world.store.wait_for_non_stale_projection_data(timedelta(seconds=15))
     else:
         await (daemon.rebuild("Totals") if way == "rebuild" else daemon.catch_up())
-    assert [after for after, _ in loads] == [0, 10, 20, 30, 40]
+    # A rebuild is one transaction anyway, so it takes four times as many at once.
+    assert [after for after, _ in loads] == ([0, 40] if way == "rebuild" else [0, 10, 20, 30, 40])
     # Only the first one had to be waited for by the task that applies them.
-    assert len({task for _, task in loads}) == 5
+    assert len({task for _, task in loads}) == len(loads)
     total = await world.total()
     assert total is not None
     assert total.model_dump(exclude={"id"}) == EXPECTED

@@ -116,6 +116,8 @@ class Isolation:
     """All that had events."""
     held_events: int = 0
     """How many events were not applied because their documents are parked."""
+    sole_reader: bool = False
+    """Whether the events were read for this projection alone, which can then keep and change them."""
     grouping: Callable[[], AbstractContextManager[object]] = nullcontext
     """What to do while events are grouped, for telemetry."""
 

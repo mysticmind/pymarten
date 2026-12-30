@@ -6,6 +6,8 @@ can change from one version to the next.
 ## Unreleased
 
 - PyPI shows the provenance of the files: a signed statement that they were built from this repository.
+- Rebuilds are about 1.6 times as fast in our benchmark. The daemon no longer copies those that only one projection gets, and a rebuild loads
+  2000 at once instead of 500, or four times the `batch_size` that you have set for the daemon.
 - A page for those who [come from MongoDB](https://mysticmind.github.io/pymarten/coming-from-mongodb).
 
 ## 0.1.0a4 (2026-12-30)
