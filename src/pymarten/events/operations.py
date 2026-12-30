@@ -8,6 +8,7 @@ from copy import deepcopy
 from dataclasses import replace
 from datetime import datetime
 from functools import partial
+from itertools import groupby
 from typing import TYPE_CHECKING, Any, LiteralString, overload
 from uuid import UUID, uuid7
 
@@ -1264,28 +1265,83 @@ class EventStore(QueryEventStore):
 
     async def _append_all(self, cursor: AsyncCursor[Any], drawn: list[int]) -> list[Event[Any]]:
         appended: list[Event[Any]] = []
-        for stream in self._pending:
-            if not stream.events:
+        for has_events, group in groupby(self._pending, key=lambda stream: bool(stream.events)):
+            if has_events:
+                await self._append_streams(cursor, list(group), appended, drawn)
+                continue
+            for stream in group:
                 if stream.always_enforce_consistency:
                     await self._check_version(cursor, stream)
-                continue
-            try:
-                version, sequences = await self._append(cursor, stream)
-            except DatabaseError as error:
-                if translated := _translate(error, stream, self._tenant_id):
-                    raise translated from error
-                raise
-            drawn += sequences
-            first = version - len(sequences) + 1
-            appended.extend(
-                self._as_event(stream.id, event, first + i, sequence)
-                for i, (event, sequence) in enumerate(zip(stream.events, sequences, strict=True))
-            )
         for key in self._context.projections.natural_keys:
             await KeyLookup(self._context, key).claim(cursor, appended)
         if appended and self._context.options.notify_daemons:
             await notify_appended(cursor)
         return appended
+
+    async def _append_streams(
+        self, cursor: AsyncCursor[Any], streams: list[PendingStream], appended: list[Event[Any]], drawn: list[int]
+    ) -> None:
+        """Append to several streams at once if possible, and otherwise to one after the other."""
+        self._context.check_can_append()
+        reuses_ids = self._context.schema.partitioned and not self._context.options.has_strict_stream_ids
+        if len(streams) > 1 and not reuses_ids:
+            await self._append_together(cursor, streams, appended, drawn)
+            return
+        for stream in streams:
+            try:
+                if reuses_ids and (beside := await self._append_beside_archived(cursor, stream)):
+                    result = [beside[-1].version, *(event.sequence for event in beside)]
+                else:
+                    await cursor.execute(*self._append_statement(cursor, stream))
+                    [[result]] = await cursor.fetchall()
+            except DatabaseError as error:
+                if translated := _translate(error, stream, self._tenant_id):
+                    raise translated from error
+                raise
+            self._take(stream, result, appended, drawn)
+
+    async def _append_together(
+        self, cursor: AsyncCursor[Any], streams: list[PendingStream], appended: list[Event[Any]], drawn: list[int]
+    ) -> None:
+        """Send all appends before waiting for the first answer."""
+        # What cannot be written has to fail before any sequence number is taken.
+        statements = [self._append_statement(cursor, stream) for stream in streams]
+        cursors = [cursor.connection.cursor() for _ in streams]
+        failure: BaseException | None = None
+        try:
+            async with cursor.connection.pipeline():
+                try:
+                    for each, statement in zip(cursors, statements, strict=True):
+                        await each.execute(*statement)
+                except DatabaseError as error:
+                    failure = error  # The end of the pipeline still brings the answers from before.
+        except BaseException as error:
+            failure = failure if failure is not None and isinstance(error, DatabaseError) else error
+        for stream, each in zip(streams, cursors, strict=True):
+            if failure is not None and each.pgresult is None:  # The first without an answer is the one that failed.
+                if isinstance(failure, DatabaseError) and (translated := _translate(failure, stream, self._tenant_id)):
+                    raise translated from failure
+                raise failure
+            [[result]] = await each.fetchall()
+            self._take(stream, result, appended, drawn)
+        if failure is not None:
+            raise failure
+
+    def _take(self, stream: PendingStream, result: list[int], appended: list[Event[Any]], drawn: list[int]) -> None:
+        """Note what the append function has returned: the new version, and the sequence number of each event."""
+        version, *sequences = result
+        drawn += sequences
+        if (
+            version == len(stream.events)
+            and stream.aggregate_type is None
+            and self._context.options.mandatory_stream_types
+        ):
+            raise StreamTypeMissingError(stream.id)
+        first = version - len(sequences) + 1
+        appended.extend(
+            self._as_event(stream.id, event, first + i, sequence)
+            for i, (event, sequence) in enumerate(zip(stream.events, sequences, strict=True))
+        )
 
     async def _write_tags(self, cursor: AsyncCursor[Any], appended: list[Event[Any]]) -> None:
         """Write what the append function does not, and make sure that nothing has changed that boundaries have read."""
@@ -1433,22 +1489,7 @@ class EventStore(QueryEventStore):
         )
         await cursor.execute(query, (ids, self._tenant_id) if self._context.conjoined else (ids,))
 
-    async def _append(self, cursor: AsyncCursor[Any], stream: PendingStream) -> tuple[int, list[int]]:
-        """Append one stream's events. Returns its new version, and the sequence number of each event."""
-        version, sequences = await self._append_events(cursor, stream)
-        if (
-            version == len(stream.events)
-            and stream.aggregate_type is None
-            and self._context.options.mandatory_stream_types
-        ):
-            raise StreamTypeMissingError(stream.id)
-        return version, sequences
-
-    async def _append_events(self, cursor: AsyncCursor[Any], stream: PendingStream) -> tuple[int, list[int]]:
-        self._context.check_can_append()
-        reuses_ids = self._context.schema.partitioned and not self._context.options.has_strict_stream_ids
-        if reuses_ids and (appended := await self._append_beside_archived(cursor, stream)):
-            return appended[-1].version, [event.sequence for event in appended]
+    def _append_statement(self, cursor: AsyncCursor[Any], stream: PendingStream) -> tuple[bytes, dict[str, object]]:
         events, metadata = stream.events, self._metadata
         contents = [self._context.write_data(event.data) for event in events]
         arguments: dict[str, tuple[str, object]] = {
@@ -1486,10 +1527,7 @@ class EventStore(QueryEventStore):
                 )
                 .as_bytes(cursor)
             )
-        await cursor.execute(query, {name: value for name, (_, value) in used.items()})
-        [[result]] = await cursor.fetchall()
-        version, *sequences = result
-        return version, sequences
+        return query, {name: value for name, (_, value) in used.items()}
 
     async def _append_beside_archived(self, cursor: AsyncCursor[Any], stream: PendingStream) -> list[Event[Any]]:
         """Append to a stream if there is an archived one with its id. The append function cannot tell them apart."""

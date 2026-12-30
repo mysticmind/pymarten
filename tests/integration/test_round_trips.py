@@ -14,7 +14,15 @@ from psycopg.pq import TransactionStatus
 from psycopg.waiting import Wait
 from pydantic import BaseModel
 
-from pymarten import AutoCreate, DocumentStore, SessionOptions, StoreOptions, StreamAlreadyExistsError
+from pymarten import (
+    AutoCreate,
+    DocumentStore,
+    Event,
+    SessionOptions,
+    StoreOptions,
+    StreamAlreadyExistsError,
+    StreamVersionError,
+)
 from pymarten.liveness import CheckedConnection
 from pymarten.statements import WatchedConnection
 from tests.database import MartenDatabases
@@ -27,6 +35,15 @@ class Named(BaseModel):
 class Badge(BaseModel):
     id: UUID
     name: str = ""
+
+
+class Person(BaseModel):
+    id: UUID
+    name: str
+
+    @classmethod
+    def create(cls, named: Event[Named]) -> Person:
+        return cls(id=named.stream_id, name=named.data.name)
 
 
 @asynccontextmanager
@@ -182,3 +199,68 @@ async def test_a_timeout_still_holds_for_reads(marten_databases: MartenDatabases
             async with store.query_session(options=SessionOptions(timeout=timedelta(milliseconds=100))) as session:
                 with pytest.raises(psycopg.errors.QueryCanceled):
                     await session.load(Badge, badge.id)
+
+
+async def test_many_streams_take_no_more_trips(marten_databases: MartenDatabases, waits: list[int]) -> None:
+    async with opened(marten_databases) as store:
+
+        async def count(streams: list[UUID]) -> int:
+            waits.clear()
+            async with store.lightweight_session() as session:
+                for i, stream in enumerate(streams):
+                    session.events.start_stream(stream, Named(name=f"{i}a"), Named(name=f"{i}b"))
+                await session.save_changes()
+            return len(waits)
+
+        await count([uuid4()])
+        few, many = [uuid4() for _ in range(2)], [uuid4() for _ in range(40)]
+        assert await count(many) <= await count(few) + 2
+        async with store.query_session() as reader:
+            events = [await reader.events.fetch_stream(stream) for stream in many]
+        assert [[event.data.name for event in each] for each in events] == [[f"{i}a", f"{i}b"] for i in range(40)]
+        # They were appended in the order in which the session got them.
+        sequences = [event.sequence for each in events for event in each]
+        assert sequences == list(range(sequences[0], sequences[0] + 80))
+
+
+@pytest.mark.parametrize("taken", [0, 1, 4])
+async def test_one_of_many_streams_fails(marten_databases: MartenDatabases, taken: int) -> None:
+    async with opened(marten_databases) as store:
+        streams = [uuid4() for _ in range(5)]
+        async with store.lightweight_session() as session:
+            session.events.start_stream(streams[taken], Named(name="first"))
+            await session.save_changes()
+        async with store.lightweight_session() as session:
+            for stream in streams:
+                session.events.start_stream(stream, Named(name="Alice"))
+            with pytest.raises(StreamAlreadyExistsError) as caught:
+                await session.save_changes()
+        assert caught.value.stream_id == streams[taken]
+        assert store._tombstones is not None
+        await store._tombstones.drain()
+        table = sql.Identifier(store.options.schema, "mt_events")
+        async with store._pool.connection() as connection:
+            query = sql.SQL("select seq_id, type from {} order by seq_id").format(table)
+            rows = await (await connection.execute(query)).fetchall()
+        # The streams before it had taken a sequence number each. The daemon must not wait for those.
+        assert rows == [(1, "named"), *((2 + i, "tombstone") for i in range(taken))]
+
+
+async def test_one_of_many_streams_has_moved_on(marten_databases: MartenDatabases) -> None:
+    async with opened(marten_databases) as store:
+        streams = [uuid4() for _ in range(3)]
+        async with store.lightweight_session() as session:
+            for stream in streams:
+                session.events.start_stream(stream, Named(name="Alice"))
+            await session.save_changes()
+        async with store.lightweight_session() as session:
+            for stream in streams:
+                (await session.events.fetch_for_writing(Person, stream)).append(Named(name="Bob"))
+            async with store.lightweight_session() as other:
+                other.events.append(streams[1], Named(name="Carol"))
+                await other.save_changes()
+            with pytest.raises(StreamVersionError) as caught:
+                await session.save_changes()
+        assert caught.value.stream_id == streams[1]
+        async with store.query_session() as reader:
+            assert [len(await reader.events.fetch_stream(stream)) for stream in streams] == [1, 2, 1]
