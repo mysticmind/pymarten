@@ -17,11 +17,15 @@ It can run inside your web application, or in a process of its own with [`pymart
 
 ## Several shards
 
-In mode `HOT_COLD`, a projection usually runs in one process at a time. If that cannot keep up, give the projection a `shard_count`. Each shard has a share of the streams, and different processes can run them:
+In mode `HOT_COLD`, a projection usually runs in one process at a time. If that cannot keep up, give the projection a `shard_count`. Each shard has a share of the streams, and the processes divide the shards evenly among themselves:
 
 snippet: sample_shard_count
 
 The number must be a power of two, up to 1024. Every shard reads all events and picks its own, so it helps where applying events is the slow part. In one process alone, it gains little.
+
+In our measurement, with some work for each event and the database on the same machine with four cores, two processes were about 1.5 times as fast as one. Four were hardly faster than two. Start with a small number, and measure.
+
+A daemon in Python gives shards away when another one has at least two fewer. Daemons of .NET can run shards too, but do not take part in this: in mode `HotCold`, the first one usually takes all that are free.
 
 This is for async projections whose documents have the ids of their streams: snapshots, `SingleStreamProjection`, and a `MultiStreamProjection` with nothing but `identity_from_stream`. It does not go together with `partition_events_by_tenant`.
 

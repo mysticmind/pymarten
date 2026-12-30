@@ -30,7 +30,8 @@ can change from one version to the next.
 
 ### New
 
-- `shard_count` lets several processes share the work of one async projection. Each shard has its share of the streams.
+- `shard_count` lets several processes share the work of one async projection. Each shard has its share of the streams,
+  and the processes divide the shards evenly.
   Daemons of .NET Marten 10.8 can take part. See [Several shards](https://mysticmind.github.io/pymarten/events/projections/async-daemon#several-shards).
 - A daemon refuses to run a projection while a rebuild by identity of .NET Marten 10.8 is unfinished, with
   `RebuildIncompleteError`. Otherwise it would apply events twice.

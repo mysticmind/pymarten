@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from enum import Enum, auto
 from itertools import batched, chain
+from math import ceil
 from types import TracebackType
 from typing import Any, NamedTuple, Self, cast
 from uuid import UUID
@@ -33,7 +34,7 @@ from pymarten.errors import (
     StreamId,
     UnknownTenantError,
 )
-from pymarten.events.base import shard_name
+from pymarten.events.base import shard_name, versioned_name
 from pymarten.events.context import EventStoreContext
 from pymarten.events.document_events import find_events, slice_index_of
 from pymarten.events.flat_tables import TableProjection
@@ -118,6 +119,18 @@ where e.stream_id = %(stream)s and e.tenant_id = %(tenant)s and e.seq_id <= %(up
 order by e.seq_id
 """
 _EVERYTHING = 2**63 - 1
+
+_BALANCING = 1.0
+"""How often to look whether each process has its share of the shards, in seconds."""
+_PATIENCE = 5.0
+"""How long a shard can be free before a process takes it that has its share already."""
+_HOLDERS = """
+select id, pid, pg_backend_pid() from (
+    select pid, (classid::bigint << 32) | objid::bigint as id from pg_locks
+    where locktype = 'advisory' and granted and objsubid = 1
+        and database = (select oid from pg_database where datname = current_database())
+) held where id = any(%(ids)s)
+"""
 
 _LAST_WORDS = 2.0
 """How many seconds releasing the locks may take before the connection is closed anyway."""
@@ -238,6 +251,12 @@ class _Shard:
     """The only ones whose streams it applies, if the projection has a `shard_count`."""
     mark: int = 0
     """How far it can go."""
+    leaving: bool = False
+    """Whether another process gets it, as soon as it is not at work."""
+    barred: bool = False
+    """Whether to leave it to another process that has fewer shards of the projection."""
+    free_since: float | None = None
+    """Since when nobody has it although others should, in the time of the event loop."""
     is_gone: bool = False
     """Whether its tenant was removed."""
     owned: bool = False
@@ -332,7 +351,18 @@ class ProjectionDaemon:
             else [shard for projection in context.projections.asynchronous for shard in self._shards_for(projection)]
         )
         own = [shard.lock_id for each in context.projections.asynchronous for shard in self._shards_for(each)]
-        lock_ids = [options.lock_id, *own, *options.unrelated_locks]
+        shares = options.mode is DaemonMode.HOT_COLD and context.database is None
+        schema = context.options.schema_of_events
+        self._meetings = {
+            each.name: lock_id_for(schema, f"{versioned_name(each)}:shared", options.lock_id)
+            for each in context.projections.asynchronous
+            if shares and ranges_of(each) != [None]
+        }
+        """The locks that all daemons hold together that share the shards of a projection. Those of .NET do not."""
+        self._present: set[int] = set()
+        """Those that this one holds."""
+        self._next_balance = 0.0
+        lock_ids = [options.lock_id, *own, *self._meetings.values(), *options.unrelated_locks]
         settings = options.stale_gap_after, lock_ids, options.skip_live_gap_after
         self._high_water = HighWaterDetector(context, *settings)
         self._tenant_marks = TenantMarks(context, *settings)
@@ -525,7 +555,7 @@ class ProjectionDaemon:
                 for shard in shards:
                     async with shard.busy:
                         if shard.owned:
-                            shard.owned = False
+                            shard.owned = shard.leaving = False
                             await self._note(connect, shard, ShardState.STOPPED)
                         shard.state, shard.error = ShardState.STOPPED, None
             if self._options.mode is DaemonMode.HOT_COLD:
@@ -1326,10 +1356,13 @@ class ProjectionDaemon:
                     streams.setdefault((event.tenant_id, event.stream_id), []).append(event)
             for (tenant, stream), events in streams.items():
                 sequences = [event.sequence for event in events]
+                guids = self._context.options.stream_identity is StreamIdentity.GUID
+                stream_id = UUID(stream) if guids else stream
+                if not shard.has(stream_id):
+                    continue
                 if any(event.event_type in handled for event in events):
-                    guids = self._context.options.stream_identity is StreamIdentity.GUID
                     try:
-                        await self.rebuild_identity(projection.name, UUID(stream) if guids else stream, tenant=tenant)
+                        await self.rebuild_identity(projection.name, stream_id, tenant=tenant)
                     except Exception:
                         logger.exception(
                             "%s cannot take in the late events %s, and will try again", shard.name, sequences
@@ -1344,10 +1377,11 @@ class ProjectionDaemon:
         return self._choices.get((name, shard.tenant), in_general)
 
     async def _seek_shards(self, watcher: AsyncConnection[Any]) -> None:
+        await self._share_out(watcher)
         # The lock of a projection is for all tenants, of which there can be many.
         locked = {shard.lock_id: True for shard in self._shards if shard.owned}
         for shard in self._shards:
-            if shard.owned or not self._wants(shard):
+            if shard.owned or shard.barred or not self._wants(shard):
                 continue
             if self._options.mode is DaemonMode.HOT_COLD:
                 if shard.lock_id not in locked:
@@ -1359,6 +1393,68 @@ class ProjectionDaemon:
                 logger.info("The daemon in this process now runs %s", shard.name)
             shard.owned, shard.position = True, 0
             shard.wake.set()
+
+    async def _share_out(self, watcher: AsyncConnection[Any]) -> None:
+        """Let every process have as many shards of a projection as the others.
+
+        Otherwise the first one to start would have all of them, as in .NET. There, one process uses all processors.
+        """
+        for shard in [shard for shard in self._shards if shard.leaving and not shard.busy.locked()]:
+            await watcher.execute("select pg_advisory_unlock(%s)", (shard.lock_id,))
+            shard.owned = shard.leaving = False
+            shard.barred, shard.free_since, shard.state = True, None, ShardState.STOPPED
+            logger.info("The daemon in this process leaves %s to another one", shard.name)
+        now = asyncio.get_running_loop().time()
+        if not self._meetings or now < self._next_balance:
+            return
+        self._next_balance = now + _BALANCING
+        teams = {
+            meeting: [shard for shard in self._shards if shard.projection.name == name and self._wants(shard)]
+            for name, meeting in self._meetings.items()
+        }
+        for meeting, shards in teams.items():
+            if shards and meeting not in self._present:
+                await watcher.execute("select pg_advisory_lock_shared(%s)", (meeting,))
+                self._present.add(meeting)
+            elif not shards and meeting in self._present:
+                await watcher.execute("select pg_advisory_unlock_shared(%s)", (meeting,))
+                self._present.discard(meeting)
+        ids = [*self._present, *(shard.lock_id for shards in teams.values() for shard in shards)]
+        cursor = await watcher.execute(_HOLDERS, {"ids": ids})
+        holders: dict[int, set[int]] = {}
+        own = 0
+        for lock_id, process, own in await cursor.fetchall():  # noqa: B007
+            holders.setdefault(lock_id, set()).add(process)
+        for meeting, shards in teams.items():
+            if shards:
+                self._share_out_one(shards, holders, holders.get(meeting, set()) | {own}, own, now)
+
+    @staticmethod
+    def _share_out_one(
+        shards: list[_Shard], holders: dict[int, set[int]], members: set[int], own: int, now: float
+    ) -> None:
+        """Decide which shards of a projection to give away, and which not to take."""
+        counts = dict.fromkeys(members, 0)
+        for shard in shards:
+            for process in holders.get(shard.lock_id, set()) & members:
+                counts[process] += 1
+        mine, fewest = counts[own], min(counts.values())
+        owned = [shard for shard in shards if shard.owned]
+        if not any(shard.leaving for shard in owned):
+            # A difference of one stays, or a shard would go back and forth.
+            for shard in owned[len(owned) - (mine - fewest) // 2 :]:
+                shard.leaving = True
+        may_take = max(ceil(len(shards) / len(members)) - mine, 0)
+        for shard in shards:
+            if shard.owned or holders.get(shard.lock_id):
+                shard.barred, shard.free_since = False, None
+            elif may_take:
+                may_take -= 1
+                shard.barred, shard.free_since = False, None
+            else:
+                # Somebody else should take it. If nobody does, perhaps because of `DaemonOptions.only`, we do.
+                shard.free_since = now if shard.free_since is None else shard.free_since
+                shard.barred = now - shard.free_since < _PATIENCE
 
     async def _seek_requests(self, watcher: AsyncConnection[Any]) -> None:
         now = asyncio.get_running_loop().time()
@@ -1412,6 +1508,7 @@ class ProjectionDaemon:
             shard.wake.clear()
             while (
                 shard.owned
+                and not shard.leaving
                 and shard.first_mark is not None
                 and not (self._stopping.is_set() or shard.halt.is_set() or shard.is_gone)
             ):
@@ -2088,9 +2185,13 @@ class ProjectionDaemon:
 
     async def _close_watcher(self) -> None:
         """This releases the locks of all shards."""
-        has_locks = self._options.mode is DaemonMode.HOT_COLD and any(shard.owned for shard in self._shards)
+        has_locks = self._options.mode is DaemonMode.HOT_COLD and bool(
+            self._present or any(shard.owned for shard in self._shards)
+        )
+        self._present.clear()
+        self._next_balance = 0.0
         for shard in self._shards:
-            shard.owned = False
+            shard.owned = shard.leaving = shard.barred = False
         watcher, self._watcher = self._watcher, None
         if watcher is None:
             return

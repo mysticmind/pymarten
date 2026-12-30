@@ -378,8 +378,54 @@ async def test_two_processes_share_the_work(database: Database) -> None:  # noqa
         await tick(first, *streams)
         async with first.projection_daemon(options) as one, second.projection_daemon(options) as other:
             await first.wait_for_non_stale_projection_data(SOON)
+            async with asyncio.timeout(SOON.total_seconds()):
+                while len(one.running) != 2 or len(other.running) != 2:
+                    await tick(first, *streams)  # They hand over while they are at work.
+                    await asyncio.sleep(0.05)
             assert sorted([*one.running, *other.running]) == [f"Tower:{each.key}" for each in ONE_EACH]
+            await other.stop()
+            async with asyncio.timeout(SOON.total_seconds()):
+                while len(one.running) < 4:  # noqa: ASYNC110
+                    await asyncio.sleep(0.05)
+            await tick(first, *streams)
+            await first.wait_for_non_stale_projection_data(SOON)
         await check_all_applied_once(first, streams)
+
+
+def shares(owners: str, members: int) -> tuple[int, int]:
+    """How many shards process 1 leaves and takes. `owners` has the number of the process for each shard, or a dot."""
+    from pymarten.events.daemon import ProjectionDaemon as Daemon
+    from pymarten.events.daemon import _Shard
+    from pymarten.telemetry import ShardTelemetry
+
+    telemetry = ShardTelemetry("Tower", "")
+    shards = [
+        _Shard(Towers(), str(n), n, owned=owner == "1", telemetry=telemetry)  # type: ignore[arg-type]
+        for n, owner in enumerate(owners)
+    ]
+    holders = {n: {int(owner)} for n, owner in enumerate(owners) if owner != "."}
+    Daemon._share_out_one(shards, holders, set(range(1, members + 1)), 1, 0.0)
+    free = [shard for shard in shards if shard.name.isdigit() and owners[int(shard.name)] == "."]
+    return sum(shard.leaving for shard in shards), sum(not shard.barred for shard in free)
+
+
+@pytest.mark.parametrize(
+    ("owners", "members", "expected"),
+    [
+        ("....", 1, (0, 4)),
+        ("....", 2, (0, 2)),
+        ("1111", 2, (2, 0)),
+        ("1122", 2, (0, 0)),
+        ("1112", 2, (1, 0)),
+        ("1122", 3, (1, 0)),
+        ("1123", 3, (0, 0)),
+        ("11..", 2, (1, 0)),
+        ("9999", 2, (0, 0)),  # those of a daemon of .NET
+        ("11", 4, (1, 0)),
+    ],
+)
+def test_the_share_of_a_process(owners: str, members: int, expected: tuple[int, int]) -> None:
+    assert shares(owners, members) == expected
 
 
 async def test_a_shard_that_starts_later_misses_nothing(database: Database) -> None:  # noqa: F811

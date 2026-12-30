@@ -48,16 +48,23 @@ class OwnConnection(AsyncConnection[Any]):
     @classmethod
     async def connect(cls, conninfo: str = "", **settings: Any) -> Self:
         connection = await super().connect(conninfo, **settings)
+        try:
+            await connection._set_up()
+        except BaseException:
+            await connection.close()  # Nobody else has it yet.
+            raise
+        return connection
+
+    async def _set_up(self) -> None:
         # As in .NET, whatever the database defaults to. Two appends to one stream would fail with a stricter one.
-        await connection.set_isolation_level(IsolationLevel.READ_COMMITTED)
+        await self.set_isolation_level(IsolationLevel.READ_COMMITTED)
         # The server has said how it writes them, so this usually takes no question.
-        given = {name: connection.info.parameter_status(name) or style for name, style in _STYLES.items()}
+        given = {name: self.info.parameter_status(name) or style for name, style in _STYLES.items()}
         if wrong := [name for name, style in _STYLES.items() if not given[name].startswith(style)]:
             for name in wrong:
-                await connection.execute("select set_config(%s, %s, false)", (name, _STYLES[name]))
-            if not connection.autocommit:
-                await connection.commit()
-        return connection
+                await self.execute("select set_config(%s, %s, false)", (name, _STYLES[name]))
+            if not self.autocommit:
+                await self.commit()
 
     @override
     async def __aexit__(
