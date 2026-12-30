@@ -32,12 +32,12 @@ jobs:
     permissions:
       id-token: write
     steps:
-      - uses: astral-sh/setup-uv@v7
       - uses: actions/download-artifact@v5
         with:
           name: dist
           path: dist/
-      - run: uv publish --trusted-publishing always
+      # Unlike `uv publish`, this also signs where the files come from, which PyPI shows as their provenance.
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
 
   release:
     needs: publish

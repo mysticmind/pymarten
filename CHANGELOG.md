@@ -3,6 +3,10 @@
 What has changed for users of PyMarten. [Versions and Changes](https://mysticmind.github.io/pymarten/versions) says what
 can change from one version to the next.
 
+## Unreleased
+
+- PyPI shows the provenance of the files: a signed statement that they were built from this repository.
+
 ## 0.1.0a4 (2026-12-30)
 
 ### Faster
