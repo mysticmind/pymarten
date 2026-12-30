@@ -15,6 +15,7 @@ concurrency:
 
 jobs:
   checks:
+    name: Lint and types
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -28,6 +29,7 @@ jobs:
         shell: bash
 
   docs:
+    name: Build the documentation
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -43,22 +45,42 @@ jobs:
         working-directory: docs
 
   tests:
+    name: ${{ matrix.area }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        part: [0, 1, 2, 3]
+        area:
+          - Tests ported from Marten
+          - Documents and queries
+          - Events
+          - Projections and daemon
+          - Tenants, schema and the rest
     steps:
       - uses: actions/checkout@v5
       - uses: astral-sh/setup-uv@v7
       - run: uv sync --locked
-      - name: A quarter of the test files
+      - name: Run the tests of this area
+        env:
+          AREA: ${{ matrix.area }}
+        # The first pattern that fits decides, and the last area has what fits none. So no test is left out.
         run: |
-          find tests -name 'test_*.py' -not -path 'tests/compat/*' | sort | awk "NR % 4 == ${{ matrix.part }}" > files.txt
+          find tests -name 'test_*.py' -not -path 'tests/compat/*' | sort | awk -v wanted="$AREA" '
+            /^tests\/compliance\// { area = "Tests ported from Marten" }
+            !/^tests\/compliance\// { area = "Tenants, schema and the rest" }
+            /integration\/test_.*(daemon|project|aggregate|snapshot|high_water|enrichment|parked|progress|late_events|pages_in)/ {
+              area = "Projections and daemon" }
+            /integration\/test_.*(quer|document|condition|includ|join|list|patch|dictionar|expression|value|union|paging|vector|spatial|bulk_insert|delete|tracking|group|index|sql|json)/ &&
+              area == "Tenants, schema and the rest" { area = "Documents and queries" }
+            /integration\/test_.*(event|stream|tag|fetch|decider|append|tombstone|natural_key|conflict|write_cache|versions|archiv|round_trips)/ &&
+              area == "Tenants, schema and the rest" { area = "Events" }
+            area == wanted' > files.txt
+          test -s files.txt
           xargs uv run pytest -q < files.txt
 
   examples:
+    name: Example service (FastAPI)
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -69,7 +91,7 @@ jobs:
       - run: uv run pytest -q
 
   dotnet:
-    name: with .NET Marten
+    name: Same database as .NET Marten
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
