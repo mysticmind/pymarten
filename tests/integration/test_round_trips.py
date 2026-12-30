@@ -46,10 +46,19 @@ class Person(BaseModel):
         return cls(id=named.stream_id, name=named.data.name)
 
 
+class Counter(BaseModel):
+    id: UUID
+    count: int = 0
+
+    @classmethod
+    def evolve(cls, counter: Counter | None, event: Event[Named]) -> Counter:
+        return cls(id=event.stream_id, count=counter.count + 1 if counter else 1)
+
+
 @asynccontextmanager
 async def opened(databases: MartenDatabases, **settings: Any) -> AsyncGenerator[DocumentStore]:  # noqa: ANN401
     options = StoreOptions(
-        schema=f"trips_{uuid4().hex}", auto_create=AutoCreate.CREATE_OR_UPDATE, pool_size=1, **settings
+        schema=f"trips_{uuid4().hex}", auto_create=AutoCreate.CREATE_OR_UPDATE, **{"pool_size": 1, **settings}
     )
     async with DocumentStore(databases.empty(), options) as store:
         store.documents.register(Badge)
@@ -264,3 +273,43 @@ async def test_one_of_many_streams_has_moved_on(marten_databases: MartenDatabase
         assert caught.value.stream_id == streams[1]
         async with store.query_session() as reader:
             assert [len(await reader.events.fetch_stream(stream)) for stream in streams] == [1, 2, 1]
+
+
+def number(_: None, counter: Counter | None) -> Named:
+    return Named(name=str(counter.count if counter else 0))
+
+
+def rename(name: str, person: Person | None) -> Named | None:
+    return Named(name=name) if person is not None and person.name != name else None
+
+
+async def test_a_command_takes_three_trips(marten_databases: MartenDatabases, waits: list[int]) -> None:
+    async with opened(marten_databases) as store:
+        stream = uuid4()
+        async with store.lightweight_session() as session:
+            session.events.start_stream(stream, Named(name="Alice"))
+            await session.save_changes()
+        await store.decide(Person, stream, rename, "Bob")
+        waits.clear()
+        result = await store.decide(Person, stream, rename, "Carol")
+        assert len(waits) == 3  # What it is based on, the new event, and the commit.
+        assert result.current_version == 3
+
+
+async def test_a_command_is_refused_if_the_stream_changes(marten_databases: MartenDatabases) -> None:
+    """Whatever arrives while it reads or decides, nobody's event is lost or decided on twice."""
+    async with opened(marten_databases, pool_size=10) as store:
+        stream = uuid4()
+        async with store.lightweight_session() as session:
+            session.events.start_stream(stream, Named(name="0"))
+            await session.save_changes()
+
+        async def count_up() -> None:
+            for _ in range(10):
+                await store.decide(Counter, stream, number, None, retries=100)
+
+        await asyncio.gather(*(count_up() for _ in range(6)))
+        async with store.query_session() as reader:
+            events = await reader.events.fetch_stream(stream)
+        # Each event tells how many there were when it was decided.
+        assert [event.data.name for event in events] == [str(i) for i in range(61)]

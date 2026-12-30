@@ -68,6 +68,8 @@ from pymarten.schema.validation import APPEND_FUNCTION
 from pymarten.telemetry import measure_fetch
 
 # Raised by the append function itself.
+# Like .NET, without events that are archived or that the daemon was told to skip.
+_OF_STREAM = sql.SQL("stream_id = %(id)s and not is_archived and not is_skipped")
 _LIVE_STREAM = "MT004"
 _ARCHIVED_STREAM = "MT001"
 _UNKNOWN_TENANT = "MT002"
@@ -129,9 +131,8 @@ class QueryEventStore:
         They can be limited to those up to and including a `version` or `timestamp`, and to those from `from_version`.
         """
         self._check_identity(stream_id)
-        # Like .NET, without events that are archived or that the daemon was told to skip.
         conditions = [
-            sql.SQL("stream_id = %(id)s and not is_archived and not is_skipped"),
+            _OF_STREAM,
             *([sql.SQL("version <= %(version)s")] if version is not None else []),
             *([sql.SQL("timestamp <= %(timestamp)s")] if timestamp is not None else []),
             *([sql.SQL("version >= %(from_version)s")] if from_version is not None else []),
@@ -141,6 +142,9 @@ class QueryEventStore:
             {"id": stream_id, "version": version, "timestamp": timestamp, "from_version": from_version},
             across=True,
         )
+        return await self._read_stream(stream_id, rows)
+
+    async def _read_stream(self, stream_id: StreamId, rows: list[DictRow]) -> list[Event[Any]]:
         only_one(list({row["tenant_id"] for row in rows}), "stream", stream_id)
         _replayed.set(_replayed.get() + len(rows))
         return [await self._context.read_event(row) for row in rows]
@@ -464,13 +468,20 @@ class QueryEventStore:
         return aggregate
 
     async def _read_current[T: BaseModel](
-        self, aggregate_type: type[T], stream_id: StreamId, stream_version: int | None
+        self,
+        aggregate_type: type[T],
+        stream_id: StreamId,
+        stream_version: int | None,
+        rows: list[DictRow] | None = None,
     ) -> tuple[T | None, int | None]:
-        """Like `_current`, with the version of the last event in it. That is unknown if the aggregate is gone."""
+        """Like `_current`, with the version of the last event in it. That is unknown if the aggregate is gone.
+
+        The rows of a live aggregate can be given, if they were read already.
+        """
         source = self._source(aggregate_type)
         aggregator = source.aggregator
         if source.lifecycle is ProjectionLifecycle.LIVE:
-            events = await self.fetch_stream(stream_id)
+            events = await (self.fetch_stream(stream_id) if rows is None else self._read_stream(stream_id, rows))
             return await aggregator.fold(self._session, events), events[-1].version if events else None
         snapshot = next(iter(await self._reader.load(aggregate_type, [stream_id])), None)
         known = version_of(self._reader, snapshot) if snapshot is not None else 0
@@ -515,17 +526,37 @@ class QueryEventStore:
     def _source[T: BaseModel](self, aggregate_type: type[T]) -> AggregateSource[T]:
         return self._context.projections.source_of(aggregate_type)
 
-    @repeatable
-    async def _fetch_stream_row(self, stream_id: StreamId, *, lock: bool = False) -> DictRow | None:
+    def _selecting_stream(self, stream_id: StreamId, *, lock: bool = False) -> tuple[sql.Composed, dict[str, object]]:
         query = sql.SQL("select * from {table} where id = %(id)s{tenant} order by is_archived limit 1{lock}").format(
             table=self._context.table("mt_streams"),
             tenant=sql.SQL(" and tenant_id = %(tenant)s" if self._context.conjoined else ""),
             lock=sql.SQL(" for update" if lock else ""),
         )
+        return query, {"id": stream_id, "tenant": self._tenant_id}
+
+    @repeatable
+    async def _fetch_stream_row(self, stream_id: StreamId, *, lock: bool = False) -> DictRow | None:
         await self._context.prepare()
         async with self._connection(single=not lock) as connection, connection.cursor(row_factory=dict_row) as cursor:
-            await cursor.execute(query, {"id": stream_id, "tenant": self._tenant_id})
+            await cursor.execute(*self._selecting_stream(stream_id, lock=lock))
             return await cursor.fetchone()
+
+    @repeatable
+    async def _fetch_stream_row_and_events(self, stream_id: StreamId) -> tuple[DictRow | None, list[DictRow]]:
+        """Ask for the row and then the events of a stream, without waiting in between.
+
+        The order matters: if events arrive meanwhile, the row must be the older one, so that a save is refused.
+        """
+        await self._context.prepare()
+        async with (
+            self._connection(single=True) as connection,
+            connection.cursor(row_factory=dict_row) as stream,
+            connection.cursor(row_factory=dict_row) as events,
+        ):
+            async with connection.pipeline():
+                await stream.execute(*self._selecting_stream(stream_id))
+                await events.execute(*self._selecting_events([_OF_STREAM], {"id": stream_id}, across=True))
+            return await stream.fetchone(), await events.fetchall()
 
     @repeatable
     async def _fetch_events(
@@ -538,6 +569,20 @@ class QueryEventStore:
         across: bool = False,
     ) -> list[DictRow]:
         """The rows of events. With `across`, a session for several tenants finds those of each."""
+        await self._context.prepare()
+        async with self._connection(single=True) as connection, connection.cursor(row_factory=dict_row) as cursor:
+            await cursor.execute(*self._selecting_events(conditions, values, order=order, limit=limit, across=across))
+            return await cursor.fetchall()
+
+    def _selecting_events(
+        self,
+        conditions: Sequence[sql.Composable],
+        values: dict[str, object],
+        *,
+        order: LiteralString = "version",
+        limit: int | None = None,
+        across: bool = False,
+    ) -> tuple[sql.Composed, dict[str, object]]:
         if self._context.conjoined:
             scope = self._reader.scope if across else None
             tenants = [self._tenant_id] if scope is None else scope.tenants
@@ -552,10 +597,7 @@ class QueryEventStore:
             conditions=sql.SQL(" and ").join(conditions),
             order=sql.SQL(order),
         )
-        await self._context.prepare()
-        async with self._connection(single=True) as connection, connection.cursor(row_factory=dict_row) as cursor:
-            await cursor.execute(query, {**values, "limit": limit})
-            return await cursor.fetchall()
+        return query, {**values, "limit": limit}
 
     def _check_identity(self, stream_id: StreamReference) -> StreamId:
         identity = self._context.options.stream_identity
@@ -997,7 +1039,11 @@ class EventStore(QueryEventStore):
                 async with self._connection() as connection:
                     await connection.execute(sql.SQL("set local lock_timeout = {}").format(_LOCK_TIMEOUT))
             # The version first: if events arrive in between, the save is refused rather than based on old state.
-            row = await self._fetch_row_for_writing(stream_id, lock=lock)
+            rows: list[DictRow] | None = None
+            if found is not None and not lock and self._reads_at_once(aggregate_type, found):
+                row, rows = await self._fetch_stream_row_and_events(stream_id)
+            else:
+                row = await self._fetch_row_for_writing(stream_id, lock=lock)
             # The stream may have lost its natural key in between, above all while this waited for the lock.
             while _may_have_moved(found, row, lock=lock):
                 now = await self._find_stream(aggregate_type, reference)
@@ -1012,7 +1058,7 @@ class EventStore(QueryEventStore):
         if expected_version is not None and expected_version != version:
             raise StreamVersionError(plain(reference), expected_version, version)
         _replayed.set(0)
-        aggregate, reached = await self._load_for_writing(aggregate_type, stream_id, row)
+        aggregate, reached = await self._load_for_writing(aggregate_type, stream_id, row, rows)
         while not lock and reached is not None and reached > version:
             # An event has arrived between the two reads, or this is a snapshot with a version of its own.
             row, before = await self._fetch_stream_row(stream_id), version
@@ -1036,6 +1082,15 @@ class EventStore(QueryEventStore):
             pending.aggregate_type = aggregate_alias(aggregate_type)
         return EventStream(pending, aggregate, version, self._new_event, self._pending_stream)
 
+    def _reads_at_once(self, aggregate_type: type[BaseModel], found: FoundStream) -> bool:
+        """Whether all events of the stream will be needed, whatever its row says, and the stream is sure."""
+        return (
+            found.version is None  # Otherwise, it was found by a natural key, which may have moved.
+            and self._source(aggregate_type).lifecycle is ProjectionLifecycle.LIVE
+            and aggregate_type not in self._context.registry.cached_for_writing
+            and not self._connection.is_batching
+        )
+
     async def _fetch_row_for_writing(self, stream_id: StreamId, *, lock: bool) -> DictRow | None:
         if not lock:
             return await self._fetch_stream_row(stream_id)
@@ -1043,14 +1098,14 @@ class EventStore(QueryEventStore):
             return await self._fetch_stream_row(stream_id, lock=True)
 
     async def _load_for_writing[T: BaseModel](
-        self, aggregate_type: type[T], stream_id: StreamId, row: DictRow | None
+        self, aggregate_type: type[T], stream_id: StreamId, row: DictRow | None, rows: list[DictRow] | None = None
     ) -> tuple[T | None, int | None]:
         """The aggregate of a stream, from the cache if possible, and the version of the last event in it, if known."""
         version = row["version"] if row else 0
         if row is None:
             await self._check_no_snapshot(aggregate_type, stream_id)
         if aggregate_type not in self._context.registry.cached_for_writing:
-            return await self._read_current(aggregate_type, stream_id, version) if row else (None, None)
+            return await self._read_current(aggregate_type, stream_id, version, rows) if row else (None, None)
         key = AggregateKey(aggregate_type, self._context.name, self._tenant_id, stream_id)
         # Even if there is no stream, or an entry could outlive it and be taken for that of a new one with this id.
         cached = self._context.options.aggregate_write_cache.take(key)

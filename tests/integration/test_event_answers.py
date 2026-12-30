@@ -355,6 +355,19 @@ async def test_an_event_arrives_between_the_reads(
             await append(store, order, Added())
         return await read(self, *args, **settings)
 
+    together = QueryEventStore._fetch_stream_row_and_events
+
+    async def late_together(self: QueryEventStore, stream_id: StreamId) -> tuple[Any, list[Any]]:
+        """As if the event arrived after the database has read the row, and before it reads the events."""
+        nonlocal interferes
+        row, rows = await together(self, stream_id)
+        if interferes:
+            interferes = False
+            await append(store, order, Added())
+            _, rows = await together(self, stream_id)
+        return row, rows
+
+    monkeypatch.setattr(QueryEventStore, "_fetch_stream_row_and_events", late_together)
     monkeypatch.setattr(QueryEventStore, "fetch_stream", late)
     assert await fetch() == (3, 2)
     assert not interferes
