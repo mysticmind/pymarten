@@ -15,6 +15,20 @@ Events are applied in order, each exactly once. The progress is saved in the sam
 
 It can run inside your web application, or in a process of its own with [`pymarten projections run`](/configuration/cli).
 
+## Several shards
+
+In mode `HOT_COLD`, a projection usually runs in one process at a time. If that cannot keep up, give the projection a `shard_count`. Each shard has a share of the streams, and different processes can run them:
+
+snippet: sample_shard_count
+
+The number must be a power of two, up to 1024. Every shard reads all events and picks its own, so it helps where applying events is the slow part. In one process alone, it gains little.
+
+This is for async projections whose documents have the ids of their streams: snapshots, `SingleStreamProjection`, and a `MultiStreamProjection` with nothing but `identity_from_stream`. It does not go together with `partition_events_by_tenant`.
+
+::: warning The number cannot change in place
+Events would be applied twice. Shards of another number refuse to start with `ShardCountError`, also between .NET and Python. Deploy the new number everywhere and [rebuild](./rebuilding) the projection, or raise its [version](./versioning).
+:::
+
 ## Options
 
 snippet: sample_daemon_options

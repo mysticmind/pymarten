@@ -43,6 +43,7 @@ from pymarten.errors import (
 )
 from pymarten.metadata import SessionMetadata
 from pymarten.partitioning import ManagedTenantPartitions
+from pymarten.pipelines import Statement, send_together
 from pymarten.serialization import TEXT_LIKE, JsonSerializer
 
 
@@ -243,9 +244,16 @@ class DocumentChanges:
             if isinstance(change, WriteDocument) and change.write is not Write.OVERWRITE:
                 await assign_number(self._reader.storage, table.mapping, change.document)
 
-    async def flush(self, connection: AsyncConnection[Any]) -> None:
-        """Write the changes in the caller's transaction."""
+    async def flush(self, connection: AsyncConnection[Any], *, may_commit: bool = False) -> None:
+        """Write the changes in the caller's transaction.
+
+        With `may_commit`, nothing comes after this in the transaction, which is then ended together with the last
+        statements if that is safe. See `is_committed`.
+        """
         self._given.clear()
+        if may_commit and self._pending and all(map(self._is_decided_by_database, self._pending)):
+            await self._flush_and_commit(connection)
+            return
         async with connection.cursor(row_factory=tuple_row) as cursor:
             settings = self._reader.storage.registry.tenant_settings
             for tenants, changes in groupby(self.in_order(), key=self._tenants_of if settings else lambda _: ()):
@@ -283,6 +291,57 @@ class DocumentChanges:
                 if table.forget_old and not deletes[0].hard:
                     await cursor.executemany(table.forget_old, values)
                 await cursor.executemany(query, values)
+
+    def _is_decided_by_database(self, change: Change) -> bool:
+        """Whether only the database can refuse a change, and not we by its answer."""
+        if self._reader.storage.registry.tenant_settings or not isinstance(change, WriteDocument | DeleteDocument):
+            return False
+        mapping = self.mapping_for(_model(change))
+        if mapping.moving_column:
+            return False
+        if isinstance(change, DeleteDocument) or change.write is Write.OVERWRITE:
+            return True
+        if change.write is not Write.STORE:
+            return False
+        if mapping.concurrency is Concurrency.REVISIONS:
+            return self._revision(mapping, change) == 0  # Then it becomes the next one, whatever that is.
+        return mapping.concurrency is Concurrency.NONE
+
+    async def _flush_and_commit(self, connection: AsyncConnection[Any]) -> None:
+        """Send all changes and the end of the transaction before waiting for the first answer."""
+        statements: list[Statement] = []
+        writes: list[tuple[int, list[WriteDocument]]] = []
+        """The statements that write documents, and which."""
+        for (_, model), group in groupby(self.in_order(), key=_kind):
+            assert model is not None  # noqa: S101
+            table = await self._reader.storage.table(model)
+            changes = list(group)
+            documents = [change for change in changes if isinstance(change, WriteDocument)]
+            if not documents:
+                deletes = [change for change in changes if isinstance(change, DeleteDocument)]
+                query = table.hard_delete if deletes[0].hard else table.delete
+                statements.append((query, [{"id": change.id, "tenant": change.tenant} for change in deletes]))
+                continue
+            query = table.upsert if documents[0].write is Write.STORE else table.overwrite
+            rows = self._rows(table.mapping, documents)
+            if table.mapping.concurrency is Concurrency.NONE:
+                writes.append((len(statements), documents))
+                statements.append((query, rows))
+            else:  # The new version is in the answer.
+                for change, row in zip(documents, rows, strict=True):
+                    writes.append((len(statements), [change]))
+                    statements.append((query, row))
+        cursors, failure = await send_together(connection, statements, commit=True)
+        for place, documents in writes:
+            mapping, cursor = self.mapping_for(type(documents[0].document)), cursors[place]
+            if failure is not None:
+                if cursor.rowcount < len(documents):  # Each of them writes a row, so this is the one that failed.
+                    with refusals(mapping, documents[0].tenant):
+                        raise failure
+            elif mapping.concurrency is not Concurrency.NONE:
+                [[documents[0].saved]] = await cursor.fetchall()
+        if failure is not None:
+            raise failure
 
     def in_order(self) -> Iterable[Change]:
         """The changes in an order that foreign keys allow, and otherwise that in which they were made."""
@@ -376,14 +435,7 @@ class DocumentChanges:
         move: sql.SQL | None,
     ) -> list[tuple[WriteDocument, Any]]:
         """Run one statement for each change. The result has what it returned, or `None` if it did nothing."""
-        values = []
-        for change in changes:
-            row = self.values(table.mapping, change)
-            key = self._key(change.document, change.tenant)
-            if change.expected is None and key in self._given:
-                row["expected"] = self._given[key]
-            self._given[key] = row["version"]
-            values.append(row)
+        values = self._rows(table.mapping, changes)
         for preparation in (table.forget_old, move):
             if preparation:
                 await cursor.executemany(preparation, values)
@@ -395,6 +447,28 @@ class DocumentChanges:
             cursor.nextset()
         return results
 
+    def _rows(self, mapping: DocumentMapping[Any], changes: Iterable[WriteDocument]) -> list[dict[str, Any]]:
+        """The values of each statement. A document that is written twice expects the version from before."""
+        rows = []
+        for change in changes:
+            row = self.values(mapping, change)
+            key = self._key(change.document, change.tenant)
+            if change.expected is None and key in self._given:
+                row["expected"] = self._given[key]
+            self._given[key] = row["version"]
+            rows.append(row)
+        return rows
+
+    @staticmethod
+    def _revision(mapping: DocumentMapping[Any], change: WriteDocument) -> object:
+        """What a document with revisions becomes. If that is 0, it is the next one."""
+        if change.write is Write.OVERWRITE and change.expected is None:
+            return 0  # Whatever the document says, or it could go back to an old one.
+        # Without a version field, .NET does not check revisions either.
+        if change.expected is not None:
+            return change.expected
+        return (known_version(mapping, change.document) if mapping.version_field else 0) or 0
+
     def values(self, mapping: DocumentMapping[Any], change: WriteDocument) -> dict[str, Any]:
         document, metadata, serializer = change.document, self._metadata, self._reader.storage.serializer
         recorded = {
@@ -405,10 +479,6 @@ class DocumentChanges:
         # .NET reads the headers only from the JSON.
         show_metadata(mapping, document, {**recorded, "headers": dict(metadata.headers) or None})
         expected = change.expected if change.expected is not None else known_version(mapping, document)
-        # Without a version field, .NET does not check revisions either.
-        revision = expected if change.expected is not None or mapping.version_field else 0
-        if change.write is Write.OVERWRITE and change.expected is None:
-            revision = 0  # This is the next revision, whatever the document says, or it could go back to an old one.
         return {
             "tenant": change.tenant,
             "id": mapping.id_of(document),
@@ -416,7 +486,7 @@ class DocumentChanges:
             "binary": getattr(document, mapping.binary_field) if mapping.binary_field else None,
             "version": uuid7(),
             "expected": expected,
-            "revision": revision or 0,
+            "revision": self._revision(mapping, change),
             "dotnet_type": mapping.dotnet_type,
             "doc_type": mapping.stored_type,
             **recorded,

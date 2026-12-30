@@ -33,6 +33,13 @@ class Projection:
     batch_size: int | None = None
     """The most events that the daemon handles at once, if not as many as `DaemonOptions.batch_size` says."""
 
+    shard_count: int = 1
+    """How many parts the daemon runs the projection in, each with a share of the streams: a power of two up to 1024.
+
+    Processes with `DaemonMode.HOT_COLD` can then share the work. This is for async projections whose documents have the
+    ids of their streams. Rebuild the projection when you change this.
+    """
+
     schema_objects: Sequence[sa.Table | str] = ()
     """Tables and other things that this projection needs for SQL of its own, as in `StoreOptions.schema_objects`."""
 
@@ -54,9 +61,9 @@ def versioned_name(projection: Versioned) -> str:
     return projection.name if projection.version == 1 else f"{projection.name}:V{projection.version}"
 
 
-def shard_name(projection: Versioned, tenant: str | None = None) -> str:
+def shard_name(projection: Versioned, tenant: str | None = None, key: str = "All") -> str:
     """The name under which .NET records progress. With a tenant, it is that of its own events."""
-    name = f"{versioned_name(projection)}:All"
+    name = f"{versioned_name(projection)}:{key}"
     return name if tenant is None else f"{name}:{tenant}"
 
 

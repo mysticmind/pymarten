@@ -2,7 +2,7 @@
 
 import asyncio
 import logging
-from typing import Any
+from typing import Any, LiteralString
 
 from psycopg import AsyncConnection, AsyncCursor, sql
 
@@ -16,7 +16,11 @@ logger = logging.getLogger("pymarten.daemon")
 
 async def notify_appended(executor: AsyncConnection[Any] | AsyncCursor[Any]) -> None:
     """Wake the daemons of this database, once the transaction is committed."""
-    await executor.execute("select pg_notify(%s, '')", (CHANNEL,))
+    await executor.execute(*appended_notice())
+
+
+def appended_notice() -> tuple[LiteralString, tuple[str]]:
+    return "select pg_notify(%s, '')", (CHANNEL,)
 
 
 async def listen(lifeline: Lifeline, appended: asyncio.Event, retry_after: float) -> None:

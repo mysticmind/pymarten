@@ -11,6 +11,7 @@ from dataclasses import dataclass, replace
 from typing import Any, LiteralString
 
 from psycopg import AsyncConnection, AsyncCursor, sql
+from psycopg.errors import InvalidTextRepresentation
 from psycopg.rows import dict_row
 from psycopg.types.string import TextLoader
 from pydantic import BaseModel
@@ -21,6 +22,16 @@ from pymarten.events.context import EventStoreContext
 from pymarten.events.model import Event
 from pymarten.events.tags import Tag, TagCondition, TagQuery, TagType, text_of
 from pymarten.options import DEFAULT_TENANT, TagStorage
+
+_REFUSED = "marten: DCB boundary moved"
+"""As in .NET, for whoever reads the log of the database."""
+# PostgreSQL can only be made to fail by something that fails, such as a text that is not a number. The text has to
+# depend on the result, or it would already do so when it plans the statement.
+_REFUSING: tuple[LiteralString, LiteralString] = (
+    "with checked as (",
+    ") select case when count(*) > 0 then 1"
+    " else ('marten: DCB boundary moved, found ' || count(*))::int end from checked",
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -326,17 +337,18 @@ class TagStore:
         return await self.lost(keys, answers)
 
     def checks(
-        self, captured: Mapping[VersionKey, Captured], moves: Iterable[VersionKey]
+        self, captured: Mapping[VersionKey, Captured], moves: Iterable[VersionKey], *, refuse: bool = False
     ) -> tuple[list[VersionKey], list[tuple[bytes, Values]]]:
         """The statements of `check_and_move`, in their order, and which version each of them is about.
 
-        If there is nothing to check, a single statement gives all tags new versions.
+        If there is nothing to check, a single statement gives all tags new versions. With `refuse`, a statement that
+        finds another version makes the transaction fail. See `is_refusal`.
         """
         moved = set(moves)
         if not captured:
             return [], [self._moving(sorted(moved))] if moved else []
         keys = sorted(captured.keys() | moved)
-        return keys, [self._checking(key, captured.get(key), moves=key in moved) for key in keys]
+        return keys, [self._checking(key, captured.get(key), moves=key in moved, refuse=refuse) for key in keys]
 
     async def lost(self, keys: Sequence[VersionKey], answers: Sequence[AsyncCursor[Any]]) -> list[VersionKey]:
         """Those whose version is no longer as it was captured, by the answers to `checks`."""
@@ -344,13 +356,26 @@ class TagStore:
             return []
         return [key for key, answer in zip(keys, answers, strict=True) if await answer.fetchone() is None]
 
-    def _checking(self, key: VersionKey, known: Captured | None, *, moves: bool) -> tuple[bytes, Values]:
+    async def find_lost(self, cursor: AsyncCursor[Any], captured: Mapping[VersionKey, Captured]) -> list[VersionKey]:
+        """Those whose version is no longer as it was captured, without locking or changing them."""
+        query = self._once(
+            "select tag_table, tag_value, version from {versions} where tenant_id = %(tenant)s"
+            " and (tag_table, tag_value) in (select * from unnest(%(tables)s::text[], %(values)s::text[]))"
+        )
+        await cursor.execute(query, self._key_values(sorted(captured)))
+        found = {(table, value): version for table, value, version in await cursor.fetchall()}
+        return [key for key in sorted(captured) if found.get(key, 0) != captured[key].version]
+
+    def _checking(self, key: VersionKey, known: Captured | None, *, moves: bool, refuse: bool) -> tuple[bytes, Values]:
+        # Without a captured version, there is nothing to refuse.
+        head, tail = _REFUSING if refuse and known is not None else ("", "")
         values: Values = {"table": key[0], "value": key[1], "tenant": self._tenant}
         if known is not None and known.version != 0:
             update: LiteralString = "update {versions} set version = "
             update += "{next}" if moves else "version"
             update += " where tag_table = %(table)s and tag_value = %(value)s and tenant_id = %(tenant)s"
-            return self._once(update + " and version = %(version)s returning 1"), {**values, "version": known.version}
+            update += " and version = %(version)s returning 1"
+            return self._once(head + update + tail), {**values, "version": known.version}
         # Only a save that saw no row may create one. If it carries no such event, the version is 0, which is what
         # other boundaries that saw none expect.
         insert: LiteralString = (
@@ -361,7 +386,7 @@ class TagStore:
         insert += " on conflict (tag_table, tag_value, tenant_id) do update set version = "
         insert += "excluded.version" if moves else "v.version"
         insert += " where v.version = 0" if known is not None else ""
-        return self._once(insert + " returning 1"), values
+        return self._once(head + insert + " returning 1" + tail), values
 
     def _once(self, query: LiteralString) -> bytes:
         """A statement in which only the names of this store are filled in. They never change, so this is kept."""
@@ -613,6 +638,11 @@ class TagStore:
             "tables": [table for table, _ in keys],
             "values": [value for _, value in keys],
         }
+
+
+def is_refusal(error: BaseException) -> bool:
+    """Whether a check of `TagStore.checks` has made the transaction fail, because of another version."""
+    return isinstance(error, InvalidTextRepresentation) and _REFUSED in str(error)
 
 
 def _text(column: str, tag_type: TagType) -> sql.SQL:

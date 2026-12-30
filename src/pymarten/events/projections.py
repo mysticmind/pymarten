@@ -27,6 +27,7 @@ from pymarten.events.flat_tables import TableProjection
 from pymarten.events.model import Archived, Event, References, SyntheticEvent, blame, label, without_stream
 from pymarten.events.natural_keys import LookupKey, NaturalKeys, find_key_field, read_natural_keys
 from pymarten.events.registry import EventRegistry
+from pymarten.events.shards import check_shard_count
 from pymarten.events.side_effects import EventSlice
 from pymarten.events.signatures import event_option, signature_of
 from pymarten.events.starting import FROM_BEGINNING, StartFrom, StartKind
@@ -687,6 +688,7 @@ class AggregateSource[T: BaseModel]:
     """Whether the streams belong to all tenants."""
     batch_size: int | None = None
     schema_objects: Sequence[sa.Table | str] = ()
+    shard_count: int = 1
 
     @property
     def event_types(self) -> list[type]:
@@ -753,6 +755,8 @@ class CompositeProjection(Projection):
             )
         if member.stream_type is not None:
             raise ConfigurationError(f"{member.name} has a stream_type, so it cannot be a part of {self.name}")
+        if member.shard_count != 1:
+            raise ConfigurationError(f"{member.name} has a shard_count, so it cannot be a part of {self.name}")
         if isinstance(member, AggregateSource):
             _check_start(self.name, member, self.start_from)
         self._stages.setdefault(stage, []).append(member)
@@ -818,6 +822,7 @@ class ProjectionRegistry:
         start_from: StartFrom = FROM_BEGINNING,
         include_archived_events: bool = False,
         batch_size: int | None = None,
+        shard_count: int = 1,
         is_global: bool = False,
     ) -> None:
         """Keep an aggregate as a document, which can be loaded and queried like any other.
@@ -834,7 +839,8 @@ class ProjectionRegistry:
 
         If it is async, `start_from` says which events are the first, and `include_archived_events` whether it also
         handles those of streams that have been archived in the meantime. `batch_size` is the most events in one
-        transaction, if not as many as `DaemonOptions.batch_size` says.
+        transaction, if not as many as `DaemonOptions.batch_size` says. `shard_count` lets several processes share the
+        work; see `Projection.shard_count`.
 
         In a multi-tenant store, `is_global` lets all tenants share the streams and documents of this aggregate. See
         `add`.
@@ -847,6 +853,7 @@ class ProjectionRegistry:
             start_from,
             archived=include_archived_events,
             batch_size=batch_size,
+            shard_count=shard_count,
             is_global=is_global,
         )
         self._schedule(source, lifecycle)
@@ -903,6 +910,7 @@ class ProjectionRegistry:
         *,
         archived: bool = False,
         batch_size: int | None = None,
+        shard_count: int = 1,
         is_global: bool = False,
     ) -> AggregateSource[Any]:
         """Register an aggregate, without deciding what runs it."""
@@ -923,7 +931,9 @@ class ProjectionRegistry:
             include_archived_events=archived,
             is_global=is_global,
             batch_size=check_batch_size(aggregate.__name__, batch_size),
+            shard_count=shard_count,
         )
+        self._check_shard_count(source, lifecycle)
         return self._add_aggregate(source, None, synthetic=False)
 
     def prepare(
@@ -940,6 +950,8 @@ class ProjectionRegistry:
         check_batch_size(projection.name, projection.batch_size)
         if is_global and not isinstance(projection, SingleStreamProjection):
             raise ConfigurationError(f"{projection.name} cannot be global; only a SingleStreamProjection can")
+        if not isinstance(projection, SingleStreamProjection | MultiStreamProjection) and projection.shard_count != 1:
+            raise ConfigurationError(f"{projection.name} cannot have a shard_count, because it builds no aggregates")
         if projection.stream_type is not None and lifecycle is not ProjectionLifecycle.ASYNC:
             raise ConfigurationError(f"{projection.name} must be async, because it has a stream_type")
         match projection:
@@ -990,10 +1002,25 @@ class ProjectionRegistry:
                     is_global=is_global,
                     schema_objects=projection.schema_objects,
                     batch_size=projection.batch_size,
+                    shard_count=projection.shard_count,
                 )
+                self._check_shard_count(source, lifecycle)
                 return self._add_aggregate(source, projection, synthetic=synthetic and grouping is not None)
             case _:
                 raise ConfigurationError(f"{projection.name} must derive from one of the projection classes")
+
+    def _check_shard_count(self, source: AggregateSource[Any], lifecycle: ProjectionLifecycle) -> None:
+        if check_shard_count(source.name, source.shard_count) == 1:
+            return
+        if lifecycle is not ProjectionLifecycle.ASYNC:
+            raise ConfigurationError(f"{source.name} must be async, because it has a shard_count")
+        if self._options.partition_events_by_tenant:
+            raise ConfigurationError(f"{source.name} cannot have a shard_count with partition_events_by_tenant=True")
+        by_stream = source.identity_access in (IdentityAccess.SINGLE_STREAM, IdentityAccess.STREAM)
+        if not by_stream or (source.grouping is not None and source.grouping.slice_index is not None):
+            raise ConfigurationError(
+                f"{source.name} cannot have a shard_count, because its documents do not have the ids of their streams"
+            )
 
     def subscribe(self, subscription: Subscription) -> None:
         """Let the daemon hand events to a subscription."""

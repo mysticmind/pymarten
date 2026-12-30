@@ -72,6 +72,8 @@ from pymarten.events.projections import (
     members_of,
 )
 from pymarten.events.runner import is_own_fault, open_tables
+from pymarten.events.shard_layout import ShardLayout, check_no_rebuild, forget_rebuild, is_fence, prior_progress
+from pymarten.events.shards import SliceRange, name_of_shard, range_of, ranges_of, shard_names
 from pymarten.events.side_effects import SideEffects
 from pymarten.events.slice_index import SliceIndex
 from pymarten.events.starting import StartFrom, StartKind
@@ -116,6 +118,9 @@ where e.stream_id = %(stream)s and e.tenant_id = %(tenant)s and e.seq_id <= %(up
 order by e.seq_id
 """
 _EVERYTHING = 2**63 - 1
+
+_LAST_WORDS = 2.0
+"""How many seconds releasing the locks may take before the connection is closed anyway."""
 
 _REBUILT_AT_ONCE = 4
 """How many times as many events a rebuild loads at once."""
@@ -229,6 +234,8 @@ class _Shard:
     """As in .NET, whoever runs a projection for one tenant runs it for all."""
     tenant: str | None = None
     """The only one whose events it applies, if each has its own sequence."""
+    slices: SliceRange | None = None
+    """The only ones whose streams it applies, if the projection has a `shard_count`."""
     mark: int = 0
     """How far it can go."""
     is_gone: bool = False
@@ -257,6 +264,10 @@ class _Shard:
     """Set if only this one was told to stop."""
     busy: asyncio.Lock = field(default_factory=asyncio.Lock)
     """Held while it works."""
+
+    def has(self, identity: DocumentId) -> bool:
+        """Whether a document of the projection is one of its own."""
+        return range_of(self.projection, identity) == self.slices
 
 
 @dataclass(frozen=True, slots=True)
@@ -318,9 +329,9 @@ class ProjectionDaemon:
         self._shards = (
             []
             if context.options.partition_events_by_tenant
-            else [self._shard(projection) for projection in context.projections.asynchronous]
+            else [shard for projection in context.projections.asynchronous for shard in self._shards_for(projection)]
         )
-        own = [self._shard(each).lock_id for each in context.projections.asynchronous]
+        own = [shard.lock_id for each in context.projections.asynchronous for shard in self._shards_for(each)]
         lock_ids = [options.lock_id, *own, *options.unrelated_locks]
         settings = options.stale_gap_after, lock_ids, options.skip_live_gap_after
         self._high_water = HighWaterDetector(context, *settings)
@@ -351,23 +362,33 @@ class ProjectionDaemon:
         """Which projections, or parts of them for one tenant, were started or stopped by themselves."""
         self._choosing = asyncio.Lock()
 
-    def _shard(self, projection: Runnable | Subscription, tenant: str | None = None) -> _Shard:
+    def _shards_for(self, projection: Runnable | Subscription) -> list[_Shard]:
+        return [self._shard(projection, None, slices) for slices in ranges_of(projection)]
+
+    def _shard(
+        self, projection: Runnable | Subscription, tenant: str | None, slices: SliceRange | None = None
+    ) -> _Shard:
         schema, base = self._context.options.schema_of_events, self._options.lock_id
         # As in .NET, one process does all the work of a database if there are several of them.
-        lock_id = lock_id_for(schema, shard_name(projection), base) if self._context.database is None else base
+        lock_id = base
+        if self._context.database is None:
+            lock_id = lock_id_for(schema, name_of_shard(projection, None, slices), base)
         return _Shard(
             projection,
-            shard_name(projection, tenant),
+            name_of_shard(projection, tenant, slices),
             lock_id,
             tenant,
-            telemetry=ShardTelemetry(projection.name, self._context.uri),
+            slices,
+            telemetry=ShardTelemetry(projection.name, self._context.uri, "All" if slices is None else slices.key),
         )
 
-    def _shard_of(self, projection: Runnable | Subscription, tenant: str) -> _Shard:
-        """The one that applies the events of a tenant to a projection."""
-        partition = self._context.partition_of(tenant)
-        known = (shard for shard in self._shards if shard.projection is projection and shard.tenant == partition)
-        return next(known, None) or self._shard(projection, partition)
+    def _shard_of(self, projection: Runnable | Subscription, tenant: str, identity: DocumentId) -> _Shard:
+        """The one that applies the events of a tenant to a document of a projection."""
+        partition, slices = self._context.partition_of(tenant), range_of(projection, identity)
+        for shard in self._shards:
+            if shard.projection is projection and shard.tenant == partition and shard.slices == slices:
+                return shard
+        return self._shard(projection, partition, slices)
 
     async def _meet_tenants(self, connection: AsyncConnection[Any]) -> None:
         """Add shards for new tenants, and drop those of tenants that are gone."""
@@ -601,7 +622,20 @@ class ProjectionDaemon:
                 await connection.execute(lock.format(self._context.table("mt_events")))
                 targets = {each: await last_event(self._context, connection, each) for each in tenants}
             else:
-                positions = {each: await self._claim(connection, runnable, each) for each in tenants}
+                positions = {
+                    each: max(
+                        [
+                            await self._claim(connection, runnable, each, slices, rebuilds=True)
+                            for slices in ranges_of(runnable)
+                        ]
+                    )
+                    for each in tenants
+                }
+                for each in tenants:
+                    await forget_rebuild(self._context, connection, shard_name(runnable, each))
+                if isinstance(runnable, AggregateSource) and tenants == [None]:
+                    # Shards of the current number wait at their progress. Those of others fail once they go on.
+                    await ShardLayout(self._context, runnable).forget_others(connection)
                 async with self._watching() as watcher:
                     marks = await self._detect(watcher)
                 targets = {each: max(position, marks.get(each, 0)) for each, position in positions.items()}
@@ -610,7 +644,9 @@ class ProjectionDaemon:
                 if tenant is None or tenants:
                     await self._tear_down(connection, member, tenant)
                 for each in tenants:
-                    await self._parking.clear(connection, _Part(member.name, runnable.version), each)
+                    await self._parking.clear(
+                        connection, _Part(member.name, runnable.version, runnable.shard_count), each
+                    )
             for each in tenants:
                 await self._apply_again(connect, held, connection, runnable, each, targets[each], inline=inline)
             if isinstance(runnable, AggregateSource) and runnable.natural_keys.own:
@@ -661,7 +697,11 @@ class ProjectionDaemon:
         finally:
             await coming.drop()
         if not inline:
-            await self._record(connection, projection, position, tenant)
+            # One transaction builds the documents of all shards, so it reads the events only once.
+            for slices in ranges_of(projection):
+                await self._record(connection, projection, position, tenant, slices)
+            if position and isinstance(projection, AggregateSource):
+                await ShardLayout(self._context, projection).fence(connection)
 
     async def rebuild_all(self, *, at_once: int = 4) -> None:
         """Rebuild every inline and async projection, several of them at the same time.
@@ -691,12 +731,12 @@ class ProjectionDaemon:
 
     @asynccontextmanager
     async def _rebuild_of(self, projection: Runnable) -> AsyncGenerator[None]:
-        name = shard_name(projection)
-        self._rebuilding.add(name)
+        names = shard_names(projection)
+        self._rebuilding.update(names)
         try:
             yield
         finally:
-            self._rebuilding.discard(name)
+            self._rebuilding.difference_update(names)
 
     async def _rebuild_keys(
         self,
@@ -818,10 +858,10 @@ class ProjectionDaemon:
             if runnable in self._context.projections.inline:
                 up_to = await self._lock_stream(connection, stream_id, tenant)
             else:
-                shard = self._shard_of(runnable, tenant)
+                shard = self._shard_of(runnable, tenant, stream_id)
                 if not await self._may_run(connection, shard):
                     raise ProjectionRunningElsewhereError(runnable.name)
-                up_to = await self._claim(connection, shard.projection, shard.tenant)
+                up_to = await self._claim(connection, shard.projection, shard.tenant, shard.slices)
                 if await self._parking.find(connection, runnable, tenant, stream_id):
                     await self._parking.unpark(connection, runnable, tenant, stream_id)
             # If the projection has not begun, take all events. It will notice that it need not apply them again.
@@ -894,7 +934,7 @@ class ProjectionDaemon:
             if scan is not None and source not in self._context.projections.inline:
                 async with self._transaction(connect) as (held, connection):
                     session = self._session(held, tenant, None)
-                    so_far = await self._position(connection, self._shard_of(source, tenant).name)
+                    so_far = await self._position(connection, self._shard_of(source, tenant, document_id).name)
                     await self._scan(connection, session, source, grouping, document_id, tenant, scan, so_far)
             await self._rebuild_group_now(connect, source, grouping, document_id, tenant, in_same_transaction, scan)
 
@@ -914,10 +954,10 @@ class ProjectionDaemon:
                 await session.lock_documents(connection, source, [document_id])
                 up_to = _EVERYTHING
             else:
-                shard = self._shard_of(source, tenant)
+                shard = self._shard_of(source, tenant, document_id)
                 if not await self._may_run(connection, shard):
                     raise ProjectionRunningElsewhereError(source.name)
-                up_to = await self._claim(connection, shard.projection, shard.tenant)
+                up_to = await self._claim(connection, shard.projection, shard.tenant, shard.slices)
                 if await self._parking.find(connection, source, tenant, document_id):
                     await self._parking.unpark(connection, source, tenant, document_id)
             if scan is not None:
@@ -977,15 +1017,18 @@ class ProjectionDaemon:
         await self._context.prepare()
         async with self._connections() as connect, self._transaction(connect) as (_, connection):
             for each in await partitions(self._context, connection) if tenant is None else [tenant]:
-                position = await self._claim(connection, runnable, each)
-                start = after if since is None else await self._before(connection, since, position, each)
                 floor = await read_floor(self._context, connection, runnable.name, each) or 0
-                start = min(position, max(start, floor))
-                await self._record(connection, runnable, start, each)
+                start = 0
+                for slices in ranges_of(runnable):
+                    position = await self._claim(connection, runnable, each, slices)
+                    start = after if since is None else await self._before(connection, since, position, each)
+                    start = max(start, floor)
+                    await self._record(connection, runnable, min(position, start), each, slices)
                 members = [runnable] if isinstance(runnable, Subscription) else members_of(runnable)
                 for name in {runnable.name, *(member.name for member in members)}:
+                    part = _Part(name, runnable.version, getattr(runnable, "shard_count", 1))
                     await forget_dead_letters(self._context, connection, name, start, each)
-                    await self._parking.clear(connection, _Part(name, runnable.version), each, after=start)
+                    await self._parking.clear(connection, part, each, after=start)
                 if (index := self._slice_index(runnable, each)) is not None and await index.exists(connection):
                     await index.rewind(connection, start)
         for shard in self._shards:
@@ -1063,9 +1106,9 @@ class ProjectionDaemon:
         runnable = self._context.projections.find(projection)
         if runnable not in self._context.projections.asynchronous:
             raise ConfigurationError(f"{runnable.name} is not async, so it never parks")
-        shard = self._shard_of(runnable, tenant)
         if isinstance(runnable, AggregateSource):
             identity = self._plain_id(runnable, identity)
+        shard = self._shard_of(runnable, tenant, identity)
         async with self._connections() as connect:
             return await self._settle(connect, shard, identity, tenant, action)
 
@@ -1088,7 +1131,7 @@ class ProjectionDaemon:
                 # A daemon of .NET remembers what is parked, so it must do this itself.
                 requested = await self._parking.request(connection, source, tenant, identity, action)
                 return result(ParkedOutcome.REQUESTED if requested else ParkedOutcome.NOT_PARKED)
-            position = await self._claim(connection, shard.projection, shard.tenant)
+            position = await self._claim(connection, shard.projection, shard.tenant, shard.slices)
             if not (parked := await self._parking.find(connection, source, tenant, identity)):
                 return result(ParkedOutcome.NOT_PARKED)
             grouping, unreadable = source.grouping, list[Failure]()
@@ -1121,7 +1164,7 @@ class ProjectionDaemon:
                 await self._parking.note_attempt(connection, source, tenant, identity, error)
                 return result(ParkedOutcome.FAILED_AGAIN, error)
             await self._parking.unpark(connection, source, tenant, identity)
-            left = len(await self._parking.held(connection, source, shard.tenant))
+            left = len(await self._parking.held(connection, source, shard.tenant, shard.slices))
             await self._before_commit(self._context.options.async_listeners, session, log)
         outcome = ParkedOutcome.DISCARDED if discard else ParkedOutcome.REPLAYED
         shard.telemetry.count("unparked", 1, "identities", outcome=outcome.value.lower())
@@ -1166,7 +1209,7 @@ class ProjectionDaemon:
         if isinstance(shard.projection, Subscription):
             return
         for each in await self.parked_identities(shard.projection.name, tenant=shard.tenant):
-            if each.requested_action is not None:
+            if each.requested_action is not None and shard.has(each.identity):
                 result = await self._settle(connect, shard, each.identity, each.tenant_id, each.requested_action)
                 logger.info("%s was asked to handle %s: %s", shard.name, each.identity, result.outcome.value)
 
@@ -1323,12 +1366,13 @@ class ProjectionDaemon:
             return
         self._next_heartbeat = now + self._options.heartbeat.total_seconds()
         requested = {
-            (row.projection_name, row.projection_version, self._context.partition_of(row.tenant_id))
+            ((row.projection_name, row.projection_version, self._context.partition_of(row.tenant_id)), row.identity)
             for row in await self._parking.fetch(watcher)
             if row.requested_action
         }
         for shard in self._shards:
-            if shard.owned and (shard.projection.name, shard.projection.version, shard.tenant) in requested:
+            own = shard.projection.name, shard.projection.version, shard.tenant
+            if shard.owned and any(key == own and shard.has(identity) for key, identity in requested):
                 shard.has_requests = True
                 shard.wake.set()
             grouping = shard.projection.grouping if isinstance(shard.projection, AggregateSource) else None
@@ -1416,7 +1460,7 @@ class ProjectionDaemon:
             return
         await self._prepare(source)
         async with self._transaction(connect) as (_, connection):
-            position = await self._claim(connection, shard.projection, shard.tenant)
+            position = await self._claim(connection, shard.projection, shard.tenant, shard.slices)
             parked = await self._parking.fetch(connection, source, shard.tenant)
             await index.prune(connection, min([position, *(each.resume_after for each in parked)]), options.retention)
 
@@ -1452,9 +1496,13 @@ class ProjectionDaemon:
             Isolation(failures=failures, index=self._slice_index(projection, shard.tenant)),
         )
         async with self._transaction(connect, effects, log, tenant) as (held, connection):
-            position = await self._claim(connection, shard.projection, shard.tenant)
+            position = await self._claim(connection, shard.projection, shard.tenant, shard.slices)
             if position >= up_to or (in_background and (self._stopping.is_set() or shard.halt.is_set())):
                 return position
+            if not position or position < shard.position:
+                # It is new, or something else has removed its progress, such as a rebuild in other shards.
+                await check_no_rebuild(self._context, connection, shard.name)
+                await self._check_layout(connection, projection, fence=True)
             gated = position < shard.gate
             silent = gated or not self._options.side_effects
             if gated:
@@ -1467,9 +1515,24 @@ class ProjectionDaemon:
                     if own_failures is not None:
                         own_failures += found or ()
                 else:
-                    page = await self._load(connection, projection, position, up_to, own_failures, tenant=shard.tenant)
+                    page = await self._load(
+                        connection,
+                        projection,
+                        position,
+                        up_to,
+                        own_failures,
+                        tenant=shard.tenant,
+                        slices=shard.slices,
+                    )
             await self._load_next(
-                shard.coming, connect, projection, page, up_to, shard.tenant, parks=own_failures is not None
+                shard.coming,
+                connect,
+                projection,
+                page,
+                up_to,
+                shard.tenant,
+                shard.slices,
+                parks=own_failures is not None,
             )
             position = page.sequence_ceiling
             session = self._session(held, tenant, effects, log)
@@ -1481,7 +1544,8 @@ class ProjectionDaemon:
             if not isinstance(projection, Subscription):
                 parked = set[tuple[str, str]]()
                 for member in members_of(projection):
-                    parked |= await self._parking.held(connection, _Part(member.name, projection.version), shard.tenant)
+                    part = _Part(member.name, projection.version)
+                    parked |= await self._parking.held(connection, part, shard.tenant, shard.slices)
                 if parked and not parks:
                     # Its rules were others when they were parked. We would skip the events that wait for them.
                     raise ConfigurationError(
@@ -1510,7 +1574,7 @@ class ProjectionDaemon:
                 own = delivery.listener if delivery is not None else None
                 listeners += [*self._context.options.async_listeners, *([own] if own is not None else [])]
             await self._before_commit(listeners, session, log)
-            await self._record(connection, projection, position, shard.tenant)
+            await self._record(connection, projection, position, shard.tenant, shard.slices)
         telemetry.count("processed", len(page.events))
         telemetry.count("skipped", _count_skipped(log))
         telemetry.count("parked", len(failures or ()), "identities")
@@ -1541,8 +1605,14 @@ class ProjectionDaemon:
         projection, tenant = shard.projection, shard.tenant
         await self._context.prepare()
         async with self._transaction(connect) as (_, connection):
-            is_new = not await self._has_progress(connection, shard.name)
-            position = await self._claim(connection, shard.projection, shard.tenant)
+            at_once = [shard.slices]
+            if projection.start_from.kind is StartKind.AFTER_INLINE:
+                at_once = ranges_of(projection)  # A stream must not miss events because its shard starts later.
+            is_new = not await self._has_progress(connection, [name_of_shard(projection, tenant, x) for x in at_once])
+            positions = {slices: await self._claim(connection, projection, tenant, slices) for slices in at_once}
+            position = positions[shard.slices]
+            await check_no_rebuild(self._context, connection, shard.name)
+            await self._check_layout(connection, projection)
             if isinstance(projection, CompositeProjection):
                 await self._check_parts(connection, projection, position, tenant)
             shard.gate = await self._gate(connection, shard)
@@ -1565,7 +1635,9 @@ class ProjectionDaemon:
                         floor = await self._configured_floor(connection, start, mark, tenant)
             if floor is not None and floor > position:
                 position = floor
-                await self._record(connection, projection, position, tenant)
+                await self._check_layout(connection, projection, fence=True)
+                for slices in at_once:
+                    await self._record(connection, projection, position, tenant, slices)
             if (index := self._slice_index(projection, tenant)) is not None:
                 # What the projection applied before it had the index is missing there.
                 await pin_mark(self._context, connection, index.mark_key, 0 if is_new else position, tenant)
@@ -1579,9 +1651,21 @@ class ProjectionDaemon:
             return await self._before(connection, start.since, otherwise, tenant)
         return start.after
 
-    async def _has_progress(self, connection: AsyncConnection[Any], name: str) -> bool:
-        query = sql.SQL("select from {} where name = %s").format(self._context.table("mt_event_progression"))
-        return await (await connection.execute(query, (name,))).fetchone() is not None
+    async def _check_layout(
+        self, connection: AsyncConnection[Any], projection: Runnable | Subscription, *, fence: bool = False
+    ) -> None:
+        """Refuse to go on if the events may have been applied by another number of shards."""
+        if isinstance(projection, AggregateSource) and not self._context.options.partition_events_by_tenant:
+            layout = ShardLayout(self._context, projection)
+            if fence:
+                await layout.fence(connection)
+            await layout.check(connection)
+
+    async def _has_progress(self, connection: AsyncConnection[Any], names: list[str]) -> bool:
+        query = sql.SQL("select from {} where name = any(%s) limit 1").format(
+            self._context.table("mt_event_progression")
+        )
+        return await (await connection.execute(query, (names,))).fetchone() is not None
 
     async def _gate(self, connection: AsyncConnection[Any], shard: _Shard) -> int:
         """How far the last version before this one has come, if this one must stay silent until then."""
@@ -1598,6 +1682,8 @@ class ProjectionDaemon:
         self, connection: AsyncConnection[Any], projection: Runnable | Subscription, tenant: str | None
     ) -> int | None:
         """How far the last version before this one has come, if there is one."""
+        if tenant is None:
+            return await prior_progress(self._context, connection, projection)
         earlier = [shard_name(_Part(projection.name, version), tenant) for version in range(1, projection.version)]
         query = sql.SQL(
             "select last_seq_id from {} where name = any(%(names)s) order by array_position(%(names)s, name) desc"
@@ -1629,12 +1715,18 @@ class ProjectionDaemon:
             return int(await cursor.fetchone() or 0)
 
     async def _claim(
-        self, connection: AsyncConnection[Any], projection: Runnable | Subscription, tenant: str | None
+        self,
+        connection: AsyncConnection[Any],
+        projection: Runnable | Subscription,
+        tenant: str | None,
+        slices: SliceRange | None = None,
+        *,
+        rebuilds: bool = False,
     ) -> int:
         """Lock the progress of a shard and return it. This is why no event is applied twice, whoever else tries to."""
         if tenant is not None:
             await hold_tenant(connection, self._context.options, tenant)
-        name = shard_name(projection, tenant)
+        name = name_of_shard(projection, tenant, slices)
         table = self._context.table("mt_event_progression")
         await connection.execute(
             sql.SQL("insert into {} (name, last_seq_id) values (%s, 0) on conflict (name) do nothing").format(table),
@@ -1644,7 +1736,12 @@ class ProjectionDaemon:
             await cursor.execute(
                 sql.SQL("select last_seq_id from {} where name = %s for update").format(table), (name,)
             )
-            return int(await cursor.fetchone() or 0)
+            position = int(await cursor.fetchone() or 0)
+        if not is_fence(position):
+            return position
+        if not rebuilds:
+            await ShardLayout(self._context, projection).check(connection)
+        return 0
 
     async def _record(
         self,
@@ -1652,6 +1749,7 @@ class ProjectionDaemon:
         projection: Runnable | Subscription,
         position: int,
         tenant: str | None,
+        slices: SliceRange | None = None,
     ) -> None:
         """Note how far a projection is. As in .NET, the parts of a composite projection have progress of their own."""
         query = sql.SQL(
@@ -1659,7 +1757,9 @@ class ProjectionDaemon:
             " from unnest(%s::text[]) as name on conflict (name)"
             " do update set last_seq_id = excluded.last_seq_id, last_updated = excluded.last_updated"
         ).format(self._context.table("mt_event_progression"))
-        await connection.execute(query, (position, [shard_name(projection, tenant), *_parts(projection, tenant)]))
+        await connection.execute(
+            query, (position, [name_of_shard(projection, tenant, slices), *_parts(projection, tenant)])
+        )
 
     async def _check_parts(
         self, connection: AsyncConnection[Any], projection: Runnable, position: int, tenant: str | None
@@ -1684,12 +1784,13 @@ class ProjectionDaemon:
         types: tuple[type, ...] = (),
         *,
         tenant: str | None,
+        slices: SliceRange | None = None,
         rebuilds: bool = False,
     ) -> EventRange:
         """The next events, at most as many as fit in one batch. With a list for failures, unreadable ones go there.
 
-        These are what the projection needs, or only some `types`, or those of a tenant. A rebuild takes more of them,
-        because it is one transaction anyway.
+        These are what the projection needs, or only some `types`, or those of a tenant or some slices.
+        A rebuild takes more of them, because it is one transaction anyway.
         """
         usual = projection.batch_size or self._options.batch_size
         limit = usual * _REBUILT_AT_ONCE if rebuilds and projection.batch_size is None else usual
@@ -1704,13 +1805,18 @@ class ProjectionDaemon:
             "limit": limit,
             "tenant": tenant,
         }
-        own = sql.SQL("" if tenant is None else "and e.tenant_id = %(tenant)s")
+        own: sql.Composable = sql.SQL("" if tenant is None else "and e.tenant_id = %(tenant)s")
+        if slices is not None:
+            is_uuid = self._context.options.stream_identity is StreamIdentity.GUID
+            own = sql.SQL("and {}").format(slices.condition(is_uuid=is_uuid))
         query = sql.SQL(_LOAD).format(
             events=self._context.table("mt_events"), stream_type=self._context.type_of_stream, filter=only, own=own
         )
         async with connection.cursor(row_factory=dict_row) as cursor:
             cursor.adapters.register_loader("jsonb", TextLoader)  # The data is read from its text.
-            up_to = await self._execute_within_limits(cursor, query, values, usual, shard_name(projection, tenant))
+            up_to = await self._execute_within_limits(
+                cursor, query, values, usual, name_of_shard(projection, tenant, slices)
+            )
             rows = await cursor.fetchall()
             events = await self._read(rows, failures)
             if isinstance(projection, Subscription) and self._context.registry.has_shared_names:
@@ -1727,6 +1833,7 @@ class ProjectionDaemon:
         page: EventRange,
         up_to: int,
         tenant: str | None,
+        slices: SliceRange | None = None,
         *,
         parks: bool = False,
         rebuilds: bool = False,
@@ -1740,7 +1847,7 @@ class ProjectionDaemon:
             failures: list[Failure] | None = [] if parks else None
             async with self._transaction(connect) as (_, connection):
                 page = await self._load(
-                    connection, projection, after, up_to, failures, tenant=tenant, rebuilds=rebuilds
+                    connection, projection, after, up_to, failures, tenant=tenant, slices=slices, rebuilds=rebuilds
                 )
                 return page, failures
 
@@ -1981,10 +2088,19 @@ class ProjectionDaemon:
 
     async def _close_watcher(self) -> None:
         """This releases the locks of all shards."""
+        has_locks = self._options.mode is DaemonMode.HOT_COLD and any(shard.owned for shard in self._shards)
         for shard in self._shards:
             shard.owned = False
         watcher, self._watcher = self._watcher, None
-        if watcher is not None:
+        if watcher is None:
+            return
+        try:
+            if has_locks and not watcher.closed:
+                # The database may notice only later that a connection is closed. Until then, nobody could take over.
+                with suppress(psycopg.Error, TimeoutError):
+                    async with asyncio.timeout(_LAST_WORDS):
+                        await watcher.execute("select pg_advisory_unlock_all()")
+        finally:
             await watcher.close()
 
 
@@ -1993,6 +2109,7 @@ class _Part(NamedTuple):
 
     name: str
     version: int
+    shard_count: int = 1
 
 
 def _parts(projection: Runnable | Subscription, tenant: str | None) -> list[str]:

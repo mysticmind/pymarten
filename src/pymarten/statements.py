@@ -61,7 +61,7 @@ class WatchedConnection(CheckedConnection):
         self._begun = True
         try:
             async with self.pipeline():
-                await AsyncCursor(self).execute("begin", prepare=False)
+                await AsyncCursor(self).execute("begin isolation level read committed", prepare=False)
                 yield
         finally:
             await self.forget_begun()

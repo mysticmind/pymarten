@@ -50,6 +50,7 @@ from pymarten.events.tombstones import TombstoneWriter
 from pymarten.events.vectors import VectorProjection, VectorTextMatch
 from pymarten.listeners import ChangeLog, ChangeSet, SessionListener, describe_saved
 from pymarten.metadata import SessionMetadata
+from pymarten.pipelines import is_committed
 from pymarten.retries import SAVE_DELAYS, can_save_again, is_disconnected, pause, repeatable
 from pymarten.telemetry import count_events
 
@@ -754,19 +755,10 @@ class DocumentSession(QuerySession):
         try:
             await self._connection.begin()
             async with self._connection("marten.batch.pages.execution.started") as connection:
-                await self._changes.flush(connection)
-                self._log.record(self._changes.pending, self._changes.id_of)
-                for session in self._all:
-                    session._log = self._log
-                    if events := await session._events.flush(connection, effects.drawn[session.tenant_id]):
-                        self._log.events += events
-                        await session._project(
-                            connection, events, effects if self._context.options.inline_side_effects else None
-                        )
-                    await session._events.finish(connection)
-                await effects.before_commit(self._projection_session(effects))
-                for participant, _ in self._participants:
-                    await participant(connection)
+                if not await self._write_all(connection, effects):
+                    await effects.before_commit(self._projection_session(effects))
+                    for participant, _ in self._participants:
+                        await participant(connection)
             await self._connection.commit()
         except BaseException:  # A cancelled save leaves gaps too.
             await self._connection.rollback()
@@ -783,15 +775,48 @@ class DocumentSession(QuerySession):
             self._last_appended = EventPosition(drawn[tenant], tenant, self._context.database)
         return effects
 
+    async def _write_all(self, connection: AsyncConnection[Any], effects: SideEffects) -> bool:
+        """Write what is pending, and return whether the transaction has ended with that.
+
+        It does if nothing comes after the last statements, and nothing but the database can refuse the save.
+        """
+        may_commit = self._connection.can_commit_early and not (self._participants or self._messages)
+        writers = sum(session._events.has_work for session in self._all)
+        await self._changes.flush(connection, may_commit=may_commit and writers == 0)
+        self._log.record(self._changes.pending, self._changes.id_of)
+        if may_commit and writers == 0 and is_committed(connection):
+            return True
+        may_commit = may_commit and writers == 1
+        projects = bool(self._context.projections.inline)
+        for session in self._all:
+            session._log = self._log
+            drawn = effects.drawn[session.tenant_id]
+            if events := await session._events.flush(connection, drawn, may_commit=may_commit and not projects):
+                self._log.events += events
+                own = effects if self._context.options.inline_side_effects else None
+                await session._project(connection, events, own, may_commit=may_commit and session._events.only_appends)
+                if may_commit and is_committed(connection):
+                    return True
+            await session._events.finish(connection)
+        return False
+
     async def _project(
-        self, connection: AsyncConnection[Any], events: list[Event[Any]], effects: SideEffects | None
+        self,
+        connection: AsyncConnection[Any],
+        events: list[Event[Any]],
+        effects: SideEffects | None,
+        *,
+        may_commit: bool = False,
     ) -> None:
         """Run the inline projections for events that were just appended."""
         if self._context.projections.inline:
             session = self._projection_session(effects)
-            for projection in session.in_order(self._context.projections.inline):
+            *others, last = session.in_order(self._context.projections.inline)
+            for projection in others:
                 await session.project(connection, projection, events, inline=True)
-            await session.finish(connection)
+            await session.project(connection, last, events, inline=True, may_commit=may_commit)
+            if not (may_commit and is_committed(connection)):
+                await session.finish(connection)
 
     def _projection_session(self, effects: SideEffects | None, tenant: str | None = None) -> ProjectionSession:
         """A session that works in the transaction of this one."""
@@ -918,8 +943,11 @@ class ProjectionSession(DocumentSession):
         *,
         inline: bool,
         isolation: Isolation | None = None,
+        may_commit: bool = False,
     ) -> list[Event[Any]]:
         """Run one projection and write what it asks for, so that the next one can read it.
+
+        With `may_commit`, it is the last one, and the transaction can end with that if `finish` has nothing to do.
 
         Returns what a later stage of a composite projection is told about it.
         """
@@ -940,8 +968,15 @@ class ProjectionSession(DocumentSession):
                 self._postponed.append(change)
             else:
                 self._changes.add(change)
-        await self._write(connection)
+        await self._write(connection, may_commit=may_commit and not self._has_more)
         return outcomes(projection, changes, self._tenant_id)
+
+    @property
+    def _has_more(self) -> bool:
+        """Whether something has to happen after the documents are written."""
+        messages = self.side_effects.messages if self.side_effects is not None else ()
+        events = any(session._events.is_pending for session in self._all)
+        return bool(self._postponed or self.raised or messages or self._participants or events)
 
     def _track(self, tracking: Tracking) -> None:
         for session in self._all:
@@ -1004,17 +1039,17 @@ class ProjectionSession(DocumentSession):
         await action(self)
         await self._write(connection)
 
-    async def _write(self, connection: AsyncConnection[Any]) -> None:
+    async def _write(self, connection: AsyncConnection[Any], *, may_commit: bool = False) -> None:
         if any(session._events.has_appends for session in self._all):
             raise ConfigurationError(
                 "projections cannot append events to the session they are given; see `raise_side_effects`"
             )
-        await self.flush(connection)
+        await self.flush(connection, may_commit=may_commit)
 
-    async def flush(self, connection: AsyncConnection[Any]) -> None:
-        """Write the pending changes to documents, without ending the transaction."""
+    async def flush(self, connection: AsyncConnection[Any], *, may_commit: bool = False) -> None:
+        """Write the pending changes to documents. This only ends the transaction if it may."""
         await self._changes.prepare()
-        await self._changes.flush(connection)
+        await self._changes.flush(connection, may_commit=may_commit)
         self._log.record(self._changes.pending, self._changes.id_of)
         self._changes.saved()
 
@@ -1063,7 +1098,7 @@ class SubscriptionSession(ProjectionSession):
         return self._tenants[tenant]
 
     @override
-    async def flush(self, connection: AsyncConnection[Any]) -> None:
+    async def flush(self, connection: AsyncConnection[Any], *, may_commit: bool = False) -> None:
         await super().flush(connection)
         await self.finish(connection)
         for session in self._tenants.values():

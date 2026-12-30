@@ -8,11 +8,11 @@ from psycopg import AsyncConnection, AsyncCursor, sql
 from pydantic import BaseModel
 
 from pymarten.errors import CompactingTooEarlyError, OpenSkipError, StreamId
-from pymarten.events.base import shard_name
 from pymarten.events.context import EventStoreContext
 from pymarten.events.late_events import LateEventLog
 from pymarten.events.model import Event
 from pymarten.events.projections import AggregateSource
+from pymarten.events.shards import name_of_shard, range_of
 
 
 @dataclass(frozen=True, slots=True)
@@ -57,7 +57,7 @@ async def check_progress(
         if skip is not None:
             raise OpenSkipError(last.stream_id, skip.sequences, skip.starting_sequence, skip.ending_sequence)
     names = [
-        shard_name(projection, context.partition_of(last.tenant_id))
+        name_of_shard(projection, context.partition_of(last.tenant_id), range_of(projection, last.stream_id))
         for projection in context.projections.asynchronous
         # This one can start from the snapshot.
         if not (

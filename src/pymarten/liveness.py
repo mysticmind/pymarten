@@ -16,7 +16,7 @@ from typing import Any, Self, override
 from weakref import WeakSet
 
 import psycopg
-from psycopg import AsyncConnection
+from psycopg import AsyncConnection, IsolationLevel
 from psycopg.conninfo import conninfo_to_dict, make_conninfo
 from psycopg_pool import AsyncConnectionPool, PoolClosed
 
@@ -48,6 +48,8 @@ class OwnConnection(AsyncConnection[Any]):
     @classmethod
     async def connect(cls, conninfo: str = "", **settings: Any) -> Self:
         connection = await super().connect(conninfo, **settings)
+        # As in .NET, whatever the database defaults to. Two appends to one stream would fail with a stricter one.
+        await connection.set_isolation_level(IsolationLevel.READ_COMMITTED)
         # The server has said how it writes them, so this usually takes no question.
         given = {name: connection.info.parameter_status(name) or style for name, style in _STYLES.items()}
         if wrong := [name for name, style in _STYLES.items() if not given[name].startswith(style)]:

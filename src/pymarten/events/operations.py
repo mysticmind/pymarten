@@ -2,14 +2,14 @@
 
 import re
 from collections.abc import AsyncGenerator, Awaitable, Callable, Iterable, Sequence
-from contextlib import AbstractAsyncContextManager, asynccontextmanager
+from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from copy import deepcopy
 from dataclasses import replace
 from datetime import datetime
 from functools import partial
 from itertools import groupby
-from typing import TYPE_CHECKING, Any, LiteralString, overload
+from typing import TYPE_CHECKING, Any, LiteralString, NoReturn, overload
 from uuid import UUID, uuid7
 
 from psycopg import AsyncConnection, AsyncCursor, sql
@@ -51,22 +51,30 @@ from pymarten.events.deciders import Decide, events_of
 from pymarten.events.document_events import DocumentEvents, find_events, slice_index_of
 from pymarten.events.key_lookup import FoundStream, KeyLookup, open_lookups
 from pymarten.events.model import Event, NewEvent, PendingAppend, PendingStream, StreamState
-from pymarten.events.notifications import notify_appended
+from pymarten.events.notifications import appended_notice, notify_appended
 from pymarten.events.projections import AggregateSource, IdentityAccess, MultiStreamProjection, ProjectionLifecycle
 from pymarten.events.query import EventQuery, StreamQuery
 from pymarten.events.rewriting import EventChange, write_change
 from pymarten.events.runner import find_deleted, fold_onto, open_tables, version_of
 from pymarten.events.stepping import AggregateStep, step_through
-from pymarten.events.tag_storage import NEVER, BoundaryRead, Captured, TagStore, VersionKey, hstore_text
+from pymarten.events.tag_storage import (
+    NEVER,
+    BoundaryRead,
+    Captured,
+    TagStore,
+    VersionKey,
+    hstore_text,
+    is_refusal,
+)
 from pymarten.events.tags import Tag, TagQuery, text_of
 from pymarten.events.write_cache import AggregateKey, CachedAggregate
 from pymarten.listeners import ChangeLog
 from pymarten.naming import aggregate_alias, type_alias
 from pymarten.options import DEFAULT_TENANT, StreamIdentity, TagStorage
+from pymarten.pipelines import send_together
 from pymarten.retries import repeatable
 from pymarten.schema.tags import HSTORE_PARAMETER
 from pymarten.schema.validation import APPEND_FUNCTION
-from pymarten.statements import WatchedConnection
 from pymarten.telemetry import measure_fetch
 
 # Raised by the append function itself.
@@ -1296,18 +1304,26 @@ class EventStore(QueryEventStore):
             for projection in self._context.projections.inline:
                 await open_tables(self._reader.storage, projection)
 
-    async def flush(self, connection: AsyncConnection[Any], drawn: list[int]) -> list[Event[Any]]:
+    async def flush(
+        self, connection: AsyncConnection[Any], drawn: list[int], *, may_commit: bool = False
+    ) -> list[Event[Any]]:
         """Archive streams and write the pending events in the caller's transaction. Returns the events as stored.
 
         The sequence numbers they take are added to `drawn` as they are known, because the caller needs them most when
         this fails halfway.
+
+        With `may_commit`, nothing comes after this in the transaction, which is then ended together with the last
+        statements if that is safe. See `is_committed`.
         """
+        commit = may_commit and self._is_decided_by_database()
         async with connection.cursor() as cursor:
             await self._lock_all(cursor)
             await self._write_changes(cursor)
             await self._write_archiving(cursor)
             if self._can_check_at_once():
-                appended = await self._append_and_check(cursor, drawn)
+                appended = await self._append_and_check(cursor, drawn, commit=commit)
+            elif commit and not self._has_tags:
+                await self._append_together(cursor, self._pending, appended := [], drawn, commit=True)
             else:
                 appended = await self._append_all(cursor, drawn)
                 await self._write_tags(cursor, appended)
@@ -1366,13 +1382,21 @@ class EventStore(QueryEventStore):
             self._take(stream, result, appended, drawn)
 
     async def _append_together(
-        self, cursor: AsyncCursor[Any], streams: list[PendingStream], appended: list[Event[Any]], drawn: list[int]
+        self,
+        cursor: AsyncCursor[Any],
+        streams: list[PendingStream],
+        appended: list[Event[Any]],
+        drawn: list[int],
+        *,
+        commit: bool = False,
     ) -> None:
         """Send all appends before waiting for the first answer."""
+        self._context.check_can_append()
         # What cannot be written has to fail before any sequence number is taken.
         statements = [self._append_statement(cursor, stream) for stream in streams]
-        cursors, failure = await _send_together(cursor.connection, statements)
-        for stream, each in zip(streams, cursors, strict=True):
+        last = [appended_notice()] if commit and self._context.options.notify_daemons else []
+        cursors, failure = await send_together(cursor.connection, [*statements, *last], commit=commit)
+        for stream, each in zip(streams, cursors, strict=False):
             if failure is not None and each.pgresult is None:  # The first without an answer is the one that failed.
                 if isinstance(failure, DatabaseError) and (translated := _translate(failure, stream, self._tenant_id)):
                     raise translated from failure
@@ -1382,26 +1406,45 @@ class EventStore(QueryEventStore):
         if failure is not None:
             raise failure
 
+    @property
+    def _has_tags(self) -> bool:
+        return bool(self._captured or any(event.tags for stream in self._pending for event in stream.events))
+
+    def _is_decided_by_database(self) -> bool:
+        """Whether all that is pending are appends that only the database can refuse, and not we by its answers."""
+        options = self._context.options
+        others = (self._changes, self._compactions, self._archiving, self._doomed, self._reads, self._assignments)
+        return (
+            bool(self._pending)
+            and all(stream.events for stream in self._pending)
+            and not any(others)
+            and not self._has_handed_over
+            and not self._context.projections.natural_keys
+            and (not self._context.schema.partitioned or options.has_strict_stream_ids)
+            and (not options.mandatory_stream_types or all(stream.aggregate_type for stream in self._pending))
+        )
+
     def _can_check_at_once(self) -> bool:
         """Whether the checks of tags can be sent together with the append, because nothing has to happen in between."""
         if len(self._pending) != 1 or not (events := self._pending[0].events):
             return False
         return (
-            bool(self._captured or any(event.tags for event in events))
+            self._has_tags
             and not any(self._tags.has_surplus(event.tags) for event in events)
             and not self._context.projections.natural_keys
             and (not self._context.schema.partitioned or self._context.options.has_strict_stream_ids)
         )
 
-    async def _append_and_check(self, cursor: AsyncCursor[Any], drawn: list[int]) -> list[Event[Any]]:
+    async def _append_and_check(self, cursor: AsyncCursor[Any], drawn: list[int], *, commit: bool) -> list[Event[Any]]:
         """Append to one stream and check the tags, in the same order as otherwise, but without waiting in between."""
         self._context.check_can_append()
         [stream] = self._pending
         name_of = self._context.registry.alias_for
         moves = self._tags.moves_for((name_of(type(event.data)), event.tags) for event in stream.events)
-        keys, checks = self._tags.checks(self._captured, moves)
-        [append, *answers], failure = await _send_together(
-            cursor.connection, [self._append_statement(cursor, stream), *checks]
+        keys, checks = self._tags.checks(self._captured, moves, refuse=commit)
+        notice = [appended_notice()] if self._context.options.notify_daemons else []
+        [append, *answers], failure = await send_together(
+            cursor.connection, [self._append_statement(cursor, stream), *checks, *notice], commit=commit
         )
         if failure is not None and append.pgresult is None:
             if isinstance(failure, DatabaseError) and (translated := _translate(failure, stream, self._tenant_id)):
@@ -1410,11 +1453,17 @@ class EventStore(QueryEventStore):
         appended: list[Event[Any]] = []
         [[result]] = await append.fetchall()
         self._take(stream, result, appended, drawn)
+        checked = answers[: len(checks)]
         if failure is not None:
-            raise failure
-        if self._context.options.notify_daemons:
-            await notify_appended(cursor)
-        await self._finish_tags(cursor, appended, await self._tags.lost(keys, answers))
+            if not is_refusal(failure):
+                raise failure
+            # The transaction has failed, so look for the reason in a new one.
+            await cursor.connection.rollback()
+            first = next(key for key, answer in zip(keys, checked, strict=True) if answer.pgresult is None)
+            lost = await self._tags.find_lost(cursor, self._captured)
+            await self._refuse(cursor, lost if first in lost else [first, *lost], own=[])
+        if not commit:
+            await self._finish_tags(cursor, appended, await self._tags.lost(keys, checked))
         return appended
 
     def _take(self, stream: PendingStream, result: list[int], appended: list[Event[Any]], drawn: list[int]) -> None:
@@ -1445,10 +1494,7 @@ class EventStore(QueryEventStore):
         own = [event.sequence for event in appended]
         saves_events = bool(appended) or self._has_handed_over
         if lost:
-            known = self._captured[lost[0]]
-            # Whoever changed this has committed it, so it can be seen here.
-            found = await self._tags.find_conflict(cursor, known, lost, own)
-            raise TagConcurrencyError(known.query, known.last_sequence, *found)
+            await self._refuse(cursor, lost, own)
         for read in self._reads if saves_events else ():
             if await self._tags.has_lost_events(cursor, read, own):
                 raise TagConcurrencyError(read.query, read.last_sequence)
@@ -1458,6 +1504,12 @@ class EventStore(QueryEventStore):
         for tag, conditions in self._assignments:
             events, values = await self.query_all_raw_events().include_archived().where(*conditions).positions()
             await self._tags.assign(cursor, tag, events, values)
+
+    async def _refuse(self, cursor: AsyncCursor[Any], lost: list[VersionKey], own: list[int]) -> NoReturn:
+        known = self._captured[lost[0]]
+        # Whoever changed this has committed it, so it can be seen here.
+        found = await self._tags.find_conflict(cursor, known, lost, own)
+        raise TagConcurrencyError(known.query, known.last_sequence, *found)
 
     async def finish(self, connection: AsyncConnection[Any]) -> None:
         """Delete streams, once projections have seen what was appended."""
@@ -1545,6 +1597,16 @@ class EventStore(QueryEventStore):
     def is_pending(self) -> bool:
         own = self._pending or self._archiving or self._doomed or self._changes or self._assignments
         return bool(own or self._has_handed_over)
+
+    @property
+    def has_work(self) -> bool:
+        """Whether `flush` or `finish` has anything to do."""
+        return self.is_pending or bool(self._compactions)
+
+    @property
+    def only_appends(self) -> bool:
+        """Whether `finish` has nothing to do."""
+        return not self._doomed
 
     @property
     def has_appends(self) -> bool:
@@ -1659,34 +1721,6 @@ class EventStore(QueryEventStore):
     def _headers(self, event: NewEvent[Any]) -> str | None:
         headers = {**self._metadata.headers, **event.headers}
         return self._context.serializer.dumps(headers) if headers else None
-
-
-def _pipeline_of(connection: AsyncConnection[Any]) -> AbstractAsyncContextManager[object]:
-    """A pipeline that also begins the transaction if there is none. psycopg would wait for that."""
-    if isinstance(connection, WatchedConnection) and connection.can_begin:
-        return connection.beginning()
-    return connection.pipeline()
-
-
-async def _send_together(
-    connection: AsyncConnection[Any], statements: Sequence[tuple[bytes, dict[str, Any]]]
-) -> tuple[list[AsyncCursor[Any]], BaseException | None]:
-    """Send statements before waiting for the first answer. Returns a cursor for each, and what went wrong.
-
-    The first cursor without a result is then the one that failed, and those before it have their answers.
-    """
-    cursors = [connection.cursor() for _ in statements]
-    failure: BaseException | None = None
-    try:
-        async with _pipeline_of(connection):
-            try:
-                for each, statement in zip(cursors, statements, strict=True):
-                    await each.execute(*statement)
-            except DatabaseError as error:
-                failure = error  # The end of the pipeline still brings the answers from before.
-    except BaseException as error:
-        failure = failure if failure is not None and isinstance(error, DatabaseError) else error
-    return cursors, failure
 
 
 def _translate(error: DatabaseError, stream: PendingStream, tenant: str) -> Exception | None:

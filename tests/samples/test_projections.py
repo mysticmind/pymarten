@@ -748,6 +748,14 @@ async def test_daemon(dsn: str, options: StoreOptions) -> None:
         # endregion
 
 
+def test_shard_count(options: StoreOptions) -> None:
+    store = DocumentStore("dbname=shop", options)
+    # region sample_shard_count
+    store.projections.snapshot(Trip, SnapshotLifecycle.ASYNC, shard_count=4)
+    # endregion
+    assert [each.shard_count for each in store.projections.asynchronous if not isinstance(each, Subscription)] == [4]
+
+
 def test_daemon_options(options: StoreOptions) -> None:
     # region sample_daemon_options
     daemon_options = DaemonOptions(

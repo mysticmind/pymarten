@@ -39,7 +39,6 @@ from pymarten.documents.query import Reader, TenantScope
 from pymarten.documents.storage import DocumentStorage
 from pymarten.documents.tracking import Tracking
 from pymarten.errors import ConfigurationError, DefaultTenantError, SchemaMismatchError, StreamId, WrongDatabaseError
-from pymarten.events.base import shard_name
 from pymarten.events.boundaries import EventBoundary
 from pymarten.events.bulk import BulkEvents, NewStream
 from pymarten.events.context import EventStoreContext, find_tag_types
@@ -74,6 +73,7 @@ from pymarten.events.progress import (
 from pymarten.events.projections import ProjectionLifecycle, ProjectionRegistry
 from pymarten.events.registry import EventRegistry
 from pymarten.events.rewriting import Rewrite, RewriteCursor, RewriteProgress
+from pymarten.events.shards import shard_names
 from pymarten.events.subscriptions import DeadLetterEvent
 from pymarten.events.tag_storage import TagPage, TagStore
 from pymarten.events.tags import TagQuery
@@ -873,7 +873,9 @@ class DocumentStore:
         partition = context.partition_of(position.tenant_id) if position.tenant_id is not None else None
         if partition is None and self.options.partition_events_by_tenant:
             raise ConfigurationError("the position needs a tenant, because each has an event sequence of its own")
-        names = {shard_name(context.projections.find_async(each), partition): None for each in projections}
+        names = dict.fromkeys(
+            name for each in projections for name in shard_names(context.projections.find_async(each), partition)
+        )
         return await wait_for_position(
             context, position, names, timeout, lambda: {name: state for name, (state, _) in self._states().items()}
         )
@@ -881,7 +883,8 @@ class DocumentStore:
     async def projection_statuses(self) -> list[ProjectionStatus]:
         """What the daemons of this process do with each registered projection. This starts none.
 
-        With `StoreOptions.partition_events_by_tenant`, there is one entry for each projection and tenant.
+        With `StoreOptions.partition_events_by_tenant`, there is one entry for each projection and tenant. With a
+        `shard_count`, there is one for each shard.
         """
         context, _, _ = self._require_open()
         progress = {row.name: row.sequence for row in await read_progress(context)}
@@ -904,7 +907,7 @@ class DocumentStore:
             )
             for lifecycle, projection in context.projections.stored
             for tenant, head in heads.items()
-            for name in [shard_name(projection, tenant)]
+            for name in shard_names(projection, tenant)
             for state, error in [states.get(name, (ShardState.UNKNOWN, None))]
         ]
 

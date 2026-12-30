@@ -145,6 +145,13 @@ class SessionConnection:
             await self._recover()
 
     @property
+    def can_commit_early(self) -> bool:
+        """Whether the last statements of a save can end the transaction, because all of it is that of the session."""
+        if (held := self._state.held) is None or self.is_nested or self._access:
+            return False
+        return isinstance(held.connection, WatchedConnection)
+
+    @property
     def can_repeat(self) -> bool:
         """Whether something that failed can be tried again, because it is not part of a longer transaction."""
         return not (self._state.held or self._state.batching or self._keeps or self.is_nested)

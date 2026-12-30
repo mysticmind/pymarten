@@ -60,6 +60,20 @@ class WrongDatabaseError(MartenError):
         self.database = database
 
 
+class ShardCountError(ConfigurationError):
+    """The documents of a projection were built with another `shard_count`."""
+
+
+class RebuildIncompleteError(MartenError):
+    """A rebuild by .NET Marten has not finished, so some documents have events that others lack."""
+
+    def __init__(self, name: str) -> None:
+        super().__init__(
+            f"a rebuild of {name} was started by .NET Marten and has not finished, so its documents are incomplete."
+            " Let .NET resume it, or rebuild the projection here"
+        )
+
+
 class SchemaMismatchError(MartenError):
     """The database does not have the schema these store options need."""
 

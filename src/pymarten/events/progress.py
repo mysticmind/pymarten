@@ -23,11 +23,13 @@ from pymarten.errors import (
     SerializationError,
     UnknownEventTypeError,
 )
-from pymarten.events.base import Versioned, parse_shard_name, shard_name
+from pymarten.events.base import Versioned, parse_shard_name
 from pymarten.events.context import EventStoreContext
 from pymarten.events.high_water import INTERNAL
 from pymarten.events.model import blamed_event
 from pymarten.events.projections import ProjectionLifecycle
+from pymarten.events.shard_layout import REPORTED
+from pymarten.events.shards import shard_names
 from pymarten.schema.tenants import registered_tenants
 
 _POLLING = 0.1
@@ -175,8 +177,8 @@ class ProjectionWait:
 
 async def read_progress(context: EventStoreContext) -> list[ProjectionProgress]:
     await context.prepare()
-    query = sql.SQL("select * from {} where not name = any(%s) order by name").format(
-        context.table("mt_event_progression")
+    query = sql.SQL("select * from {} where not name = any(%s) and {} order by name").format(
+        context.table("mt_event_progression"), REPORTED
     )
     async with context.connect() as connection, connection.cursor(row_factory=dict_row) as cursor:
         await cursor.execute(query, (INTERNAL,))
@@ -209,8 +211,8 @@ async def correct_progress(context: EventStoreContext) -> list[str]:
     corrected = []
     async with context.connect() as connection:
         # Daemons must not go on meanwhile, or what they have just noted would look wrong.
-        query = sql.SQL("select name, last_seq_id from {} where not name = any(%s) order by name for update")
-        rows = await (await connection.execute(query.format(table), (INTERNAL,))).fetchall()
+        query = sql.SQL("select name, last_seq_id from {} where not name = any(%s) and {} order by name for update")
+        rows = await (await connection.execute(query.format(table, REPORTED), (INTERNAL,))).fetchall()
         for tenant in await partitions(context, connection):
             last = await last_issued(context, connection, tenant)
             is_partitioned = context.options.partition_events_by_tenant
@@ -253,11 +255,12 @@ async def wait_for_all(
         async with asyncio.timeout(limit.total_seconds()):
             async with context.connect() as connection:
                 targets = {
-                    shard_name(projection, tenant): last
+                    name: last
                     for tenant in await partitions(context, connection)
                     if wanted is None or tenant in wanted
                     for last in [await last_event(context, connection, tenant)]
                     for projection in projections
+                    for name in shard_names(projection, tenant)
                 }
             while True:
                 progress = {row.name: row.sequence for row in await read_progress(context)}

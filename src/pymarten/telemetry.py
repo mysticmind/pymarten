@@ -117,11 +117,12 @@ class ShardTelemetry:
 
     name: str
     database: str
+    shard_key: str = "All"
     parked: int | None = field(default=None, init=False)
 
     @property
     def _prefix(self) -> str:
-        return f"marten.{self.name.lower()}.all"
+        return f"marten.{self.name.lower()}.{self.shard_key.lower()}"
 
     @property
     def _tags(self) -> dict[str, str]:

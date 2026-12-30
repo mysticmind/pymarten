@@ -812,6 +812,9 @@ row has not changed, and both use the same advisory locks to divide the work. Th
   the lag is measured once, after it. Counters of your own belong into a `SessionListener`.
 - What is known about skipped events is deleted when they are repeated, in a rebuild or by rewinding a subscription.
   Rewinding in .NET also deletes it for the event before the first one that is repeated. PyMarten keeps that.
+- With `shard_count`, shards have the names, slices and locks of .NET, and `Name:All` is fenced off in the same way. A
+  rebuild is still one transaction that reads the events once, and then sets all shards to the same position. .NET
+  replays each shard by itself. A daemon with the old number notices a rebuild when it next applies events.
 - A composite projection is one shard. Its parts record the same progress, as in .NET. PyMarten refuses to run one whose
   parts have not applied the same events, such as after adding a part, because it would repeat or miss events. Rebuild it.
 - Later stages can also query what earlier ones wrote. In .NET they only receive `Updated` and `ProjectionDeleted`.

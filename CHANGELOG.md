@@ -12,8 +12,28 @@ can change from one version to the next.
   newer. With `TagStorage.HSTORE`, the index of the tags gets another setting, which makes finding new events faster.
   Nothing is built again. .NET Marten 10.7 would put both back if it updates the schema, so update both sides together.
 
+### Faster
+
+- Most saves take one trip to the database instead of two: the end of the transaction is sent together with the last
+  statements. PostgreSQL skips it if one of them fails. That is the case for appending events, for decisions by stream
+  or by tags, for storing and deleting documents without optimistic concurrency, and for inline snapshots. A save that
+  can still be refused by PyMarten, or that somebody else takes part in, ends its transaction separately as before.
+
+### Fixed
+
+- Appending to one stream from several places at once failed with `ConcurrencyError` if the database has
+  `default_transaction_isolation` set to more than `read committed`. Transactions of
+  sessions and projections no longer depend on that setting.
+
+- When a daemon in mode `HOT_COLD` has stopped, others can take over at once. Before, that could take a moment longer,
+  until PostgreSQL noticed that its connection was closed.
+
 ### New
 
+- `shard_count` lets several processes share the work of one async projection. Each shard has its share of the streams.
+  Daemons of .NET Marten 10.8 can take part. See [Several shards](https://mysticmind.github.io/pymarten/events/projections/async-daemon#several-shards).
+- A daemon refuses to run a projection while a rebuild by identity of .NET Marten 10.8 is unfinished, with
+  `RebuildIncompleteError`. Otherwise it would apply events twice.
 - Patches can change what is under a dictionary key that contains a dot, such as `"north.east"`.
 
 ## 0.1.0a5 (2026-12-30)

@@ -134,8 +134,7 @@ async def test_simple_work_takes_few_trips(marten_databases: MartenDatabases, wa
             await work()
             return len(waits)
 
-        # The other trip is the commit.
-        assert [await count(work) for work in (store_it, append, load, fetch)] == [2, 2, 1, 1]
+        assert [await count(work) for work in (store_it, append, load, fetch)] == [1, 1, 1, 1]
 
 
 async def test_a_connection_is_as_before_after_errors(marten_databases: MartenDatabases) -> None:
@@ -299,7 +298,7 @@ def rename(name: str, person: Person | None) -> Named | None:
     return Named(name=name) if person is not None and person.name != name else None
 
 
-async def test_a_command_takes_three_trips(marten_databases: MartenDatabases, waits: list[int]) -> None:
+async def test_a_command_takes_two_trips(marten_databases: MartenDatabases, waits: list[int]) -> None:
     async with opened(marten_databases) as store:
         stream = uuid4()
         async with store.lightweight_session() as session:
@@ -308,7 +307,7 @@ async def test_a_command_takes_three_trips(marten_databases: MartenDatabases, wa
         await store.decide(Person, stream, rename, "Bob")
         waits.clear()
         result = await store.decide(Person, stream, rename, "Carol")
-        assert len(waits) == 3  # What it is based on, the new event, and the commit.
+        assert len(waits) == 2  # What it is based on, and the new event with the commit.
         assert result.current_version == 3
 
 
@@ -328,7 +327,7 @@ async def test_a_command_by_tags_takes_few_trips(marten_databases: MartenDatabas
             await store.decide_by_tags(Counter, TagQuery(room), add_one, room)
         waits.clear()
         await store.decide_by_tags(Counter, TagQuery(room), add_one, room)
-        assert len(waits) == 3  # What it is based on, the new event with the checks of its tags, and the commit.
+        assert len(waits) == 2  # What it is based on, and the new event with the checks of its tags and the commit.
         waits.clear()
         async with store.query_session() as session:
             events = await session.events.query_by_tags(TagQuery(room))

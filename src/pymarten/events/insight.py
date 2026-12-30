@@ -9,10 +9,10 @@ from psycopg.rows import dict_row
 from pydantic import BaseModel
 
 from pymarten.errors import StreamId
-from pymarten.events.base import shard_name
 from pymarten.events.context import EventStoreContext
 from pymarten.events.progress import last_issued
 from pymarten.events.projections import AggregateSource, IdentityAccess, ProjectionLifecycle, Runnable, members_of
+from pymarten.events.shards import shard_names
 from pymarten.events.subscriptions import Subscription
 from pymarten.events.tags import TagType
 from pymarten.metadata import EVENT_METADATA
@@ -55,10 +55,12 @@ class ProjectionUsage:
     version: int
     lifecycle: ProjectionLifecycle
     shard_name: str | None
-    """The name of its progress, if it is async."""
+    """The name of its progress, if it is async and not split into several shards."""
     publishes: Sequence[type[BaseModel]]
     """The types of the documents that it is known to write."""
     is_subscription: bool = False
+    shard_names: Sequence[str] = ()
+    """The names of the progress of all its shards, if it is async."""
     identity_access: IdentityAccess | None = None
     """How the events of one document can be found again, if the projection builds documents from groups of events."""
 
@@ -160,11 +162,13 @@ def _describe(lifecycle: ProjectionLifecycle, projection: Runnable | Subscriptio
     publishes: list[type[Any]] = []
     if not isinstance(projection, Subscription):
         publishes = [model for member in members_of(projection) for model in member.teardown_documents()]
+    names = shard_names(projection) if lifecycle is ProjectionLifecycle.ASYNC else []
     return ProjectionUsage(
         name=projection.name,
         version=projection.version,
         lifecycle=lifecycle,
-        shard_name=shard_name(projection) if lifecycle is ProjectionLifecycle.ASYNC else None,
+        shard_name=names[0] if len(names) == 1 else None,
+        shard_names=names,
         publishes=publishes,
         is_subscription=isinstance(projection, Subscription),
         identity_access=projection.identity_access if isinstance(projection, AggregateSource) else None,

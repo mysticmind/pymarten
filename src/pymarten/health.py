@@ -22,8 +22,8 @@ from enum import Enum
 from itertools import groupby, product
 from typing import TYPE_CHECKING, override
 
-from pymarten.events.base import shard_name
 from pymarten.events.high_water import HIGH_WATER_MARK
+from pymarten.events.shards import shard_names
 from pymarten.events.subscriptions import Subscription
 
 if TYPE_CHECKING:
@@ -123,8 +123,12 @@ class ProjectionLagCheck(HealthCheck):
             return HealthReport(HealthStatus.HEALTHY, "no daemon has run yet")
         late = []
         projections = [each for each in self._store.projections.asynchronous if not isinstance(each, Subscription)]
-        for projection, (tenant, mark) in product(projections, marks.items()):
-            name = shard_name(projection, tenant)
+        shards = [
+            (name, mark)
+            for projection, (tenant, mark) in product(projections, marks.items())
+            for name in shard_names(projection, tenant)
+        ]
+        for name, mark in shards:
             sequence = progress.get(name, 0)
             if sequence > mark - self._max_event_lag:
                 self._stopwatch.reset(name)
