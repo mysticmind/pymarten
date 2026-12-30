@@ -3,17 +3,24 @@
 What has changed for users of PyMarten. [Versions and Changes](https://mysticmind.github.io/pymarten/versions) says what
 can change from one version to the next.
 
-## Unreleased
+## 0.1.0a5 (2026-12-30)
+
+### Faster
+
+- Decisions by tags take three trips to the database instead of seven. In our benchmark, with the database on the same
+  machine, that makes them about 1.25 times as fast. Other saves of events with tags for one stream take two trips
+  instead of three.
+- Finding events by tag is about 1.3 times as fast. It takes one trip instead of two.
+- Reading events no longer parses their JSON twice.
+- Rebuilds are about 1.6 times as fast. The daemon no longer copies events that only one projection gets, and a rebuild
+  loads 2000 at once instead of 500, or four times the `batch_size` that you have set for the daemon.
+
+### New
 
 - PyPI shows the provenance of the files: a signed statement that they were built from this repository.
-- Decisions by tags take three trips to the database instead of seven, and other saves of
-  events with tags for one stream take two instead of three.
-- Reading events no longer parses their JSON twice, and reading them by tags takes one trip instead of two.
-- Rebuilds are about 1.6 times as fast in our benchmark. The daemon no longer copies events that only one projection
-  gets, and a rebuild loads 2000 at once instead of 500, or four times the `batch_size` that you have set for the daemon.
+- A page about [performance](https://mysticmind.github.io/pymarten/performance), next to .NET Marten and `eventsourcing`.
 - A page for those who [come from MongoDB](https://mysticmind.github.io/pymarten/coming-from-mongodb), and one about
   [JSONB](https://mysticmind.github.io/pymarten/documents/jsonb), on which everything is built.
-- A page about [performance](https://mysticmind.github.io/pymarten/performance), next to .NET Marten and `eventsourcing`.
 
 ## 0.1.0a4 (2026-12-30)
 

@@ -93,7 +93,7 @@ How many events the [daemon](/events/projections/async-daemon) applies in a rebu
 ## How it was measured
 
 - **Machine:** a virtual machine with 4 cores of an AMD Ryzen 7 255 and a virtual disk. The client and the database share it.
-- **Versions:** Marten 10.7.0 on .NET 10, PyMarten after 0.1.0a4 on Python 3.14, `eventsourcing` 10.0.0b5 (a beta) with `eventsourcing-umadb` 0.5.0b13 (also a beta), PostgreSQL 18.7, and the UmaDB image of 2026-12-12. Measured on 2026-12-30.
+- **Versions:** Marten 10.7.0 on .NET 10, PyMarten 0.1.0a5 on Python 3.14, `eventsourcing` 10.0.0b5 (a beta) with `eventsourcing-umadb` 0.5.0b13 (also a beta), PostgreSQL 18.7, and the UmaDB image of 2026-12-12. Measured on 2026-12-30.
 - **Data:** 1,000 trips with 20 small events each, in a new database on disk. PostgreSQL ran `vacuum analyze` before the measurements, which it otherwise does by itself after a while. Without it, finding events by tag was several times slower.
 - **Time:** two seconds for each number after a warm-up, in three rounds. The tables show the medians. The rounds were within about a tenth of each other, except for reading all events with .NET Marten, which varied by half. Rebuilds were repeated three times in one run.
 - **Commands:** load 20 or more events, build the state, decide, and append one event, unless somebody else was faster.

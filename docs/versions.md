@@ -17,7 +17,7 @@ So until there is a `1.0`, stay within one minor version:
 dependencies = ["pymarten>=0.1.0,<0.2"]
 ```
 
-With an alpha, name the exact version, such as `pymarten==0.1.0a4`.
+With an alpha, name the exact version, such as `pymarten==0.1.0a5`.
 
 ## The public API
 
