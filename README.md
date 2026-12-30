@@ -143,15 +143,16 @@ Python library [eventsourcing](https://github.com/pyeventsourcing/eventsourcing)
 
 | In a second | .NET Marten | PyMarten | ES + PG | ES + UmaDB |
 |---|---:|---:|---:|---:|
-| Append 1 event | **533** | 482 | 493 | 415 |
-| Append 1 event, 10 at once | **2,920** | 1,550 | 530 | 2,130 |
-| Find 20 events by tag | **2,060** | 1,550 | 1,820 | 1,990 |
-| Load, decide, append | 357 | 289 | **459** | 320 |
-| Load, decide, append, 10 at once | 1,670 | 760 | 768 | **1,780** |
+| Append 1 event | **535** | 531 | 484 | 414 |
+| Append 1 event, 10 at once | **2,870** | 1,870 | 538 | 2,100 |
+| Find 20 events by tag | 2,080 | **2,120** | 1,820 | 1,990 |
+| Load, decide, append | 353 | 359 | **459** | 319 |
+| Load, decide, append, 10 at once | 1,660 | 904 | 777 | **1,770** |
 
-.NET Marten is faster than PyMarten, most of all with many tasks at once. `eventsourcing` is measured in a
-beta version, and UmaDB stores events only. The page [Performance](https://mysticmind.github.io/pymarten/performance)
-has the other tables, the processor time, and how it was measured.
+With one task at a time, PyMarten is about as fast as .NET Marten here. With many at once, .NET Marten is ahead, because
+one Python process uses one core. `eventsourcing` is measured in a beta version, and UmaDB stores events only. The page
+[Performance](https://mysticmind.github.io/pymarten/performance) has the other tables, the processor time, and how it
+was measured.
 
 ## Documentation
 
