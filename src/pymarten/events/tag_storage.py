@@ -17,7 +17,7 @@ from pymarten.errors import ConfigurationError, StreamId
 from pymarten.events.context import EventStoreContext
 from pymarten.events.model import Event
 from pymarten.events.tags import Tag, TagCondition, TagQuery, TagType, text_of
-from pymarten.options import TagStorage
+from pymarten.options import DEFAULT_TENANT, TagStorage
 
 
 @dataclass(frozen=True, slots=True)
@@ -79,7 +79,9 @@ class TagStore:
 
     def __init__(self, context: EventStoreContext, tenant_id: str) -> None:
         self._context = context
-        self._tenant = tenant_id
+        # Events without tenants are the same ones for every session, whichever tenant its documents belong to. So their
+        # tags have one version, which Marten 10.8 keeps in the same place (GH-6485).
+        self._tenant = tenant_id if context.conjoined else DEFAULT_TENANT
         self._hstore = context.options.tag_storage is TagStorage.HSTORE
         self._versions = context.table("mt_dcb_tag_version")
         sequence = f"{context.options.schema_of_events}.mt_dcb_tag_version_sequence"

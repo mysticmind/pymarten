@@ -9,7 +9,7 @@ from uuid import UUID, uuid4
 
 import psycopg
 import pytest
-from psycopg import AsyncConnection, sql
+from psycopg import AsyncConnection, AsyncPipeline, sql
 from psycopg.pq import TransactionStatus
 from psycopg.waiting import Wait
 from pydantic import BaseModel
@@ -67,13 +67,16 @@ async def opened(databases: MartenDatabases, **settings: Any) -> AsyncGenerator[
 
 @pytest.fixture
 def waits(monkeypatch: pytest.MonkeyPatch) -> list[int]:
-    """Gets an item for every trip to the database."""
+    """Gets an item for every trip to the database, however fast the answer arrives.
+
+    In a pipeline, a trip is what asks for the answers: a sync, or the results of a cursor before that.
+    """
     seen: list[int] = []
-    send = CheckedConnection.wait
+    send, sync, fetch = CheckedConnection.wait, AsyncPipeline._enqueue_sync, AsyncPipeline._fetch_gen
 
     async def wait(self: CheckedConnection, generator: Any, *args: Any, **settings: Any) -> Any:  # noqa: ANN401
         def counted() -> Any:  # noqa: ANN401
-            waited = False
+            waited = self._pipeline is not None
             try:
                 state = next(generator)
                 while True:
@@ -86,6 +89,17 @@ def waits(monkeypatch: pytest.MonkeyPatch) -> list[int]:
 
         return await send(self, counted(), *args, **settings)
 
+    def counted_sync(self: AsyncPipeline) -> None:
+        seen.append(1)
+        sync(self)
+
+    def counted_fetch(self: AsyncPipeline, *, flush: bool) -> Any:  # noqa: ANN401
+        if flush and self.result_queue and self.result_queue[-1] is not None:
+            seen.append(1)
+        return fetch(self, flush=flush)
+
+    monkeypatch.setattr(AsyncPipeline, "_enqueue_sync", counted_sync)
+    monkeypatch.setattr(AsyncPipeline, "_fetch_gen", counted_fetch)
     monkeypatch.setattr(CheckedConnection, "wait", wait)
     return seen
 

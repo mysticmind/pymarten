@@ -14,6 +14,12 @@ can change from one version to the next.
 - The daemon loads the next events while it applies those before, if a connection is free.
 - Commands read the version and the events of a stream in one trip, if the aggregate is built from its events each time.
 
+### Fixed
+
+- A decision by tags now notices the events of sessions that were opened for other tenants, if only the documents have
+  tenants and the events are shared. Before, both saves went through. Marten 10.8 has the same fix. Next to .NET Marten
+  10.7, a conflict between both languages can still be missed in this setup, unless the session has no tenant.
+
 ### Changed
 
 - If the server ends the connection while a single document is saved, the error is `psycopg.OperationalError`. It was

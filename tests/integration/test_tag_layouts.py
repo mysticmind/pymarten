@@ -481,3 +481,41 @@ async def test_compacting_and_archiving(conninfo: str, *, partitioned: bool) -> 
             session.events.append(archived, Enrolled(name="d"))
             with pytest.raises(ArchivedStreamError):
                 await session.save_changes()
+
+
+class Profile(BaseModel):
+    id: UUID
+
+
+@pytest.mark.parametrize("storage", TagStorage)
+@pytest.mark.parametrize("known", [True, False])
+@pytest.mark.parametrize("how", ["append", "assign", "bulk"])
+async def test_tenants_that_share_their_events(conninfo: str, storage: TagStorage, how: str, *, known: bool) -> None:
+    """If only documents have tenants, a boundary depends on what the sessions of all tenants save."""
+    store = open_store(conninfo, options(tag_storage=storage))
+    store.documents.register(Profile, tenancy=TenancyStyle.CONJOINED)
+    async with store:
+        student = StudentId(uuid4())
+        plain = await start(store, Enrolled(name="Bob"), tenant="two")
+        if known:
+            await start(store, NewEvent(Enrolled(name="Alice"), tags=[student]), tenant="three")
+        async with store.lightweight_session(tenant="one") as session:
+            boundary = await session.events.fetch_for_writing_by_tags(Load, TagQuery(student))
+            assert (boundary.aggregate.names if boundary.aggregate else []) == (["Alice"] if known else [])
+            async with store.lightweight_session(tenant="two") as other:
+                if how == "assign":
+                    e = fields(Event)
+                    other.events.assign_tag_where(student, e.stream_id == plain)
+                elif how == "append":
+                    other.events.start_stream(uuid4(), NewEvent(Enrolled(name="Carol"), tags=[student]))
+                await other.save_changes()
+            if how == "bulk":
+                new = NewStream(id=uuid4(), events=[NewEvent(Enrolled(name="Carol"), tags=[student])])
+                await store.bulk_insert_streams([new], tenant="two")
+            boundary.append(NewEvent(Enrolled(name="Dave"), tags=[student]))
+            with pytest.raises(TagConcurrencyError):
+                await session.save_changes()
+        async with store.lightweight_session(tenant="four") as session:
+            boundary = await session.events.fetch_for_writing_by_tags(Load, TagQuery(student))
+            boundary.append(NewEvent(Enrolled(name="Dave"), tags=[student]))
+            await session.save_changes()
