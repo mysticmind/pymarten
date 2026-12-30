@@ -6,6 +6,7 @@ can change from one version to the next.
 ## Unreleased
 
 - PyPI shows the provenance of the files: a signed statement that they were built from this repository.
+- A page for those who [come from MongoDB](https://mysticmind.github.io/pymarten/coming-from-mongodb).
 
 ## 0.1.0a4 (2026-12-30)
 

@@ -20,3 +20,17 @@
   --vp-c-brand-3: #2f6c9f;
   --vp-c-brand-soft: rgba(91, 155, 208, 0.18);
 }
+
+/* On a phone, long code wraps, so that all columns of a table fit on the screen. */
+@media (max-width: 640px) {
+  .vp-doc td,
+  .vp-doc th {
+    padding: 8px 10px;
+  }
+
+  .vp-doc td code {
+    padding: 2px 4px;
+    overflow-wrap: anywhere;
+    white-space: normal;
+  }
+}

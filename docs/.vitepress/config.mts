@@ -70,6 +70,7 @@ export default defineConfig({
           { text: 'Getting Started', link: '/getting-started' },
           { text: 'A Web Service with FastAPI', link: '/tutorials/fastapi' },
           { text: 'Coming from .NET Marten', link: '/coming-from-dotnet' },
+          { text: 'Coming from MongoDB', link: '/coming-from-mongodb' },
           { text: 'Sharing a Database with .NET', link: '/sharing-with-dotnet' },
           { text: 'Versions and Changes', link: '/versions' },
         ],
