@@ -150,25 +150,24 @@ Python library [eventsourcing](https://github.com/pyeventsourcing/eventsourcing)
 | Load, decide, append, 10 at once | 1,670 | 760 | 768 | **1,780** |
 
 .NET Marten is faster than PyMarten, most of all with many tasks at once. `eventsourcing` is measured in a
-beta version, and UmaDB stores events only. [Performance](docs/performance.md) has the other tables, the processor time,
-and how it was measured.
+beta version, and UmaDB stores events only. The page [Performance](https://mysticmind.github.io/pymarten/performance)
+has the other tables, the processor time, and how it was measured.
 
 ## Documentation
 
 Read it at [mysticmind.github.io/pymarten](https://mysticmind.github.io/pymarten/), with a search and the API reference.
-
-The guide is in [docs](docs/index.md). Its samples are tests in [tests/samples](tests/samples), so they work.
+The samples are tests in [tests/samples](tests/samples), so they work.
 
 | Part | What it is about |
 |---|---|
-| [Getting started](docs/getting-started.md) | The first steps |
-| [A web service with FastAPI](docs/tutorials/fastapi.md) | A complete [sample](examples/orders), with documents, events and tests |
-| [Document database](docs/documents/index.md) | [JSONB](docs/documents/jsonb.md), storing, [querying](docs/documents/querying/index.md) and indexing Pydantic models |
-| [Event store](docs/events/index.md) | [Deciders](docs/events/deciders.md), streams, [several streams at once](docs/events/dcb.md) |
-| [Projections](docs/events/projections/index.md) | Documents and tables from events, and the [daemon](docs/events/projections/async-daemon.md) |
-| [Multi-tenancy](docs/configuration/multitenancy.md) | Shared tables, partitions or databases |
-| [Schema](docs/schema/index.md) and [command line](docs/configuration/cli.md) | Deploying changes |
-| [Sharing a database with .NET](docs/sharing-with-dotnet.md) | What to look out for |
+| [Getting started](https://mysticmind.github.io/pymarten/getting-started) | The first steps |
+| [A web service with FastAPI](https://mysticmind.github.io/pymarten/tutorials/fastapi) | A complete [sample](examples/orders), with documents, events and tests |
+| [Document database](https://mysticmind.github.io/pymarten/documents/) | [JSONB](https://mysticmind.github.io/pymarten/documents/jsonb), storing, [querying](https://mysticmind.github.io/pymarten/documents/querying/) and indexing Pydantic models |
+| [Event store](https://mysticmind.github.io/pymarten/events/) | [Deciders](https://mysticmind.github.io/pymarten/events/deciders), streams, [several streams at once](https://mysticmind.github.io/pymarten/events/dcb) |
+| [Projections](https://mysticmind.github.io/pymarten/events/projections/) | Documents and tables from events, and the [daemon](https://mysticmind.github.io/pymarten/events/projections/async-daemon) |
+| [Multi-tenancy](https://mysticmind.github.io/pymarten/configuration/multitenancy) | Shared tables, partitions or databases |
+| [Schema](https://mysticmind.github.io/pymarten/schema/) and [command line](https://mysticmind.github.io/pymarten/configuration/cli) | Deploying changes |
+| [Sharing a database with .NET](https://mysticmind.github.io/pymarten/sharing-with-dotnet) | What to look out for |
 
 To run the website yourself:
 
