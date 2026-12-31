@@ -14,16 +14,7 @@ same tables and JSON as .NET Marten 10.8 (tested with its preview `10.8.0-alpha.
 [what can change](https://mysticmind.github.io/pymarten/versions) between versions, and
 [what has changed](https://github.com/mysticmind/pymarten/blob/main/CHANGELOG.md).
 
-Needs Python 3.14 and PostgreSQL.
-
-```sh
-uv init --python 3.14 my-app
-cd my-app
-uv add pymarten "psycopg[binary]"
-```
-
-In a project that you already have, only `uv add` is needed. If uv finds no solution, the project also allows older
-versions of Python: set `requires-python = ">=3.14"` in its `pyproject.toml`.
+Needs Python 3.14 and PostgreSQL. The [quick start](#quick-start) goes from an empty folder to a program that runs.
 
 ## Built on JSONB
 
@@ -42,8 +33,25 @@ There is no mapping to write, and a new field with a default needs no migration.
 
 ## Quick start
 
-Save this as `shop.py`, set `DATABASE_URL`, and run it. It creates its own tables, and updates them when you change
-the configuration.
+**1. Create a project**, with [uv](https://docs.astral.sh/uv/):
+
+```sh
+uv init --python 3.14 my-app
+cd my-app
+uv add pymarten "psycopg[binary]"
+```
+
+In a project that you already have, only `uv add` is needed. If uv finds no solution, the project also allows older
+versions of Python: set `requires-python = ">=3.14"` in its `pyproject.toml`.
+
+**2. Start a database** in another terminal, and leave it running. You can also use a PostgreSQL server that you have:
+
+```sh
+docker run --rm --name pymarten-db -e POSTGRES_PASSWORD=secret -p 5432:5432 postgres:18
+```
+
+**3. Save this as `shop.py`** in the folder `my-app`. It creates its own tables, and updates them when you change the
+configuration:
 
 ```python
 import asyncio
@@ -139,6 +147,35 @@ async def main() -> None:
 
 asyncio.run(main())
 ```
+
+**4. Run it** in the first terminal:
+
+```sh
+export DATABASE_URL=postgresql://postgres:secret@localhost:5432/postgres
+uv run shop.py
+```
+
+It prints the customer, the customers in Berlin, and the order after its two events:
+
+```text
+id=UUID('...') name='Alice' city='Berlin' joined=datetime.datetime(...) tags=['vip']
+[Customer(id=UUID('...'), name='Alice', city='Berlin', joined=datetime.datetime(...), tags=['vip'])]
+id=UUID('...') total=Decimal('99.50') carrier='DHL'
+```
+
+**5. Look into the database:**
+
+```sh
+docker exec pymarten-db psql -U postgres -c "select id, data from shop.mt_doc_customer"
+docker exec pymarten-db psql -U postgres -c "select version, type, data from shop.mt_events order by seq_id"
+```
+
+Next, in the [documentation](https://mysticmind.github.io/pymarten/):
+[Getting started](https://mysticmind.github.io/pymarten/getting-started) takes documents and events one at a time. Then
+read about [documents](https://mysticmind.github.io/pymarten/documents/) and
+[queries](https://mysticmind.github.io/pymarten/documents/querying/), the
+[event store](https://mysticmind.github.io/pymarten/events/), and
+[a web service with FastAPI](https://mysticmind.github.io/pymarten/tutorials/fastapi).
 
 ## Performance
 

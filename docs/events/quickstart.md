@@ -16,6 +16,8 @@ And a store that puts them together. The snapshot keeps the state as a document,
 
 snippet: sample_quickstart_main
 
+To run it, follow [Getting Started](/getting-started), which has the whole program in one piece.
+
 The rules are tested without a database:
 
 snippet: sample_quickstart_test
