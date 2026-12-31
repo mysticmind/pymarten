@@ -181,6 +181,14 @@ async def test_every_layout(conninfo: str, storage: TagStorage, tenancy: Tenancy
     assert (len(tables), len(types)) == ((0, 1) if storage is TagStorage.HSTORE else (2, 0))
 
 
+class Remark(BaseModel):
+    id: UUID
+    text: str
+
+
+@pytest.mark.compliance(
+    "DcbTagQueryAndConsistencyCompliance.a_query_session_batch_loads_a_document_beside_its_tag_reads",
+)
 @pytest.mark.baseline(
     f"{EVENTS}.dcb_tag_linq_where_tests.has_tag_composes_with_a_normal_event_predicate_in_one_where",
     f"{EVENTS}.dcb_tag_linq_where_tests.has_tag_works_in_hstore_storage_mode",
@@ -196,6 +204,10 @@ async def test_finding_and_building(conninfo: str, storage: TagStorage) -> None:
         await start(store, NewEvent(Enrolled(name="Alice"), tags=[alice, course]))
         await start(store, NewEvent(Graded(score=95), tags=[alice]))
         await start(store, NewEvent(Enrolled(name="Bob"), tags=[bob]))
+        remark = Remark(id=uuid4(), text="beside the tags")
+        async with store.lightweight_session() as session:
+            session.store(remark)
+            await session.save_changes()
         e = fields(Event)
         async with store.query_session() as query:
             found = query.events.query_all_raw_events()
@@ -204,11 +216,14 @@ async def test_finding_and_building(conninfo: str, storage: TagStorage) -> None:
             assert both.data == Enrolled(name="Alice")
             [graded] = await found.where(has_tag(alice), e.type_name == "graded").to_list()
             assert graded.data == Graded(score=95)
-            events, load, missing = await query.batch(
+            events, load, missing, known, unknown = await query.batch(
                 query.events.query_by_tags(TagQuery(alice)),
                 query.events.aggregate_by_tags(Load, TagQuery(alice, bob)),
                 query.events.aggregate_by_tags(Load, TagQuery(StudentId(uuid4()))),
+                query.load(Remark, remark.id),
+                query.load(Remark, uuid4()),
             )
+            assert (known, unknown) == (remark, None)
             assert [event.data for event in events] == [both.data, graded.data]
             assert events[0].stream_id != events[1].stream_id
             assert load == Load(names=["Alice", "Bob"])

@@ -3,6 +3,14 @@
 What has changed for users of PyMarten. [Versions and Changes](https://mysticmind.github.io/pymarten/versions) says what
 can change from one version to the next.
 
+## Unreleased
+
+### Fixed
+
+- `order_by` with a field that has one of several types, such as `Card | Cash`, says what to do instead. It failed with
+  an error of SQLAlchemy.
+- `ParkedIdentitiesCheck` says "1 document is parked", not "1 documents are parked".
+
 ## 0.1.0a7 (2026-12-31)
 
 ### Added

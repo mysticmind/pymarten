@@ -1,10 +1,15 @@
 # Getting Started
 
-Add PyMarten to your project:
+PyMarten needs Python 3.14 or newer. Start a project with [uv](https://docs.astral.sh/uv/), and add PyMarten:
 
 ```sh
+uv init --python 3.14 my-app
+cd my-app
 uv add pymarten "psycopg[binary]"
 ```
+
+In a project that you already have, only `uv add` is needed. If uv finds no solution, the project also allows older
+versions of Python: set `requires-python = ">=3.14"` in its `pyproject.toml`.
 
 You need a PostgreSQL database. For a try, let Docker run one:
 
@@ -18,6 +23,12 @@ export DATABASE_URL=postgresql://postgres:secret@localhost/postgres
 A document is a Pydantic model with an `id`. This is a whole program:
 
 snippet: @/tests/samples/quickstart_documents.py
+
+Save it as `app.py`, and run it in the terminal where you have set `DATABASE_URL`:
+
+```sh
+uv run app.py
+```
 
 - A `DocumentStore` is made once, for the lifetime of the application. It holds the connections and the configuration.
 - A session collects changes. `save_changes()` writes them in one transaction.

@@ -389,6 +389,56 @@ class Departments(MultiStreamProjection[Department]):
         return department
 
 
+class Dissolved(BaseModel):
+    department: str
+
+
+class Offices(MultiStreamProjection[Department]):
+    def __init__(self) -> None:
+        super().__init__()
+        self.identities(Hired, lambda event: event.departments)
+        self.identity(Dissolved, lambda event: event.department)
+
+    def evolve(self, department: Department | None, name: str, event: Event[Hired | Dissolved]) -> Department | None:
+        if isinstance(event.data, Dissolved):
+            return None
+        return Department(id=name, people=department.people + 1 if department else 1)
+
+
+@pytest.mark.compliance(
+    "MultiStreamProjectionCompliance.an_explicit_evolve_creates_the_document_again_after_a_delete_event_in_one_save_or_two",
+    "MultiStreamProjectionCompliance.an_explicit_evolve_still_deletes_when_the_delete_event_comes_last",
+    "MultiStreamProjectionCompliance.the_async_daemon_creates_the_document_again_after_a_delete_event_in_the_same_page",
+)
+@pytest.mark.parametrize("lifecycle", [ProjectionLifecycle.INLINE, ProjectionLifecycle.ASYNC])
+async def test_a_deleted_document_can_come_back(open_store: OpenStore, lifecycle: ProjectionLifecycle) -> None:
+    store = await open_store(lambda store: store.projections.add(Offices(), lifecycle))
+
+    def hired(name: str) -> Hired:
+        return Hired(departments=[name])
+
+    def gone(name: str) -> Dissolved:
+        return Dissolved(department=name)
+
+    await append(store, uuid4(), hired("once"), hired("once"), hired("twice"), hired("last"))
+    await append(store, uuid4(), gone("once"), hired("once"))
+    await append(store, uuid4(), gone("twice"))
+    if lifecycle is ProjectionLifecycle.INLINE:
+        assert await load(store, Department, "twice") is None
+    await append(store, uuid4(), hired("twice"), gone("last"), hired("last"), gone("last"))
+
+    async def check() -> None:
+        for name in ("once", "twice"):
+            assert await load(store, Department, name) == Department(id=name, people=1)
+        assert await load(store, Department, "last") is None
+
+    if lifecycle is ProjectionLifecycle.ASYNC:
+        await store.projection_daemon().catch_up()
+    await check()
+    await store.projection_daemon().rebuild(Offices)
+    await check()
+
+
 async def test_documents_of_many_streams_get_their_id(open_store: OpenStore) -> None:
     store = await open_store(lambda store: store.projections.add(Departments(), ProjectionLifecycle.INLINE))
     await append(store, uuid4(), Hired(departments=["Sales", "Support"]))

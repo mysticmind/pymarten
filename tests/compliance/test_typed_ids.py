@@ -12,6 +12,7 @@ from pydantic import BaseModel, RootModel
 
 from pymarten import (
     AutoCreate,
+    ConcurrencyError,
     ConfigurationError,
     DocumentStore,
     Event,
@@ -19,6 +20,7 @@ from pymarten import (
     Index,
     Int64,
     MultiStreamProjection,
+    ParkedOutcome,
     ProjectionLifecycle,
     SnapshotLifecycle,
     StoreOptions,
@@ -357,6 +359,15 @@ class KeyedPayment(_Payment):
         return cls(outstanding=event.data.amount)
 
 
+@pytest.mark.compliance(
+    "StrongTypedIdentityCompliance.fetch_for_exclusive_writing_by_the_strong_typed_id_itself",
+    "StrongTypedIdentityCompliance.fetch_for_writing_an_unknown_strong_typed_id_itself_yields_an_empty_handle",
+    "StrongTypedIdentityCompliance.fetch_for_writing_by_a_string_backed_strong_typed_id_itself",
+    "StrongTypedIdentityCompliance.fetch_for_writing_by_the_strong_typed_id_itself",
+    "StrongTypedIdentityCompliance.fetch_for_writing_by_the_strong_typed_id_itself_and_an_expected_version",
+    "StrongTypedIdentityCompliance.fetch_latest_on_an_inline_strong_typed_id_aggregate",
+    "StrongTypedIdentityCompliance.project_latest_on_an_inline_strong_typed_id_aggregate_stores_the_committed_state",
+)
 @aggregates(
     "live_aggregation_hydrates_the_strong_typed_id",
     "an_inline_snapshot_persists_and_reads_back_by_the_strong_typed_id",
@@ -373,8 +384,9 @@ class KeyedPayment(_Payment):
 )
 @pytest.mark.parametrize("lifecycle", [None, SnapshotLifecycle.INLINE, SnapshotLifecycle.ASYNC])
 @pytest.mark.parametrize("identity", StreamIdentity)
+@pytest.mark.parametrize("remembers", [False, True])
 async def test_aggregates(
-    marten_databases: MartenDatabases, identity: StreamIdentity, lifecycle: SnapshotLifecycle | None
+    marten_databases: MartenDatabases, identity: StreamIdentity, lifecycle: SnapshotLifecycle | None, *, remembers: bool
 ) -> None:
     options = StoreOptions(auto_create=AutoCreate.CREATE_ONLY, stream_identity=identity)
     guid = identity is StreamIdentity.GUID
@@ -395,6 +407,7 @@ async def test_aggregates(
             for number, stream_id in enumerate(streams):
                 expected = model(id=kind(stream_id), outstanding=Decimal(60 + number))
                 assert await session.events.fetch_latest(model, stream_id) == expected
+                assert await session.events.fetch_latest(model, kind(stream_id)) == expected
                 assert await session.events.aggregate_stream(model, stream_id) == expected
                 if lifecycle is not None:
                     assert await session.load(model, kind(stream_id)) == expected
@@ -407,7 +420,25 @@ async def test_aggregates(
             assert locked.aggregate is not None
             assert (locked.aggregate.id, locked.aggregate.outstanding) == (kind(streams[0]), 35)
             unknown: Any = uuid4() if guid else "unknown"
-            assert (await session.events.fetch_for_writing(model, unknown)).aggregate is None
+            for reference in (unknown, kind(unknown)):
+                empty = await session.events.fetch_for_writing(model, reference)
+                assert (empty.aggregate, empty.current_version) == (None, 0)
+        async with store.identity_session() if remembers else store.lightweight_session() as session:
+            stream = await session.events.fetch_for_writing(model, kind(streams[1]), expected_version=2)
+            assert stream.aggregate is not None
+            assert (stream.aggregate.id, stream.aggregate.outstanding) == (kind(streams[1]), 61)
+            stream.append(PaymentSettled(amount=Decimal(11)))
+            for reference in (streams[1], kind(streams[1])):
+                projected = await session.events.project_latest(model, reference)
+                assert projected == model(id=kind(streams[1]), outstanding=Decimal(50))
+            await session.save_changes()
+        async with store.lightweight_session() as session:
+            with pytest.raises(ConcurrencyError):
+                await session.events.fetch_for_writing(model, kind(streams[1]), expected_version=2)
+            locked = await session.events.fetch_for_exclusive_writing(model, kind(streams[1]))
+            assert locked.aggregate is not None
+            assert locked.aggregate.outstanding == 50
+            assert await session.events.fetch_latest(model, streams[1]) == locked.aggregate
 
 
 class LedgerOfDay(BaseModel):
@@ -440,3 +471,28 @@ def test_plain_and_typed_ids_are_the_same_document() -> None:
     groups.add_event(day, PaymentSettled(amount=Decimal(1)))
     groups.add_event(LedgerDay(day), PaymentSettled(amount=Decimal(1)))
     assert [(key, len(events)) for key, events in groups] == [(day, 2)]
+
+
+class PaymentFailed(BaseModel):
+    pass
+
+
+class FragilePayment(Payment):
+    @applies
+    def failed(self, _: PaymentFailed) -> None:
+        raise ValueError("no money")
+
+
+@pytest.mark.compliance("ParkedIdentityCompliance.a_parked_identity_replays_by_the_value_its_row_was_read_with")
+async def test_a_parked_document_is_named_by_either_id(store: DocumentStore) -> None:
+    store.projections.snapshot(FragilePayment, SnapshotLifecycle.ASYNC)
+    stream_id = uuid4()
+    async with store.lightweight_session() as session:
+        session.events.start_stream(stream_id, PaymentRaised(amount=Decimal(1)), PaymentFailed())
+        await session.save_changes()
+    daemon = store.projection_daemon()
+    await daemon.catch_up()
+    [parked] = await daemon.parked_identities(FragilePayment)
+    for reference in (parked.identity, stream_id, PaymentId(stream_id)):
+        result = await daemon.replay_parked_identity(FragilePayment, reference)
+        assert (result.identity, result.outcome) == (parked.identity, ParkedOutcome.FAILED_AGAIN)

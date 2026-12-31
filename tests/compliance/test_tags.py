@@ -398,6 +398,9 @@ class Ticket(BaseModel):
         self.priority = event.priority
 
 
+@pytest.mark.compliance(
+    "DcbTagLifecycleCompliance.discovery_keeps_an_identity_it_can_store",
+)
 @ports(
     MAIN,
     "a_projection_identity_can_be_queried_as_a_tag_without_registering_it",
@@ -1231,6 +1234,29 @@ async def test_removing_a_stream_concerns_only_its_tenant(tenants: DocumentStore
             await session.save_changes()
         assert await count(tenants, student, tenant=ACME) == 0
         assert await count(tenants, student, tenant=GLOBEX) == 1
+        await globex.save_changes()
+        with pytest.raises(TagConcurrencyError):
+            await acme.save_changes()
+
+
+@ports(TENANTS, "a_tag_goes_from_a_tenant_with_its_own_last_carrier_and_stays_in_another_tenant")
+async def test_a_tag_stays_until_the_last_stream_of_its_tenant_is_gone(tenants: DocumentStore) -> None:
+    student, enrolled = new_student(), StudentEnrolled(student="Alice")
+    first, second = [await append(tenants, enrolled, student, tenant=ACME) for _ in range(2)]
+    await append(tenants, enrolled, student, tenant=GLOBEX)
+    async with (
+        tenants.lightweight_session(tenant=ACME) as acme,
+        tenants.lightweight_session(tenant=GLOBEX) as globex,
+    ):
+        for session in (acme, globex):
+            boundary = await session.events.fetch_for_writing_by_tags(CourseLoad, TagQuery(student))
+            boundary.append(tagged(enrolled, student))
+        for stream, left in ((first, 1), (second, 0)):
+            async with tenants.lightweight_session(tenant=ACME) as session:
+                session.events.tombstone_stream(stream)
+                await session.save_changes()
+            assert await count(tenants, student, tenant=ACME) == left
+            assert await count(tenants, student, tenant=GLOBEX) == 1
         await globex.save_changes()
         with pytest.raises(TagConcurrencyError):
             await acme.save_changes()

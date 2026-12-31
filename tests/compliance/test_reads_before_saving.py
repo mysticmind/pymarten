@@ -191,11 +191,7 @@ async def test_an_event_that_replaces_the_aggregate(case: Case) -> None:
         assert [await case.latest(session), await case.latest(session)] == [2, 2]
 
 
-@ports(
-    "project_latest_in_an_identity_session_folds_onto_the_tracked_document_once",
-    kinds=(ProjectionLifecycle.INLINE,),
-)
-@pytest.mark.parametrize("lifecycle", [ProjectionLifecycle.INLINE], indirect=True)
+@ports("project_latest_in_an_identity_session_folds_onto_the_tracked_document_once")
 @pytest.mark.parametrize("load_first", [False, True])
 async def test_a_document_that_the_session_knows(store: DocumentStore, *, load_first: bool) -> None:
     case = Case(store, models(store)[0], identity_map=True)

@@ -173,12 +173,17 @@ async def park_one(world: World, daemon: ProjectionDaemon) -> tuple[StreamId, St
     return parked, bystander
 
 
+@pytest.mark.compliance(
+    "ProjectionCoordinatorCompliance.the_hosted_daemon_logs_a_parked_identity_through_the_hosts_logging",
+)
 @pytest.mark.baseline(
     "EventSourcingTests.parking_failing_identities.the_parked_count_is_written_with_the_heartbeat_and_read_back",
 )
 @ports("a_failing_identity_parks_and_a_replay_unparks_it", "the_shard_reports_how_many_identities_it_holds_parked")
 @pytest.mark.parametrize("identity", StreamIdentity)
-async def test_parking_and_replaying(new_world: NewWorld, identity: StreamIdentity) -> None:
+async def test_parking_and_replaying(
+    new_world: NewWorld, identity: StreamIdentity, caplog: pytest.LogCaptureFixture
+) -> None:
     world: World = await new_world(identity)
     daemon = world.store.projection_daemon(QUICK)
     parked, bystander = await park_one(world, daemon)
@@ -186,6 +191,7 @@ async def test_parking_and_replaying(new_world: NewWorld, identity: StreamIdenti
     [row] = await daemon.parked_identities(world.model)
     assert (row.projection_name, row.tenant_id, row.identity) == (world.model.__name__, "*DEFAULT*", parked)
     assert (row.first_failing_sequence, row.resume_after) == (5, 3)
+    assert f"failed for {parked} at event 5. The document is parked" in caplog.text
     assert (row.failure_category, row.event_type) == ("ApplyEvent", "poisoned")
     assert (row.exception_type, row.exception_message) == ("builtins.ValueError", f"{parked} is poisoned")
     count = "select parked_count from mt_event_progression where name like '%%:All'"
@@ -354,8 +360,11 @@ async def test_asking_another_process(new_world: NewWorld) -> None:
         assert (await running.replay_parked_identity(Counter, parked)).outcome is ParkedOutcome.FAILED_AGAIN
 
 
+@pytest.mark.compliance(
+    "ProjectionCoordinatorCompliance.a_daemon_built_for_a_database_the_way_wolverine_does_logs_through_the_hosts_logging",
+)
 @ports("passing_the_cap_pauses_the_shard_and_keeps_the_parks")
-async def test_parking_too_many(new_world: NewWorld) -> None:
+async def test_parking_too_many(new_world: NewWorld, caplog: pytest.LogCaptureFixture) -> None:
     world: World = await new_world()
     first, second = world.new_id(), world.new_id()
     world.poisoned |= {first, second}
@@ -370,6 +379,8 @@ async def test_parking_too_many(new_world: NewWorld) -> None:
         assert isinstance(error, ParkedLimitReachedError)
         assert isinstance(error.__cause__, ValueError)
         assert [row.identity for row in await daemon.parked_identities()] == [first]
+    assert f"failed for {first} at event" in caplog.text
+    assert "Counter:All failed. It will be tried again" in caplog.text
 
 
 @ports("a_batch_that_would_park_most_of_its_identities_pauses_instead")

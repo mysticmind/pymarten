@@ -206,6 +206,11 @@ class Day(RootModel[date]):
     pass
 
 
+@pytest.mark.compliance(
+    "DcbTagLifecycleCompliance.a_date_time_tag_is_refused_by_each_registration_overload_and_leaves_nothing_registered",
+    "DcbTagLifecycleCompliance.a_store_configured_with_a_tag_type_it_cannot_store_is_refused_when_it_is_built",
+    "DcbTagLifecycleCompliance.each_supported_inner_type_registers_date_only_included",
+)
 @storage(
     "register_tag_type_through_the_options_interface_refuses_a_date_time_tag",
     "register_tag_type_with_a_table_suffix_refuses_a_date_time_tag",

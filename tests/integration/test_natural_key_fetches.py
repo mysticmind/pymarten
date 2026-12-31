@@ -191,6 +191,10 @@ async def in_a_batch(session: DocumentSession, model: type[_Order], key: Number)
     return order, order.version if order else None
 
 
+@pytest.mark.compliance(
+    "NaturalKeyCompliance.live_fetch_for_writing_by_natural_key",
+    "NaturalKeyCompliance.live_fetch_latest_by_natural_key",
+)
 @baseline(
     FETCHING,
     "fetch_for_writing_existing_stream_by_natural_key",

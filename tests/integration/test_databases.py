@@ -75,6 +75,12 @@ async def write(store: MultiDatabaseStore, tenant: str, stream: UUID) -> None:
         await session.save_changes()
 
 
+@pytest.mark.compliance(
+    "MultiDatabaseTenancyCompliance.query_across_all_databases_reads_every_co_located_tenant_once",
+    "MultiDatabaseTenancyCompliance.query_across_named_tenants_reads_only_those_tenants_in_only_their_databases",
+    "MultiDatabaseTenancyCompliance.ordinary_sessions_still_read_only_their_own_tenant_after_a_query_across_databases",
+    "MultiDatabaseTenancyCompliance.any_tenant_and_tenant_is_one_of_still_apply_inside_a_query_across_databases",
+)
 @pytest.mark.baseline("DaemonTests.multi_tenancy_by_database.run_projections_end_to_end")
 async def test_tenants_that_share_a_database(marten_databases: MartenDatabases) -> None:
     shared, own = marten_databases.new(CONJOINED), marten_databases.new(CONJOINED)
@@ -101,6 +107,21 @@ async def test_tenants_that_share_a_database(marten_databases: MartenDatabases) 
             assert sorted(await store.query_across_databases(by_sql, tenants=tenants)) == expected
             found = await store.query_across_databases(events, tenants=tenants)
             assert sorted(event.tenant_id for event in found) == expected
+        visited: list[str | None] = []
+
+        async def everyones(session: QuerySession) -> list[str]:
+            visited.append(session.database)
+            return [note.text for note in await session.query(Note).for_all_tenants().to_list()]
+
+        async def of_two(session: QuerySession) -> list[str]:
+            return [note.text for note in await session.query(Note).for_tenants("b", "c").to_list()]
+
+        assert sorted(await store.query_across_databases(everyones)) == ["a", "b", "c"]
+        assert sorted(filter(None, visited)) == ["own", "shared"]
+        assert sorted(await store.query_across_databases(of_two)) == ["b", "c"]
+        visited.clear()
+        await store.query_across_databases(everyones, tenants=["b"])
+        assert visited == ["shared"]
         async with store.query_session(tenant="a") as session:
             assert await session.load(Diary, stream) == Diary(id=stream, texts=["a"])
             assert await notes(session.for_tenant("b")) == ["b"]
@@ -108,6 +129,10 @@ async def test_tenants_that_share_a_database(marten_databases: MartenDatabases) 
             assert await session.load(Diary, stream) == Diary(id=stream, texts=["c"])
 
 
+@pytest.mark.compliance(
+    "MultiDatabaseTenancyCompliance.load_by_id_reads_every_tenant_inside_a_query_across_databases",
+    "MultiDatabaseTenancyCompliance.event_reads_inside_a_query_across_databases_cover_every_tenant_and_keep_each_events_tenant",
+)
 async def test_what_a_session_for_several_tenants_can_load(marten_databases: MartenDatabases) -> None:
     async with MultiDatabaseStore(
         StaticDatabases({"x": (marten_databases.new(CONJOINED), ["a", "b", "c"])}), CONJOINED
@@ -126,15 +151,16 @@ async def test_what_a_session_for_several_tenants_can_load(marten_databases: Mar
             return [
                 await session.load(Note, "own"),
                 None if text is None else json.loads(text),
-                [event.data for event in await session.events.fetch_stream(own)],
+                [(event.data, event.tenant_id) for event in await session.events.fetch_stream(own)],
+                await session.events.aggregate_stream(Diary, own),
                 await session.check_exists(Note, "own"),
             ]
 
         note = Note(id="own", text="b")
-        found = [note, {"Id": "own", "Text": "b"}, [Written(text="b")], True]
+        found = [note, {"Id": "own", "Text": "b"}, [(Written(text="b"), "b")], Diary(id=own, texts=["b"]), True]
         assert await store.query_across_databases(of_one) == found
         assert await store.query_across_databases(of_one, tenants=["c", "b"]) == found
-        assert await store.query_across_databases(of_one, tenants=["a", "c"]) == [None, None, [], False]
+        assert await store.query_across_databases(of_one, tenants=["a", "c"]) == [None, None, [], None, False]
 
         async def of_many(session: QuerySession) -> list[Note]:
             return await session.load_many(Note, ["same", "own"])

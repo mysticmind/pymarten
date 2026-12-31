@@ -17,8 +17,13 @@ same tables and JSON as .NET Marten 10.8 (tested with its preview `10.8.0-alpha.
 Needs Python 3.14 and PostgreSQL.
 
 ```sh
+uv init --python 3.14 my-app
+cd my-app
 uv add pymarten "psycopg[binary]"
 ```
+
+In a project that you already have, only `uv add` is needed. If uv finds no solution, the project also allows older
+versions of Python: set `requires-python = ">=3.14"` in its `pyproject.toml`.
 
 ## Built on JSONB
 

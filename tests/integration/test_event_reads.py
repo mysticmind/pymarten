@@ -179,6 +179,12 @@ async def test_an_empty_id_is_no_stream(make_store: MakeStore, identity: StreamI
             events.append(empty, Bumped())
 
 
+@pytest.mark.compliance(
+    "EventDataMaskingCompliance.a_live_stream_is_still_masked_by_a_store_that_reads_archived_events",
+    "EventDataMaskingCompliance.an_event_filter_can_name_the_archived_events_on_their_own",
+    "EventDataMaskingCompliance.an_event_filter_can_still_rule_the_archived_events_out",
+    "EventDataMaskingCompliance.the_mask_survives_unarchiving_the_stream",
+)
 @baseline(
     "masking_archived_events",
     """
@@ -212,8 +218,18 @@ async def test_archived_events_are_masked(make_store: MakeStore, *, partitions: 
         assert await notes(live) == "***"
         [event] = await session.events.query_all_raw_events().only_archived().where(e.version == 1).to_list()
         assert (event.is_archived, event.headers) == (True, {"by": "me"})
+        assert await store.apply_event_data_masking(~e.is_archived) == 1
+        session.events.unarchive_stream(archived)
+        await session.save_changes()
+        assert [event.data for event in await session.events.fetch_stream(archived)] == [Bumped(note="***"), Started()]
 
 
+@pytest.mark.compliance(
+    "EventDataMaskingCompliance.an_event_filter_can_name_one_subjects_archived_events",
+    "EventDataMaskingCompliance.an_included_stream_with_a_filter_reaches_archived_events",
+    "EventDataMaskingCompliance.an_included_string_stream_is_masked_after_it_is_archived",
+    "EventDataMaskingCompliance.only_the_named_tenants_archived_stream_is_masked",
+)
 @baseline(
     "masking_archived_events",
     """
@@ -468,6 +484,10 @@ class Account(BaseModel):
                 self.balance -= amount
 
 
+@pytest.mark.compliance(
+    "EventAppendCompliance.an_apply_over_the_union_folds_live_and_inline",
+    "EventAppendCompliance.registering_a_union_registers_its_cases",
+)
 @baseline(
     "union_event_tests",
     """

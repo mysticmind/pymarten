@@ -317,6 +317,12 @@ async def test_inner_joins(shop: DocumentStore) -> None:
         assert await spent.to_list() == [("Alice", 300, 2), ("Bob", 300, 1)]
 
 
+@pytest.mark.compliance(
+    "LinqJoinCompliance.group_join_with_default_if_empty_reads_the_unmatched_side_without_a_null_check",
+    "LinqJoinCompliance.left_join_reads_the_unmatched_side_without_a_null_check",
+    "LinqJoinCompliance.right_join_reads_the_unmatched_side_without_a_null_check",
+    "LinqJoinCompliance.two_wheres_chained_on_the_inner_source_of_an_inner_join",
+)
 @joins(
     "group_join_with_default_if_empty_is_a_left_join",
     "a_where_on_the_inner_source_does_not_turn_a_left_join_into_an_inner_one",
@@ -344,6 +350,8 @@ async def test_outer_joins(shop: DocumentStore) -> None:
         assert await rows(right) == [*INNER, (None, "Orphaned", 400)]
         seattle = session.query(Order).where(o.status == "Active").outer_join(Customer, ON, c.city == "Seattle")
         assert await rows(seattle) == [INNER[0], (None, "Active", 300)]
+        inner = session.query(Order).where(o.status == "Active").where(o.amount > 200).join(Customer, ON)
+        assert await rows(inner) == [INNER[2]]
 
 
 @joins("the_tuple_overload_of_join_returns_both_documents")
@@ -356,6 +364,9 @@ async def test_whole_documents(shop: DocumentStore) -> None:
         assert await session.query(Customer).join(Order, ON).where(o.amount == 200).to_list() == [ALICE]
 
 
+@pytest.mark.compliance(
+    "LinqJoinCompliance.a_join_of_a_join_answers_every_joined_row",
+)
 @joins(
     "join_on_a_string_key",
     "ordering_by_the_outer_sides_id_after_a_left_join",
@@ -374,6 +385,14 @@ async def test_joins_with_the_same_type(shop: DocumentStore) -> None:
         }
         vip = session.query(Customer).join(other, other.city == c.city).where(other.tags.contains("vip"))
         assert await vip.order_by(c.name).select(c.name, other).to_list() == [("Alice", ALICE), ("Charlie", ALICE)]
+        neighbours = session.query(Order).join(Customer, ON).join(other, other.city == c.city)
+        assert await neighbours.order_by(o.amount, other.name).select(other.name, o.amount).to_list() == [
+            ("Alice", 100),
+            ("Charlie", 100),
+            ("Alice", 200),
+            ("Charlie", 200),
+            ("Bob", 300),
+        ]
 
     top = Item(code="17")
     items = [top, Item(code="1700", parent_id=top.id), Item(code="17", parent_id=top.id), Item(code="19")]

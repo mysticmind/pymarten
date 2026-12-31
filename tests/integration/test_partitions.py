@@ -153,6 +153,13 @@ async def store(partitions: Partitions) -> AsyncIterator[DocumentStore]:
         yield store
 
 
+@pytest.mark.compliance(
+    "DcbTagLifecycleCompliance.over_archived_partitioning_tag_reads_leave_out_an_archived_streams_events",
+    "DcbTagLifecycleCompliance.over_archived_partitioning_un_archiving_a_tagged_stream_brings_it_back_to_the_tag_reads",
+)
+@pytest.mark.compliance(
+    "StreamArchivingCompliance.over_archived_partitioning_an_archived_stream_keeps_its_state_and_comes_back_whole",
+)
 @pytest.mark.baseline(
     "EventSourcingTests.partitioned_stream_archiving.archiving_twice_preserves_the_stream_and_events",
     "EventSourcingTests.archived_partitioning_dcb_tag_tests.can_create_schema_with_archived_partitioning_and_tags",

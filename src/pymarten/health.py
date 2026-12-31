@@ -214,6 +214,5 @@ class ParkedIdentitiesCheck(HealthCheck):
             details[name] = identities[:_LISTED]
             more = f" and {len(identities) - _LISTED} more" if len(identities) > _LISTED else ""
             listed.append(f"{name}: {', '.join(details[name])}{more}")
-        return HealthReport(
-            HealthStatus.DEGRADED, f"{len(parked)} documents are parked: {'; '.join(listed)}", details=details
-        )
+        count = "1 document is" if len(parked) == 1 else f"{len(parked)} documents are"
+        return HealthReport(HealthStatus.DEGRADED, f"{count} parked: {'; '.join(listed)}", details=details)

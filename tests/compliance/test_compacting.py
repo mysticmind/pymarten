@@ -2,7 +2,7 @@
 
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
-from typing import Any
+from typing import Any, override
 from uuid import UUID, uuid4
 
 import pytest
@@ -18,11 +18,15 @@ from pymarten import (
     Event,
     EventNotFoundError,
     EventProjection,
+    EventRange,
     ProjectionLifecycle,
     SingleStreamProjection,
     SnapshotLifecycle,
     StoreOptions,
     StreamIdentity,
+    Subscription,
+    SubscriptionController,
+    SubscriptionSession,
     TenancyStyle,
     applies,
     projects,
@@ -257,6 +261,9 @@ async def test_compacting_the_start_of_a_stream(stores: Stores) -> None:
             assert await session.events.compact_stream(Meter, stream_id, timestamp=before[7].timestamp)
 
 
+@pytest.mark.compliance(
+    "StreamCompactingCompliance.a_string_keyed_stream_folding_to_nothing_keeps_every_event",
+)
 @ports(
     "compacting_a_stream_that_does_not_exist_is_a_no_op",
     "a_stream_folding_to_nothing_keeps_every_event",
@@ -377,6 +384,10 @@ async def test_an_async_snapshot(stores: Stores) -> None:
         await check()
 
 
+@pytest.mark.compliance(
+    "StreamCompactingCompliance.another_aggregates_async_projection_of_the_stream_still_blocks_compaction",
+    "StreamCompactingCompliance.the_compacted_aggregates_own_async_projection_being_behind_does_not_block_compaction",
+)
 @pytest.mark.baseline(
     "EventSourcingTests.stream_compacting_and_async_shards.another_aggregates_async_projection_of_the_stream_still_blocks_compaction",
     "EventSourcingTests.stream_compacting_and_async_shards.the_compacted_aggregates_own_async_projection_being_behind_does_not_block_compaction",
@@ -400,6 +411,48 @@ async def test_projections_that_have_not_seen_the_events(stores: Stores) -> None
             found = await session.load(Location, stream_id)
             assert found is not None
             assert found.name == "Substation A (compacted)"
+
+
+class Listener(Subscription):
+    def __init__(self) -> None:
+        self.seen: list[int] = []
+
+    @override
+    async def process_events(self, page: EventRange, _: SubscriptionController, __: SubscriptionSession) -> None:
+        self.seen += [event.data.reading for event in page.events if isinstance(event.data, MeterRead)]
+
+
+@ports(
+    "compaction_is_refused_while_an_async_projection_and_a_subscription_have_not_processed_the_events",
+    "compaction_is_refused_while_only_a_subscription_is_behind",
+    "compaction_proceeds_once_every_shard_has_processed_the_events",
+)
+@pytest.mark.parametrize("projection", [False, True])
+async def test_subscriptions_that_have_not_seen_the_events(stores: Stores, *, projection: bool) -> None:
+    listener = Listener()
+    async with stores() as store:
+        store.projections.subscribe(listener)
+        behind = {"Listener:All": 0}
+        if projection:
+            store.projections.add(Readings(), ProjectionLifecycle.ASYNC)
+            behind["Readings:All"] = 0
+        stream_id = await start(store)
+        with pytest.raises(CompactingTooEarlyError) as error:
+            await compact(store, stream_id)
+        assert error.value.behind == behind
+        assert len(await fetch(store, stream_id)) == len(NINE)
+        await store.projection_daemon().catch_up()
+        assert await compact(store, stream_id)
+        async with store.lightweight_session() as session:
+            session.events.append(stream_id, MeterRead(reading=70), MeterRead(reading=80))
+            await session.save_changes()
+        await store.projection_daemon().catch_up()
+        assert listener.seen == [10, 20, 30, 40, 50, 60, 70, 80]
+        async with store.query_session() as session:
+            found = await session.events.aggregate_stream(Meter, stream_id)
+            assert found is not None
+            assert (found.total, found.read_count) == (360, 8)
+            assert await session.query(Reading).count() == (8 if projection else 0)
 
 
 async def test_snapshots_that_dotnet_wrote(stores: Stores) -> None:

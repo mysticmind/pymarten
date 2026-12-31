@@ -213,10 +213,14 @@ async def test_unarchiving_a_tag_without_a_version(schema: Schema) -> None:
             await session.save_changes()
 
 
+@pytest.mark.compliance(
+    "DcbConjoinedTenancyCompliance.over_archived_partitioning_assign_tag_where_can_tag_an_archived_event",
+)
 @pytest.mark.baseline(f"{STORAGE}.assign_tag_where_can_tag_an_archived_event")
-async def test_tagging_archived_events(schema: Schema) -> None:
+@pytest.mark.parametrize("partitions", [False, True])
+async def test_tagging_archived_events(schema: Schema, *, partitions: bool) -> None:
     region, e = Region("north"), fields(Event)
-    async with schema.with_tags() as store, store.lightweight_session() as session:
+    async with schema.with_tags(partition_archived_streams=partitions) as store, store.lightweight_session() as session:
 
         async def found() -> list[str]:
             events = await session.events.query_by_tags(TagQuery(region))

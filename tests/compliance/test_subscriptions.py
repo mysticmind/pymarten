@@ -418,6 +418,31 @@ async def test_an_error_undoes_the_range(open_store: OpenStore) -> None:
     assert failing.sequences[-1] == 4
 
 
+@ports("a_timeout_inside_the_subscription_pauses_the_shard_as_a_transient_failure")
+async def test_a_timeout_is_a_failure_and_not_the_end(open_store: OpenStore) -> None:
+    class Slow(Recorder):
+        slow = True
+
+        async def process_events(self, *args: Any) -> None:  # noqa: ANN401
+            if self.slow:
+                async with asyncio.timeout(0):
+                    await asyncio.sleep(1)
+            await super().process_events(*args)
+
+    slow = Slow()
+    store: DocumentStore = await open_store(slow)
+    await dim(store, 1, 2)
+    async with store.projection_daemon(QUICK) as daemon:
+        async with asyncio.timeout(SOON.total_seconds()):
+            while "Slow" not in daemon.failures:  # noqa: ASYNC110
+                await asyncio.sleep(0.01)
+        assert isinstance(daemon.failures["Slow"], TimeoutError)
+        assert await notes(store) == []
+        slow.slow = False
+        await store.wait_for_non_stale_projection_data(SOON)
+    assert await notes(store) == [1, 2]
+
+
 async def test_reporting_failures(open_store: OpenStore) -> None:
     class Careful(Subscription):
         broken = True

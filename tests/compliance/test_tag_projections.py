@@ -175,6 +175,9 @@ async def test_an_event_with_two_tags_belongs_to_two_documents(tag_stores: TagSt
         assert await load(store, CabinTally, 102) == CabinTally(id=102, nights=2, cleanings=2)
 
 
+@pytest.mark.compliance(
+    "SingleTagProjectionCompliance.rebuilding_one_tag_value_of_an_async_projection_with_no_daemon_folds_up_to_the_committed_position",
+)
 @pytest.mark.baseline(
     "EventSourcingTests.single_tag_projections.rebuilding_one_tag_value_of_an_inline_projection",
     "EventSourcingTests.single_tag_projections.rebuilding_an_async_projection_with_no_daemon_folds_up_to_the_committed_position",
@@ -282,6 +285,9 @@ async def test_refuses_to_rebuild_what_is_no_such_document(cabins: DocumentStore
         await daemon.rebuild_identity(CabinTally, LedgerTag(uuid4()))
 
 
+@pytest.mark.compliance(
+    "SingleTagProjectionCompliance.an_aggregate_by_tag_document_is_a_member_of_a_composite",
+)
 @pytest.mark.baseline(
     "EventSourcingTests.single_tag_projections.an_aggregate_by_tag_document_in_a_composite",
 )
@@ -311,6 +317,10 @@ class CabinStays(MultiStreamProjection[CabinStay]):
         stay.nights += event.nights
 
 
+@pytest.mark.compliance(
+    "SingleTagProjectionCompliance.a_single_tag_projection_and_an_aggregate_by_tag_document_share_a_composite",
+    "SingleTagProjectionCompliance.a_single_tag_projection_is_a_member_of_a_composite",
+)
 @pytest.mark.baseline(
     "EventSourcingTests.single_tag_projections.a_single_tag_projection_and_an_aggregate_by_tag_document_in_one_composite"
 )
@@ -332,6 +342,9 @@ async def test_two_parts_of_a_composite_projection(tag_stores: TagStores) -> Non
             assert await load(store, CabinStay, number) == CabinStay(id=number, nights=nights)
 
 
+@pytest.mark.compliance(
+    "SingleTagProjectionCompliance.rebuilding_one_tag_value_of_an_async_projection_goes_through_the_running_daemon",
+)
 @pytest.mark.baseline(
     "EventSourcingTests.single_tag_projections.rebuilding_an_async_projection_goes_through_the_running_daemon"
 )
@@ -346,6 +359,22 @@ async def test_a_running_daemon_rebuilds(tag_stores: TagStores) -> None:
             await append(store, CabinBooked(nights=4), CabinNumber(101))
             await store.wait_for_non_stale_projection_data(timedelta(seconds=30))
             assert await load(store, CabinTally, 101) == CabinTally(id=101, nights=7, cleanings=1)
+
+
+class Nameless(BaseModel):
+    nights: int = 0
+
+    @applies
+    def on_booked(self, event: CabinBooked) -> None:
+        self.nights += event.nights
+
+
+@ports(SINGLE, "an_aggregate_by_tag_document_with_no_identity_member_is_refused_where_documents_need_one")
+def test_a_document_needs_an_id() -> None:
+    store = DocumentStore("")
+    store.events.register_tag(CabinNumber, "cabin")
+    with pytest.raises(ConfigurationError, match="Nameless has no field 'id'"):
+        store.projections.snapshot(Nameless, INLINE, by_tag=CabinNumber)
 
 
 async def test_the_id_must_fit_the_tag(tag_stores: TagStores) -> None:

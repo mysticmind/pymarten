@@ -20,6 +20,7 @@ from pymarten import (
     HighWaterAdvance,
     HighWaterPreview,
     Index,
+    ParkedOutcome,
     SnapshotLifecycle,
     StoreOptions,
     applies,
@@ -174,6 +175,11 @@ async def test_projections_that_lag_for_long(store: DocumentStore, conninfo: str
     assert await status(check) is UNHEALTHY
 
 
+@pytest.mark.compliance(
+    "ProjectionLagHealthCheckCompliance.the_high_water_check_is_healthy_before_the_daemon_has_written_a_mark",
+    "ProjectionLagHealthCheckCompliance.the_high_water_check_is_healthy_while_the_mark_keeps_up",
+    "ProjectionLagHealthCheckCompliance.the_high_water_check_is_unhealthy_once_the_mark_sits_still_past_the_threshold_with_events_behind_it",
+)
 async def test_a_mark_that_does_not_move(store: DocumentStore, clock: Clock, conninfo: str) -> None:
     check = HighWaterCheck(store, clock=clock)
     await append(store)
@@ -196,6 +202,53 @@ async def test_a_mark_that_does_not_move(store: DocumentStore, clock: Clock, con
         assert await check() == HealthReport(HEALTHY, "nothing here needs a daemon")
 
 
+@ports(LAG, "a_mark_that_moves_before_the_threshold_starts_the_high_water_clock_again")
+@ports(LAG, "each_high_water_registration_keeps_its_own_tracker")
+async def test_a_mark_that_moves_in_time(store: DocumentStore, clock: Clock) -> None:
+    check, later = (HighWaterCheck(store, stale_after=30 * SECONDS, clock=clock) for _ in range(2))
+    await append(store, 3)
+    assert await status(check) is HEALTHY
+    clock.now += 20 * SECONDS
+    await store.projection_daemon().catch_up()
+    await append(store, 3)
+    assert await status(check) is HEALTHY
+    clock.now += 20 * SECONDS
+    assert await status(check) is HEALTHY
+    assert await status(later) is HEALTHY
+    clock.now += 10 * SECONDS
+    assert await status(check) is UNHEALTHY
+    assert await status(later) is HEALTHY
+    clock.now += 20 * SECONDS
+    assert await status(later) is UNHEALTHY
+
+
+@ports(LAG, "the_high_water_check_ignores_a_gap_within_the_minimum")
+async def test_a_small_gap_is_normal(store: DocumentStore, clock: Clock) -> None:
+    check = HighWaterCheck(store, stale_after=30 * SECONDS, minimum_gap=2, clock=clock)
+    await append(store, 2)
+    for _ in range(2):
+        assert await status(check) is HEALTHY
+        clock.now += 60 * SECONDS
+
+
+@ports(LAG, "the_parked_identities_check_is_degraded_while_an_identity_is_parked_and_healthy_once_it_is_discarded")
+async def test_a_parked_document_that_is_given_up(store: DocumentStore) -> None:
+    check, daemon = ParkedIdentitiesCheck(store), store.projection_daemon()
+    await append(store, fails=True)
+    await daemon.catch_up()
+    [parked] = await daemon.parked_identities()
+    report = await check()
+    assert report.status is DEGRADED
+    assert report.description == f"1 document is parked: SignalFire: {parked.identity}"
+    assert (await daemon.discard_parked_identity(SignalFire, parked.identity)).outcome is ParkedOutcome.DISCARDED
+    assert await status(check) is HEALTHY
+
+
+@pytest.mark.compliance(
+    "ProjectionLagHealthCheckCompliance.the_parked_identities_check_is_healthy_with_nothing_parked",
+    "ProjectionLagHealthCheckCompliance.the_parked_identities_check_is_unhealthy_while_a_shard_is_paused_at_the_parking_cap",
+    "ProjectionLagHealthCheckCompliance.the_parked_identities_check_lists_at_most_ten_identities_of_a_projection",
+)
 async def test_parked_documents(store: DocumentStore) -> None:
     check = ParkedIdentitiesCheck(store)
     await append(store)

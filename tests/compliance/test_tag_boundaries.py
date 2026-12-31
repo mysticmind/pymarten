@@ -1064,6 +1064,9 @@ async def test_a_session_can_tag_what_it_guards(lives: DocumentStore) -> None:
     assert await count(lives, tag) == 2
 
 
+@pytest.mark.compliance(
+    "DcbTagLifecycleCompliance.tombstoning_a_compacted_stream_leaves_nothing_in_the_tag_reads",
+)
 @ports(LIFE, "compacting_a_tagged_stream_leaves_its_survivor_and_its_neighbour_in_the_tag_reads")
 async def test_compacting_keeps_the_tags_of_what_is_left(lives: DocumentStore) -> None:
     tag, email = new_life(), Email(f"ledger-{uuid4()}")
@@ -1081,6 +1084,16 @@ async def test_compacting_keeps_the_tags_of_what_is_left(lives: DocumentStore) -
         assert compacted.data.snapshot == Ledger(id=UUID(str(stream)), count=3)
         assert len(await session.events.fetch_stream(neighbour)) == 1
     assert [await count(lives, tag), await count(lives, email)] == [2, 1]
+    async with lives.lightweight_session() as session:
+        for each in (stream, neighbour):
+            session.events.tombstone_stream(each)
+        await session.save_changes()
+        assert [await count(lives, tag), await count(lives, email)] == [0, 0]
+        boundary = await fetch(session, Counter, tag)
+        assert boundary.aggregate is None
+        boundary.append(happened(tag))
+        await session.save_changes()
+    assert await count(lives, tag) == 1
 
 
 @pytest.mark.baseline(
@@ -1124,6 +1137,10 @@ async def is_waiting(task: asyncio.Task[None]) -> bool:
     return not done
 
 
+@pytest.mark.compliance(
+    "DcbTagLifecycleCompliance.a_tombstone_behind_an_append_in_flight_leaves_the_tag_with_the_append",
+    "DcbTagLifecycleCompliance.an_append_behind_a_tombstone_carries_the_tag_again",
+)
 @regressions(
     "a_tombstone_behind_an_append_in_flight_sees_the_append_and_keeps_the_row",
     "an_append_behind_a_tombstone_creates_the_row_again",
@@ -1145,6 +1162,9 @@ async def test_deleting_and_appending_wait_for_each_other(lives: DocumentStore, 
     assert await versions(lives) == [str(tag.root)]
 
 
+@pytest.mark.compliance(
+    "DcbTagLifecycleCompliance.a_boundary_behind_a_tombstone_loses",
+)
 @regressions("a_boundary_behind_a_tombstone_loses")
 async def test_a_boundary_loses_against_a_deletion_under_way(lives: DocumentStore) -> None:
     tag = new_life()

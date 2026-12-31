@@ -178,6 +178,11 @@ class Group:
     first: int
 
 
+@pytest.mark.compliance(
+    "LinqGroupByCompliance.average_over_a_group_into_an_anonymous_type",
+    "LinqGroupByCompliance.long_count_over_a_group_into_an_anonymous_type",
+    "LinqGroupByCompliance.several_aggregates_over_one_group_into_an_anonymous_type",
+)
 @marks(
     "group_by_operator",
     "group_by_simple_key_with_count group_by_simple_key_with_multiple_aggregates group_by_with_having "

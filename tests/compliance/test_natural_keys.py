@@ -315,6 +315,9 @@ async def test_a_key_that_moves_while_waiting_for_the_lock_leads_to_the_other_st
     assert after.aggregate.customer == "Bob"
 
 
+@pytest.mark.compliance(
+    "NaturalKeyRegistrationCompliance.a_bare_string_natural_key_on_a_guid_identity_store_is_accepted",
+)
 @ports("NaturalKey", "natural_key_with_a_primitive_string_key")
 async def test_a_key_can_be_a_plain_string(store: DocumentStore) -> None:
     stream_id = uuid4()
@@ -973,6 +976,9 @@ def test_only_a_stream_of_its_own_gives_an_aggregate_a_natural_key() -> None:
         composite.snapshot(Order)
 
 
+@pytest.mark.compliance(
+    "NaturalKeyRegistrationCompliance.a_natural_key_of_the_stream_identity_type_is_refused",
+)
 def test_a_plain_string_is_a_stream_id_if_those_are_strings() -> None:
     class Bill(BaseModel):
         id: str
