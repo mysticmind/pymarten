@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field
 from pymarten import (
     AutoCreate,
     BinaryData,
+    BulkInsertMode,
     Casing,
     Concurrency,
     ConfigurationError,
@@ -22,10 +23,10 @@ from pymarten import (
     SchemaMismatchError,
     StoreOptions,
     TenancyStyle,
-    fields,
 )
 from tests.compliance.widgets import persist
 from tests.database import MartenDatabases
+from tests.loose import fields
 
 
 def ports(*names: str) -> pytest.MarkDecorator:
@@ -88,7 +89,13 @@ async def test_bytes_are_loaded_with_their_document(store: DocumentStore) -> Non
     "DocumentDbTests.binary_documents.works_with_optimistic_concurrency",
 )
 @pytest.mark.parametrize("concurrency", Concurrency)
-@ports("storing_again_replaces_and_clears_the_payload")
+@ports(
+    "storing_again_replaces_and_clears_the_payload",
+    "patching_leaves_the_payload_alone",
+    "soft_deleted_binary_documents_keep_their_payload",
+    "works_with_numeric_revisions",
+    "works_with_optimistic_concurrency",
+)
 async def test_changing_the_bytes(store: DocumentStore, concurrency: Concurrency) -> None:
     store.documents.register(StoredFile, concurrency=concurrency, soft_deleted=True)
     file = StoredFile(name="versions", content=b"v1")
@@ -107,13 +114,20 @@ async def test_changing_the_bytes(store: DocumentStore, concurrency: Concurrency
         await session.save_changes()
         [deleted] = await session.query(StoredFile).include_deleted().to_list()
         assert (deleted.name, deleted.content) == ("patched", b"v3")
+        session.undo_delete_where(StoredFile, f.id == file.id)
+        await session.save_changes()
+        assert [each.content for each in await session.query(StoredFile).to_list()] == [b"v3"]
 
 
 @pytest.mark.baseline(
     "DocumentDbTests.binary_documents.linq_can_filter_on_whether_there_is_a_payload",
     "DocumentDbTests.binary_documents.a_select_projection_of_the_metadata_never_reads_the_payload",
 )
-@ports("a_linq_query_for_the_document_carries_the_payload", "a_projection_of_the_metadata_still_reads")
+@ports(
+    "a_linq_query_for_the_document_carries_the_payload",
+    "a_projection_of_the_metadata_still_reads",
+    "a_paged_query_carries_the_payload",
+)
 async def test_queries(store: DocumentStore) -> None:
     await persist(
         store,
@@ -123,12 +137,18 @@ async def test_queries(store: DocumentStore) -> None:
         query = session.query(StoredFile).order_by(f.name)
         assert [file.content for file in await query.to_list()] == [b"A", b"B", None]
         assert [file.content for file in await query.where(f.name == "b").to_list()] == [b"B"]
+        second = await session.query(StoredFile).order_by(f.name.desc()).offset(1).first()
+        assert second is not None
+        assert (second.name, second.content) == ("b", b"B")
         assert await query.select(f.name).to_list() == ["a", "b", "c"]
         assert [file.name for file in await query.where(f.content == None).to_list()] == ["c"]  # noqa: E711
         assert await query.where(f.content != None).select(f.name).to_list() == ["a", "b"]  # noqa: E711
         assert await query.where(f.content == b"B").select(f.name, f.content).to_list() == [("b", b"B")]
 
 
+@pytest.mark.compliance(
+    "DocumentHierarchyCompliance.a_binary_hierarchy_carries_the_payload_through_the_root_and_the_sub_class"
+)
 @pytest.mark.baseline(
     "DocumentDbTests.binary_documents.hierarchies_store_the_payload_on_the_root_table",
 )
@@ -139,7 +159,13 @@ async def test_a_subclass(store: DocumentStore) -> None:
     store.documents.register(StoredFile, subclasses=[Photo])
     photo = Photo(name="beach", width=800, content=b"jpg")
     await persist(store, photo)
+    plain = StoredFile(name="notes", content=b"txt")
+    await persist(store, plain)
     assert await load(store, photo.id) == [photo]
+    async with store.query_session() as session:
+        assert await session.load(Photo, photo.id) == photo
+        assert await session.query(StoredFile).order_by(f.name).to_list() == [photo, plain]
+        assert await session.query(Photo).to_list() == [photo]
 
 
 @pytest.mark.baseline(
@@ -163,6 +189,7 @@ async def test_adding_the_column_later(conninfo: str, store: DocumentStore) -> N
             await persist(without, old)
 
 
+@pytest.mark.compliance("DocumentHierarchyCompliance.a_sub_class_cannot_be_binary_under_a_root_that_is_not")
 @pytest.mark.baseline(
     "DocumentDbTests.binary_documents.a_sub_class_cannot_be_binary_under_a_root_that_is_not",
 )
@@ -197,6 +224,7 @@ class Invoice(BaseModel):
     file_id: UUID
 
 
+@ports("batched_queries_carry_the_payload", "include_carries_the_payload_of_the_included_document")
 @pytest.mark.baseline(
     *(
         f"{BINARY}.{name}"
@@ -231,6 +259,12 @@ async def test_where_the_bytes_go(marten_databases: MartenDatabases, casing: Cas
             )
 
 
+@ports(
+    "identity_map_returns_the_same_instance_with_the_payload",
+    "dirty_tracking_saves_a_change_to_the_payload_alone",
+    "dirty_tracking_writes_nothing_when_nothing_changed",
+    "dirty_tracking_follows_the_payload_after_a_save",
+)
 @pytest.mark.baseline(
     *(
         f"{BINARY}.{name}"
@@ -266,10 +300,12 @@ async def test_sessions_that_remember_documents(store: DocumentStore) -> None:
             await session.save_changes()
             assert [each.content for each in await load(store, file.id)] == [content]
         before = await changed()
+        tracked.content = bytes([ord("3")])  # The same content in another object.
         await session.save_changes()
         assert await changed() == before
 
 
+@ports("conjoined_tenancy_keeps_each_tenants_payload", "works_with_a_string_identity")
 @pytest.mark.baseline(
     f"{BINARY}.conjoined_tenancy_keeps_each_tenants_payload", f"{BINARY}.works_with_a_string_identity"
 )
@@ -286,3 +322,47 @@ async def test_bytes_of_tenants(store: DocumentStore) -> None:
     for tenant in ("a", "b"):
         async with store.query_session(tenant=tenant) as query:
             assert await query.query(Page).to_list() == [Page(id="home", content=tenant.encode())]
+    await store.bulk_insert([Page(id="home", content=b"c"), Page(id="empty")], tenant="c")
+    for tenant, contents in {"c": [b"c", None], "a": [b"a"]}.items():
+        async with store.query_session(tenant=tenant) as query:
+            pages = await query.load_many(Page, ["home", "empty"])
+            assert sorted((page.content for page in pages), key=lambda content: content is None) == contents
+
+
+@ports("insert_update_and_store_all_write_the_payload", "bulk_insert_writes_the_payload")
+async def test_each_way_to_write(store: DocumentStore) -> None:
+    file = StoredFile(name="versions")
+    async with store.lightweight_session() as session:
+        for write, content in (
+            (session.insert, b"v1"),
+            (session.update, b"v2"),
+            (session.store, b"v3"),
+            (session.store, None),
+        ):
+            file.content = content
+            write(file)
+            await session.save_changes()
+            assert [each.content for each in await load(store, file.id)] == [content]
+    files = [StoredFile(name=f"bulk {i}", content=None if i % 5 == 0 else f"bulk {i}".encode()) for i in range(50)]
+    await store.bulk_insert(files)
+    assert sorted(await load(store, *(each.id for each in files)), key=lambda each: each.id) == sorted(
+        files, key=lambda each: each.id
+    )
+    files[1].content = b"replaced"
+    await store.bulk_insert([files[1]], mode=BulkInsertMode.OVERWRITE_EXISTING)
+    assert [each.content for each in await load(store, files[1].id)] == [b"replaced"]
+
+
+@ports("linq_can_filter_on_whether_there_is_a_payload")
+async def test_whether_there_are_bytes(store: DocumentStore) -> None:
+    await persist(
+        store,
+        StoredFile(name="with", content=b"some"),
+        StoredFile(name="empty", content=b""),
+        StoredFile(name="without"),
+    )
+    async with store.query_session() as session:
+        names = session.query(StoredFile).order_by(f.name).select(f.name)
+        assert await names.where(f.content.is_(None)).to_list() == ["without"]
+        assert await names.where(f.content.is_not(None)).to_list() == ["empty", "with"]
+        assert await names.where(f.content.is_not(None), f.name == "with").to_list() == ["with"]

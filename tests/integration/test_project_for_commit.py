@@ -34,6 +34,11 @@ SUITE = "EventSourcingTests.project_latest_for_commit_tests"
 PENDING = "EventSourcingTests.project_latest_tests"
 
 
+def ports(*names: str, kinds: tuple[str, ...] = ("", "Live", "Async")) -> pytest.MarkDecorator:
+    suites = [f"{key}{kind}FetchLatestCompliance" for key in ("", "StringKeyed") for kind in kinds]
+    return pytest.mark.compliance(*(f"{suite}.project_latest_for_commit_{name}" for suite in suites for name in names))
+
+
 class Label(RootModel[str], frozen=True):
     pass
 
@@ -51,6 +56,7 @@ class _Shipment(BaseModel):
 
     label: Annotated[Label | None, NaturalKey()] = None
     scans: list[str] = []
+    event_id: UUID | None = None
     event_version: int = 0
     changed: datetime | None = None
     changed_by: str | None = None
@@ -76,7 +82,8 @@ class _Shipment(BaseModel):
         self.track(event)
 
     def track(self, event: Event[Any]) -> None:
-        self.event_version, self.changed, self.changed_by = event.version, event.timestamp, event.user_name
+        self.event_id, self.event_version = event.id, event.version
+        self.changed, self.changed_by = event.timestamp, event.user_name
         self.correlation, self.causation = event.correlation_id, event.causation_id
         self.tenant, self.headers = event.tenant_id, dict(event.headers or {})
 
@@ -159,6 +166,7 @@ async def depot(
         yield found
 
 
+@ports("returns_the_aggregate_the_commit_writes", "keeps_the_values_the_call_assigned")
 @pytest.mark.baseline(
     f"{SUITE}.returns_the_aggregate_the_commit_writes",
     f"{SUITE}.the_commit_keeps_the_values_the_call_assigned",
@@ -186,6 +194,7 @@ async def test_it_is_what_the_save_leaves(depot: Depot, *, is_new: bool, cached:
     await depot.assert_is_what_was_saved(returned, stream)
 
 
+@ports("equals_the_snapshot_the_daemon_builds", kinds=("Async",))
 @pytest.mark.baseline(f"{SUITE}.async_snapshot_built_by_the_daemon_equals_the_returned_aggregate")
 @pytest.mark.parametrize("before", [False, True])
 async def test_it_is_what_the_daemon_stores(depot: Depot, lifecycle: ProjectionLifecycle, *, before: bool) -> None:
@@ -204,6 +213,10 @@ async def test_it_is_what_the_daemon_stores(depot: Depot, lifecycle: ProjectionL
         assert await session.load(depot.model, stream) == returned
 
 
+@ports(
+    "called_again_after_another_append_covers_the_new_event",
+    "then_appending_without_moving_the_expected_version_still_commits",
+)
 @pytest.mark.baseline(
     f"{SUITE}.calling_again_after_another_append_covers_the_new_event",
     f"{SUITE}.appending_to_the_guarded_stream_after_the_call_still_commits",
@@ -226,10 +239,12 @@ async def test_calling_again(depot: Depot) -> None:
     async with depot.session() as session:
         events = await session.events.fetch_stream(stream)
         latest = await session.events.fetch_latest(depot.model, stream)
+    assert (events[2].id, events[2].timestamp) == (first.event_id, first.changed)
     assert [event.user_name for event in events[2:]] == ["user-first", "user-second", "user-second"]
     assert (latest.scans[-1], latest.event_version) == ("Goole", 5)
 
 
+@ports("leaves_session_metadata_unset_at_the_call_to_the_commit")
 @pytest.mark.baseline(
     f"{SUITE}.session_metadata_unset_at_the_call_is_filled_at_commit",
     f"{SUITE}.metadata_set_on_a_pending_event_is_kept",
@@ -248,6 +263,7 @@ async def test_metadata_of_the_event_and_of_later(depot: Depot) -> None:
     await depot.assert_is_what_was_saved(returned.model_copy(update=later), stream)
 
 
+@ports("without_pending_events_is_fetch_latest")
 @pytest.mark.baseline(
     f"{SUITE}.without_pending_events_it_is_fetch_latest",
     f"{PENDING}.no_pending_events_behaves_like_fetch_latest",
@@ -265,6 +281,7 @@ async def test_without_pending_events(depot: Depot) -> None:
         assert await session.events.project_latest_for_commit(depot.model, stream) == latest
 
 
+@ports("refuses_a_stream_whose_version_is_not_known")
 @pytest.mark.baseline(f"{SUITE}.refuses_without_touching_the_pending_events")
 async def test_a_version_that_is_not_known(depot: Depot) -> None:
     stream = await depot.started()
@@ -302,6 +319,10 @@ async def test_an_id_that_is_in_use(depot: Depot) -> None:
             await session.save_changes()
 
 
+@ports(
+    "refuses_a_commit_whose_expected_version_changed_after_the_call",
+    "is_forgotten_when_the_pending_changes_are_ejected",
+)
 @pytest.mark.baseline(
     f"{SUITE}.commit_refuses_a_stream_whose_expected_version_changed_after_the_call",
     f"{SUITE}.ejecting_the_pending_changes_forgets_the_call",

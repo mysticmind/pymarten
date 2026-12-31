@@ -459,6 +459,8 @@ class BaseQuery[T]:
     def order_by(self, *order: object) -> Self:
         """Sort by these fields, after those of earlier calls. Use ``desc(o.total)`` for the opposite order."""
         self._require_unpaged("order_by")
+        if any(isinstance(each, Cases) for each in order):
+            raise ConfigurationError("a field that has one of several types has no order; use as_type() to sort by one")
         return self._with(_order=(*self._order, *order))
 
     def limit(self, count: int) -> Self:

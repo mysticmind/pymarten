@@ -128,6 +128,10 @@ async def test_both_sides_report_the_same(
     wanted = Counter[tuple[str, str, Tags]]()
     for measured in theirs["measured"]:
         wanted[name(measured["name"]), measured["unit"] or "", freeze(measured["tags"])] += int(measured["value"])
+    # Both keep these for as long as the process runs, so projections of earlier tests can be among them.
+    for counted in found, wanted:
+        for key in [key for key in counted if key[0].endswith(".parked.current") and ".my_fleets." not in key[0]]:
+            del counted[key]
     gap = next(key for key in wanted if key[0].endswith(".gap"))
     wanted[gap] = 0  # .NET measures it before the page too, and we afterwards.
     assert dict(found) == dict(wanted)

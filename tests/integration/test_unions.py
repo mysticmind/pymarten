@@ -83,6 +83,15 @@ async def store(marten_databases: MartenDatabases, request: pytest.FixtureReques
         yield store
 
 
+@pytest.mark.compliance(
+    "LinqWhereCompliance.a_document_with_a_union_member_round_trips",
+    "LinqWhereCompliance.a_type_test_finds_the_documents_holding_that_case",
+    "LinqWhereCompliance.the_default_union_is_a_null_test",
+    "LinqWhereCompliance.a_case_member_is_compared_and_matches_only_while_the_union_holds_that_case",
+    "LinqWhereCompliance.a_primitive_case_is_compared_through_its_cast",
+    "LinqWhereCompliance.a_nullable_union_member_is_tested_through_its_value",
+    "LinqWhereCompliance.one_case_whose_shape_contains_the_other_is_told_apart_by_what_it_lacks",
+)
 @pytest.mark.baseline(
     f"{UNIONS}.type_test_on_an_object_case",
     f"{UNIONS}.the_documents_read_back_with_their_cases",
@@ -133,6 +142,7 @@ async def test_conditions(store: DocumentStore) -> None:
             assert await find(condition) == expected
 
 
+@pytest.mark.compliance("LinqWhereCompliance.rows_stored_before_a_case_gained_a_property_are_still_that_case")
 @pytest.mark.baseline(
     "LinqTests.Bug_6329_union_case_gains_a_property.rows_stored_before_a_case_gained_a_property_are_still_that_case",
     "LinqTests.Bug_6329_union_case_gains_a_property.a_case_still_requires_the_property_that_tells_it_from_another_case",
@@ -150,6 +160,7 @@ async def test_rows_from_before_a_field_was_added(store: DocumentStore) -> None:
         assert await query.where(b.payment.is_type(Cash)).to_list() == [2, 3, 4]
 
 
+@pytest.mark.compliance("LinqWhereCompliance.a_case_member_is_ordered_and_selected")
 @pytest.mark.baseline(f"{UNIONS}.ordering_and_projecting_a_case_member")
 async def test_values(store: DocumentStore) -> None:
     async with store.query_session() as session:
@@ -165,6 +176,10 @@ async def test_values(store: DocumentStore) -> None:
         assert await joined.select(b.id, shape.as_type(Circle).size).to_list() == [(1, 9)]
 
 
+@pytest.mark.compliance(
+    "PatchingCompliance.patching_through_the_value_of_a_union_is_refused_and_nothing_is_written",
+    "PatchingCompliance.patching_the_whole_union_member_writes_the_new_case",
+)
 @pytest.mark.baseline(
     f"{UNIONS}.patching_through_a_case_is_refused_and_the_whole_union_can_be_patched",
     "LinqTests.polecat_1234_patch_through_union_value.patching_the_value_of_a_union_is_refused_and_nothing_is_written",
@@ -177,6 +192,11 @@ async def test_replacing_a_value(store: DocumentStore) -> None:
         assert bill.payment == Cash(amount=Decimal(8))
         with pytest.raises(ConfigurationError, match="as a whole"):
             session.patch(Bill, 1).set(b.payment.as_type(Cash).amount, 9)
+        await session.save_changes()
+        assert await session.load(Bill, 1) == bill
+        session.patch(Bill, 1).set(b.payment, Card(last4="5678"))
+        await session.save_changes()
+        assert await session.query(Bill).where(b.payment.as_type(Card).last4 == "5678").select(b.id).to_list() == [1]
 
 
 class Same(BaseModel):
@@ -188,6 +208,12 @@ class Vague(BaseModel):
     payment: Cash | Same
 
 
+@pytest.mark.compliance(
+    "LinqWhereCompliance.a_type_test_for_a_type_that_is_not_a_case_is_refused",
+    "LinqWhereCompliance.a_type_test_between_two_primitive_cases_of_one_json_kind_is_refused",
+    "LinqWhereCompliance.the_union_compared_to_a_value_is_refused",
+    "LinqWhereCompliance.ordering_by_the_whole_union_is_refused",
+)
 @pytest.mark.baseline(f"{UNIONS}.refusals")
 async def test_what_cannot_be_told_apart(store: DocumentStore) -> None:
     v = fields(Vague)
@@ -200,5 +226,9 @@ async def test_what_cannot_be_told_apart(store: DocumentStore) -> None:
         for model, condition, reason in refused:
             with pytest.raises(ConfigurationError, match=reason):
                 await session.query(model).where(condition()).to_list()
-    with pytest.raises(TypeError, match="as_type"):
-        assert b.payment == Card(last4="1")
+        for whole in b.payment, b.code, b.shape:
+            with pytest.raises(ConfigurationError, match="as_type"):
+                await session.query(Bill).order_by(whole).to_list()
+    for union, value in ((b.payment, Card(last4="1")), (b.code, "5"), (b.code, 5)):
+        with pytest.raises(TypeError, match="as_type"):
+            assert union == value

@@ -188,6 +188,38 @@ async def test_deleting_by_a_condition(store: DocumentStore) -> None:
     assert await makes(store, Vehicle) == ["Blue Bird", "Daf", "Dennis", "Ford", "Honda"]
 
 
+@ports("an_identity_session_hands_back_the_stored_instance_through_the_root_and_the_subclass")
+async def test_a_session_that_remembers_documents(store: DocumentStore) -> None:
+    truck, car = Truck(make="Daf", axles=3), Vehicle(make="Ford")
+    async with store.identity_session() as session:
+        session.store(truck, car)
+        await session.save_changes()
+        assert await session.load(Vehicle, truck.id) is truck
+        assert await session.load(Truck, truck.id) is truck
+        assert await session.load(Vehicle, car.id) is car
+    async with store.query_session() as query:
+        for model in Truck, Vehicle:
+            found = await query.load(model, truck.id)
+            assert found == truck
+            assert found is not truck
+
+
+@ports("an_identity_session_forgets_a_deleted_subclass", "an_identity_session_forgets_a_deleted_root_type_document")
+@pytest.mark.parametrize("by_id", [False, True])
+@pytest.mark.parametrize("model", [Truck, Vehicle])
+async def test_a_session_forgets_what_it_deletes(store: DocumentStore, model: type[Vehicle], *, by_id: bool) -> None:
+    async with store.identity_session() as session:
+        session.store(vehicle := model(make="Daf"))
+        await session.save_changes()
+        if by_id:
+            session.delete(model, vehicle.id)
+        else:
+            session.delete(vehicle)
+        await session.save_changes()
+        assert await session.load(Vehicle, vehicle.id) is None
+        assert await session.load(model, vehicle.id) is None
+
+
 async def test_the_settings_are_shared(marten_databases: MartenDatabases) -> None:
     options = StoreOptions(tenancy=TenancyStyle.CONJOINED, auto_create=AutoCreate.CREATE_ONLY)
     async with DocumentStore(marten_databases.new(options), options) as store:
