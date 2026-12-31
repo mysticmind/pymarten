@@ -1,7 +1,7 @@
 """The event store as a session sees it."""
 
 import re
-from collections.abc import AsyncGenerator, Awaitable, Callable, Iterable, Sequence
+from collections.abc import AsyncGenerator, Awaitable, Callable, Iterable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from copy import deepcopy
@@ -44,6 +44,7 @@ from pymarten.errors import (
 )
 from pymarten.events.aggregation import Aggregator
 from pymarten.events.boundaries import EventBoundary, route, with_inferred_tags
+from pymarten.events.boundary_cache import BoundaryKey, RememberedBoundary
 from pymarten.events.bulk import BulkEvents
 from pymarten.events.compacting import Compaction, check_progress, write_compaction
 from pymarten.events.context import EventStoreContext
@@ -62,11 +63,10 @@ from pymarten.events.tag_storage import (
     BoundaryRead,
     Captured,
     TagStore,
-    VersionKey,
     hstore_text,
     is_refusal,
 )
-from pymarten.events.tags import Tag, TagQuery, text_of
+from pymarten.events.tags import Tag, TagQuery, VersionKey, text_of
 from pymarten.events.write_cache import AggregateKey, CachedAggregate
 from pymarten.listeners import ChangeLog
 from pymarten.naming import aggregate_alias, type_alias
@@ -732,6 +732,11 @@ class EventStore(QueryEventStore):
         self._fetched: dict[AggregateKey, CachedAggregate] = {}
         """What goes into the cache once this is saved."""
         self._has_rewritten = False
+        self._has_compacted = False
+        self._boundaries: list[tuple[BoundaryKey, RememberedBoundary, int]] = []
+        """What was read for decisions whose state is remembered, and the generation of the cache at that time."""
+        self._checked: tuple[Mapping[VersionKey, int | None], tuple[int, ...]] = ({}, ())
+        """The versions of tags after the last save, and the events that it has appended."""
         self._shared: set[StreamId] = set()
         """The streams that were fetched here, but belong to all tenants."""
         self._origins: dict[UUID, str] = {}
@@ -1164,6 +1169,7 @@ class EventStore(QueryEventStore):
 
     def remember(self, log: ChangeLog) -> None:
         """Put the aggregates that were fetched into the cache, now that this is saved."""
+        self._remember_boundaries()
         cache, fetched = self._context.options.aggregate_write_cache, self._fetched
         self._fetched = {}
         if self._has_rewritten:
@@ -1179,6 +1185,65 @@ class EventStore(QueryEventStore):
                     cache.store(key, CachedAggregate(deepcopy(document), version_of(self._reader, document)))
                     continue
             cache.store(key, cached)
+
+    def _remember_boundaries(self) -> None:
+        """Bring the states that this save was based on up to date, instead of reading all of their events again.
+
+        The save has made sure that nothing was added since they were read, and kept everybody else out until its end.
+        So only its own events are new. If it has done more, such as archiving streams, the tags have got other versions
+        since, and nobody will find these.
+        """
+        (versions, added), read = self._checked, self._boundaries
+        self._checked, self._boundaries = ({}, ()), []
+        cache = self._context.registry.boundaries
+        if self._has_rewritten or self._has_compacted:
+            self._has_compacted = False
+            cache.clear()
+            return
+        for key, known, generation in read:
+            now = {name: version for name in known.versions if (version := versions.get(name)) is not None}
+            if now.keys() == known.versions.keys():
+                cache.store(key, replace(known, versions=now, added=added), generation)
+
+    async def _recall[T: BaseModel](
+        self, aggregate_type: type[T], query: TagQuery, relevant: Sequence[str]
+    ) -> tuple[EventBoundary[T], dict[VersionKey, int], int]:
+        """Like `_read_boundary`, but going on from the state in memory if the tags still have the same versions."""
+        cache, key = self._context.registry.boundaries, self._tags.boundary_key(aggregate_type, query)
+        generation, known = cache.generation, cache.get(key)
+        versions, events = await self._read_boundary(query, relevant, known)
+        aggregator = self._context.projections.aggregator_of(aggregate_type)
+        # Copies, because the caller can change the aggregate, and so can its methods.
+        if known is None or versions != known.versions:
+            aggregate = await aggregator.fold_query(self._session, events)
+            last = events[-1].sequence if events else 0
+            known = RememberedBoundary(deepcopy(aggregate), versions, last)
+        elif events:
+            aggregate = await aggregator.fold_query(self._session, events, deepcopy(known.state))
+            known = RememberedBoundary(deepcopy(aggregate), versions, events[-1].sequence)
+        else:
+            aggregate = deepcopy(known.state)
+            known = replace(known, added=())
+        cache.store(key, known, generation)
+        self._boundaries.append((key, known, generation))
+        boundary = EventBoundary(query, aggregate, None, self._append_to_boundary, last_sequence=known.last_sequence)
+        return boundary, versions, len(events)
+
+    async def _read_boundary(
+        self, query: TagQuery, relevant: Sequence[str], known: RememberedBoundary | None = None
+    ) -> tuple[dict[VersionKey, int], list[Event[Any]]]:
+        """The versions of the tags, and the events, or only those that are missing in what is `known`."""
+        at_once = not self._connection.is_batching  # A batch does not wait anyway.
+        async with self._connection(single=at_once) as connection:
+            versions, rows = await self._tags.read_boundary(
+                connection,
+                query,
+                relevant,
+                at_once=at_once,
+                known=None if known is None else known.versions,
+                added=() if known is None else known.added,
+            )
+            return versions, [await self._context.read_event(row) for row in rows]
 
     async def fetch_for_writing_by_tags[T: BaseModel](
         self, aggregate_type: type[T], query: TagQuery
@@ -1197,22 +1262,22 @@ class EventStore(QueryEventStore):
         aggregator = self._context.projections.aggregator_of(aggregate_type)
         relevant = tuple(self._relevant(aggregator))
         await self._context.prepare()
-        at_once = not self._connection.is_batching  # A batch does not wait anyway.
-        async with self._connection(single=at_once) as connection:
-            versions, rows = await self._tags.read_boundary(connection, query, relevant, at_once=at_once)
-            events = [await self._context.read_event(row) for row in rows]
-        boundary = EventBoundary(
-            query, await aggregator.fold_query(self._session, events), events, self._append_to_boundary
-        )
+        if aggregate_type in self._context.registry.cached_by_tags:
+            boundary, versions, count = await self._recall(aggregate_type, query, relevant)
+        else:
+            versions, events = await self._read_boundary(query, relevant)
+            aggregate, count = await aggregator.fold_query(self._session, events), len(events)
+            last = events[-1].sequence if events else 0
+            boundary = EventBoundary(query, aggregate, events, self._append_to_boundary, last_sequence=last)
         for key, version in versions.items():
             known = self._captured.get(key)
             if known is None:
                 self._captured[key] = Captured(version, query, boundary.last_sequence)
             elif known.version != version:
                 self._captured[key] = replace(known, version=NEVER)
-        if events and 0 in versions.values():
+        if count and 0 in versions.values():
             # Events without a version: from before there were any. If they are deleted, no version tells.
-            self._reads.append(BoundaryRead(query, relevant, boundary.last_sequence, len(events)))
+            self._reads.append(BoundaryRead(query, relevant, boundary.last_sequence, count))
         return boundary
 
     def _append_to_boundary(self, event: BaseModel | NewEvent[Any]) -> None:
@@ -1331,6 +1396,7 @@ class EventStore(QueryEventStore):
 
     async def _write_changes(self, cursor: AsyncCursor[Any]) -> None:
         self._has_rewritten |= bool(self._changes)
+        self._has_compacted |= bool(self._compactions)
         for change in self._changes:
             await write_change(cursor, self._context, self._tenant_id, change)
         for compaction in self._compactions:
@@ -1453,17 +1519,19 @@ class EventStore(QueryEventStore):
         appended: list[Event[Any]] = []
         [[result]] = await append.fetchall()
         self._take(stream, result, appended, drawn)
-        checked = answers[: len(checks)]
+        checks_done = answers[: len(checks)]
         if failure is not None:
             if not is_refusal(failure):
                 raise failure
             # The transaction has failed, so look for the reason in a new one.
             await cursor.connection.rollback()
-            first = next(key for key, answer in zip(keys, checked, strict=True) if answer.pgresult is None)
+            first = next(key for key, answer in zip(keys, checks_done, strict=True) if answer.pgresult is None)
             lost = await self._tags.find_lost(cursor, self._captured)
             await self._refuse(cursor, lost if first in lost else [first, *lost], own=[])
+        versions = await self._tags.checked(keys, checks_done)
         if not commit:
-            await self._finish_tags(cursor, appended, await self._tags.lost(keys, checked))
+            await self._finish_tags(cursor, appended, [key for key, version in versions.items() if version is None])
+        self._checked = versions, tuple(event.sequence for event in appended)
         return appended
 
     def _take(self, stream: PendingStream, result: list[int], appended: list[Event[Any]], drawn: list[int]) -> None:
@@ -1487,7 +1555,10 @@ class EventStore(QueryEventStore):
         await self._tags.add_surplus(cursor, appended)
         moves = self._tags.moves_for((event.type_name, event.tags or ()) for event in appended)
         captured = self._captured if appended or self._has_handed_over else {}
-        await self._finish_tags(cursor, appended, await self._tags.check_and_move(cursor, captured, moves))
+        versions = await self._tags.check_and_move(cursor, captured, moves)
+        await self._finish_tags(cursor, appended, [key for key, version in versions.items() if version is None])
+        if captured:
+            self._checked = versions, tuple(event.sequence for event in appended)
 
     async def _finish_tags(self, cursor: AsyncCursor[Any], appended: list[Event[Any]], lost: list[VersionKey]) -> None:
         """Refuse the save if versions were lost, and otherwise do what comes after checking them."""
@@ -1495,8 +1566,9 @@ class EventStore(QueryEventStore):
         saves_events = bool(appended) or self._has_handed_over
         if lost:
             await self._refuse(cursor, lost, own)
+        archived = [stream_id for stream_id, is_archived in self._archiving.items() if is_archived]
         for read in self._reads if saves_events else ():
-            if await self._tags.has_lost_events(cursor, read, own):
+            if await self._tags.has_lost_events(cursor, read, own, archived):
                 raise TagConcurrencyError(read.query, read.last_sequence)
         # The save itself does not invalidate what it is based on, so this comes last.
         for stream_id in self._archiving:

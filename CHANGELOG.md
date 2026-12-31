@@ -11,6 +11,11 @@ can change from one version to the next.
   projections with a file in your repository, without a database. With `StoreOptions.track_definitions`, the database
   remembers them, and a daemon or a save warns, or refuses to run the projection until it is rebuilt or the change is
   accepted. See "Noticing Changes of Projections" in the documentation.
+- `store.events.cache_by_tags(Enrollment)` remembers the state of decisions by tags in the process. If the same `TagQuery`
+  comes again and nobody else has added events, no old ones are read. In our benchmark, a decision based on 2,000 events
+  then takes 2 ms instead of 23, including the save. With 20 events, it makes little difference. Conflicts are found as
+  before. See
+  [Remember the state of decisions by tags](https://mysticmind.github.io/pymarten/events/optimizing#remember-decisions).
 
 ### Faster
 
@@ -22,6 +27,13 @@ can change from one version to the next.
 - Finding events by tag no longer reads the whole event table while PostgreSQL has no statistics about it, such as just
   after an import. With 42,000 events, that took 24 ms, and now takes less than one. With statistics, the query takes
   about 0.3 ms instead of 0.5. This is for `TagStorage.TABLES`, the default; `HSTORE` did not have this problem.
+
+### Fixed
+
+- A decision by tags that also archives a stream it is based on no longer fails with `TagConcurrencyError` for that
+  reason. This happened if one of its tags had never been used.
+- With `cache_for_writing`, an event that was marked as skipped could still count in an aggregate that the process
+  remembered.
 
 ## 0.1.0a6 (2026-12-30)
 

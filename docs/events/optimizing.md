@@ -20,6 +20,22 @@ snippet: sample_aggregate_write_cache
 
 It has three methods: `take(key)` hands out an aggregate and forgets it, `store(key, cached)` keeps one, and `clear()` forgets all of them.
 
+## Remember the state of decisions by tags {#remember-decisions}
+
+A [decision by tags](./dcb) reads all events that its query finds. If the same query comes again and again, let the process remember what they result in:
+
+snippet: sample_cache_by_tags
+
+The versions of the tags still come from the database, so conflicts are found as before. If they have not changed, no old events are read. After a save, only the events that it has added are read. If somebody else has added events with one of the tags, all of them are read again.
+
+- This pays off with many events. With 20, reading them hardly takes longer.
+- It has to be the same query. If each student has their own query for a course, each is remembered separately.
+- A query is not remembered while one of its tags has never been used.
+- `EventBoundary.events` is not available for these types. Use `query_by_tags` if you need the events.
+- PyMarten forgets everything when the same store [compacts](./compacting), [rewrites](./rewriting), [masks](./protection) or [skips](./skipping) events. It does not notice when another process does. Restart the others then.
+
+`StoreOptions.remembered_boundaries` says how many states are kept. By default, these are the 1000 last used ones.
+
 ## Help projections
 
 - Run them [in the background](./projections/async-daemon). Every save waits for inline ones.

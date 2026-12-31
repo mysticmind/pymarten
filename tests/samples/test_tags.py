@@ -245,3 +245,19 @@ async def test_hstore(dsn: str, options: StoreOptions) -> None:
         await store.decide_by_tags(
             Enrollment, TagQuery(course), enroll, Enroll(student=StudentId(uuid7()), course=course)
         )
+
+
+async def test_cache_by_tags(dsn: str, options: StoreOptions) -> None:
+    # region sample_cache_by_tags
+    store = DocumentStore(dsn, replace(options, remembered_boundaries=5000))
+    store.events.cache_by_tags(Enrollment)
+    # endregion
+    store.events.register_tag(StudentId, "student")
+    store.events.register_tag(CourseId, "course", stream_identity=True)
+    async with store:
+        course = await _open(store, seats=2)
+        for _ in range(2):
+            command = Enroll(student=StudentId(uuid7()), course=course)
+            await store.decide_by_tags(Enrollment, TagQuery(course), enroll, command)
+        with pytest.raises(RefusedError):
+            await store.decide_by_tags(Enrollment, TagQuery(course), enroll, command)

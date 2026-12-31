@@ -38,6 +38,8 @@ To append the events yourself, fetch the `EventBoundary`:
 
 snippet: sample_fetch_for_writing_by_tags
 
+If the same query comes again and again and finds many events, the process can [remember the state](./optimizing#remember-decisions).
+
 ## Which stream gets the events?
 
 The boundary appends an event to the stream that one of its tags names: the tag whose type is registered with `stream_identity=True`, or with an `aggregate`, whose streams it then starts. If several types have a `stream_identity`, one can be `primary`. If that leaves it open, you get `AmbiguousTagError`. An event without such a tag starts a stream of its own.

@@ -109,7 +109,9 @@ class StoreModel:
 
     def __init__(self, options: StoreOptions) -> None:
         self.options = options
-        self.events = EventRegistry(self.options.event_names or event_alias)
+        self.events = EventRegistry(
+            self.options.event_names or event_alias, remembered_boundaries=self.options.remembered_boundaries
+        )
         self.documents = DocumentRegistry(options)
         self.documents.register(
             DeadLetterEvent,
@@ -489,6 +491,7 @@ class DocumentStore:
             query += sql.SQL(" and tenant_id = %(tenant)s")
         async with self._pool.connection() as connection:
             await connection.execute(query, {"sequences": list(sequences), "tenant": tenant and self._tenant(tenant)})
+        self._forget_aggregates()
 
     async def apply_event_data_masking(
         self, *conditions: Criterion, tenant: str | None = None, headers: Mapping[str, Any] | None = None
@@ -997,7 +1000,12 @@ class DocumentStore:
             raise ConfigurationError("stop the daemon of this store first")
         if self._tombstones is not None:
             await self._tombstones.drain()
+        self._forget_aggregates()
+
+    def _forget_aggregates(self) -> None:
+        """Remember nothing of what was built from events, because some have changed or are gone."""
         self.options.aggregate_write_cache.clear()
+        self.events.boundaries.clear()
 
     async def _forget_schema(self) -> None:
         """Look again at a database that has changed."""

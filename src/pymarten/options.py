@@ -350,6 +350,8 @@ class StoreOptions:
         default_factory=RecentlyUsedAggregates, compare=False, repr=False
     )
     """Where `store.events.cache_for_writing` keeps aggregates. By default, these are the 1000 last used ones."""
+    remembered_boundaries: int = 1000
+    """How many states `store.events.cache_by_tags` keeps: those that were used last."""
     command_timeout: timedelta | None = None
     """How long each statement of a session may take. Without this, what the server says holds, and usually nothing.
 

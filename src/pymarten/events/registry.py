@@ -9,6 +9,7 @@ from pydantic import BaseModel
 
 from pymarten.errors import ConfigurationError, UnknownEventTypeError
 from pymarten.events.binary import EventBinarySerializer, is_binary
+from pymarten.events.boundary_cache import BoundaryCache
 from pymarten.events.model import Archived, SyntheticEvent
 from pymarten.events.signatures import members_of_union
 from pymarten.events.tags import Tag, TagRegistry
@@ -29,7 +30,7 @@ type EventNames = Callable[[type[BaseModel]], str]
 
 
 class EventRegistry:
-    def __init__(self, name_of: EventNames = event_alias) -> None:
+    def __init__(self, name_of: EventNames = event_alias, *, remembered_boundaries: int = 1000) -> None:
         self._name_of = name_of
         self._upcasters: dict[str, Upcaster] = {}
         self._masking_rules: list[tuple[type, Callable[[Any], BaseModel | None]]] = []
@@ -42,6 +43,8 @@ class EventRegistry:
         self._by_dotnet_type: dict[str, type[BaseModel]] = {}
         self.tags = TagRegistry()
         self.cached_for_writing: set[type[BaseModel]] = set()
+        self.cached_by_tags: set[type[BaseModel]] = set()
+        self.boundaries = BoundaryCache(remembered_boundaries)
         self.register_as(event_alias(Archived), Archived)
 
     def register_tag(
@@ -89,6 +92,21 @@ class EventRegistry:
         `StoreOptions.aggregate_write_cache` says how many are kept.
         """
         self.cached_for_writing.update(aggregate_types)
+
+    def cache_by_tags(self, *state_types: type[BaseModel]) -> None:
+        """Remember states of these types in this process, for the next decision with the same `TagQuery`::
+
+            store.events.cache_by_tags(Enrollment)
+
+        This makes it faster to decide by the same tags again and again, above all if they have many events. The
+        versions of the tags still come from the database, so conflicts are found as without this. If somebody else has
+        saved events with one of the tags, all events are read again. `EventBoundary.events` is not there for these
+        types, because most of the time, nobody reads them.
+
+        PyMarten forgets the states when this store compacts, rewrites, masks or skips events. It does not notice if
+        another process does. `StoreOptions.remembered_boundaries` says how many are kept.
+        """
+        self.cached_by_tags.update(state_types)
 
     @property
     def types(self) -> list[type[BaseModel]]:

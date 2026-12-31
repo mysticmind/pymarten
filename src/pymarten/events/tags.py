@@ -101,6 +101,10 @@ def text_of(tag: Tag) -> str:
     return value.isoformat() if isinstance(value, date) else str(value)
 
 
+type VersionKey = tuple[str, str]
+"""The suffix of a tag type, possibly with a type of events, and the tag as text."""
+
+
 @dataclass(frozen=True, slots=True)
 class TagCondition:
     tag: Tag

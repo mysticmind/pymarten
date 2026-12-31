@@ -20,20 +20,28 @@ class EventBoundary[T: BaseModel]:
         self,
         query: TagQuery,
         aggregate: T | None,
-        events: Sequence[Event[Any]],
+        events: Sequence[Event[Any]] | None,
         append: Callable[[BaseModel | NewEvent[Any]], None],
+        *,
+        last_sequence: int,
     ) -> None:
         self.query = query
         self.aggregate = aggregate
         """The aggregate as it was when fetched, or `None` if there are no events for it."""
-        self.events = tuple(events)
-        """The events it was built from."""
+        self.last_sequence = last_sequence
+        """The sequence number of the last event, or 0."""
+        self._events = None if events is None else tuple(events)
         self._append = append
 
     @property
-    def last_sequence(self) -> int:
-        """The sequence number of the last event, or 0."""
-        return self.events[-1].sequence if self.events else 0
+    def events(self) -> tuple[Event[Any], ...]:
+        """The events that the aggregate was built from. With `cache_by_tags`, `ConfigurationError`."""
+        if self._events is None:
+            raise ConfigurationError(
+                "the events are not loaded each time, because cache_by_tags remembers what they result in; use"
+                " query_by_tags"
+            )
+        return self._events
 
     def append(self, *events: BaseModel | NewEvent[Any]) -> None:
         """Append events, each to the stream that its tags name.

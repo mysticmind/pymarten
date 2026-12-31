@@ -16,6 +16,7 @@ snippet: sample_event_store_options
 | `partition_archived_streams`, `strict_stream_ids` | See [Archiving](./archiving#partitions) |
 | `partition_events_by_tenant` | See [Events of tenants](./multitenancy) |
 | `aggregate_write_cache` | See [Optimizing performance](./optimizing#remember-aggregates) |
+| `remembered_boundaries` | How many states [decisions by tags](./optimizing#remember-decisions) remember |
 | `tag_storage`, `tag_version_fill_factor`, `build_tag_index_concurrently`, `auto_discover_tag_types` | See [Storage of tags](./dcb#storage) |
 | `inline_side_effects`, `message_outbox` | See [Side effects](./projections/side-effects) |
 | `notify_daemons`, `late_events` | See [The async daemon](./projections/async-daemon) |
