@@ -3,18 +3,18 @@
 What has changed for users of PyMarten. [Versions and Changes](https://mysticmind.github.io/pymarten/versions) says what
 can change from one version to the next.
 
-## Unreleased
+## 0.1.0a7 (2026-12-31)
 
 ### Added
 
 - PyMarten notices when a projection has changed, but its `version` has not. `projections fingerprint` compares the
   projections with a file in your repository, without a database. With `StoreOptions.track_definitions`, the database
   remembers them, and a daemon or a save warns, or refuses to run the projection until it is rebuilt or the change is
-  accepted. See "Noticing Changes of Projections" in the documentation.
+  accepted. See [Noticing changes](https://mysticmind.github.io/pymarten/events/projections/definitions).
 - `store.events.cache_by_tags(Enrollment)` remembers the state of decisions by tags in the process. If the same `TagQuery`
   comes again and nobody else has added events, no old ones are read. In our benchmark, a decision based on 2,000 events
   then takes 2 ms instead of 23, including the save. With 20 events, it makes little difference. Conflicts are found as
-  before. See
+  before. `EventBoundary.events` is not available for such types. See
   [Remember the state of decisions by tags](https://mysticmind.github.io/pymarten/events/optimizing#remember-decisions).
 
 ### Faster
