@@ -11,6 +11,12 @@ can change from one version to the next.
   an error of SQLAlchemy.
 - `ParkedIdentitiesCheck` says "1 document is parked", not "1 documents are parked".
 
+### Faster
+
+- Decisions by tags need less work in Python. The text of a query for tags is made once for each kind of query, and a
+  connection watches for lost answers with one timer instead of one for each answer. In our benchmark, one process makes
+  about 7% more decisions with 10 at once. One at a time, there is no difference.
+
 ## 0.1.0a7 (2026-12-31)
 
 ### Added

@@ -86,6 +86,29 @@ class Captured:
     last_sequence: int
 
 
+type Shape = tuple[tuple[TagType, bool], ...]
+"""What the text of a condition for tags depends on: the type of each, and whether it is only for some events."""
+
+
+@dataclass(frozen=True, slots=True)
+class Selection:
+    """All that the text of a query for events depends on. It has no values, so equal ones have the same text."""
+
+    shape: Shape
+    by_event_type: bool
+    has_end: bool
+    archived: bool
+    among: bool
+    by_stream_type: bool
+    unless: bool
+
+
+_MOST_KEPT = 200
+"""How many texts of queries a store keeps. Usually it has a few."""
+_LONGEST_KEPT = 10
+"""With more conditions than this, the text of a query is not kept."""
+
+
 class TagStore:
     """Works with the tags of one tenant."""
 
@@ -118,30 +141,36 @@ class TagStore:
 
     # Reading
 
-    def matching(self, query: TagQuery, values: Values, *, only_first: bool = False) -> sql.Composable:
-        """The condition that finds the events of the query in ``mt_events as e``. Adds its parameters to `values`.
+    def _shape_of(self, query: TagQuery, values: Values) -> Shape:
+        """What `_matching` needs to know of the query. Adds the parameters of its text to `values`."""
+        shape = []
+        for i, condition in enumerate(query.conditions):
+            names = self._event_types(condition)
+            values |= {f"tag{i}": plain(condition.tag), f"types{i}": names, f"text{i}": text_of(condition.tag)}
+            shape.append((self._context.tag_types.of(condition.tag), bool(names)))
+        return tuple(shape)
+
+    def _matching(self, shape: Shape, *, only_first: bool = False) -> sql.Composable:
+        """The condition that finds the events of a query in ``mt_events as e``.
 
         With `only_first`, PostgreSQL need not find them all before it returns one.
         """
         found = []
-        for i, condition in enumerate(query.conditions):
-            tag_type = self._context.tag_types.of(condition.tag)
-            names = self._event_types(condition)
-            values |= {f"tag{i}": plain(condition.tag), f"types{i}": names, f"text{i}": text_of(condition.tag)}
+        for i, (tag_type, by_type) in enumerate(shape):
             if self._hstore:
                 clause = sql.SQL("(e.tags @> hstore({}, {}){})").format(
                     sql.Literal(tag_type.suffix),
                     sql.Placeholder(f"text{i}"),
-                    sql.SQL(f" and e.type = any(%(types{i})s)" if names else ""),
+                    sql.SQL(f" and e.type = any(%(types{i})s)" if by_type else ""),
                 )
             else:
                 # As in .NET, each condition uses the index of its table. PostgreSQL reads all events for an `or`.
-                by_type = sql.SQL(" join {} x on x.seq_id = t.seq_id{} and x.type = any({})").format(
+                join = sql.SQL(" join {} x on x.seq_id = t.seq_id{} and x.type = any({})").format(
                     self._context.table("mt_events"), self._joined("x", "t"), sql.Placeholder(f"types{i}")
                 )
                 clause = sql.SQL("select t.seq_id from {table} t{join} where t.value = {value}::{kind}{own}").format(
                     table=self._context.table(tag_type.table),
-                    join=by_type if names else sql.SQL(""),
+                    join=join if by_type else sql.SQL(""),
                     value=sql.Placeholder(f"tag{i}"),
                     kind=sql.SQL(tag_type.column_type),
                     own=self._own("t"),
@@ -155,20 +184,14 @@ class TagStore:
         return sql.SQL(found_by).format(sql.SQL(" union all ").join(found))
 
     def _where(
-        self,
-        query: TagQuery,
-        values: Values,
-        event_types: Sequence[str],
-        *,
-        archived: bool = False,
-        only_first: bool = False,
+        self, shape: Shape, *, by_event_type: bool = False, archived: bool = False, only_first: bool = False
     ) -> sql.Composable:
-        values |= {"tenant": self._tenant, "only": list(event_types)}
+        """Needs the parameters `tenant`, and `only` if it is `by_event_type`."""
         return sql.SQL("{}{}{} and not coalesce(e.is_skipped, false){}").format(
-            self.matching(query, values, only_first=only_first),
+            self._matching(shape, only_first=only_first),
             self._own("e"),
             sql.SQL("" if archived else " and not e.is_archived"),
-            sql.SQL(" and e.type = any(%(only)s)" if event_types else ""),
+            sql.SQL(" and e.type = any(%(only)s)" if by_event_type else ""),
         )
 
     async def fetch(
@@ -195,35 +218,56 @@ class TagStore:
         stream_type: type[BaseModel] | None = None,
         unless: Mapping[VersionKey, int] | None = None,
         among: Sequence[int] = (),
-    ) -> tuple[sql.Composed, Values]:
+    ) -> tuple[bytes, Values]:
         """The query for the events in order: none if all tags have the versions `unless`, or only some `among` them."""
-        values: Values = {}
-        only, parameters = self._context.only_streams_of(stream_type)
-        select = sql.SQL("select e.*, e.data::text as json from {} e where {}{}{}{}{} order by e.seq_id").format(
-            self._context.table("mt_events"),
-            self._where(query, values, event_types, archived=archived),
-            sql.SQL("" if up_to is None else " and e.seq_id <= %(up_to)s"),
-            sql.SQL(" and e.seq_id = any(%(among)s)" if among else ""),
-            only,
-            sql.SQL("") if unless is None else self._changed_since(unless, values),
+        values: Values = {"tenant": self._tenant, "only": list(event_types), "up_to": up_to, "among": list(among)}
+        selection = Selection(
+            shape=self._shape_of(query, values),
+            by_event_type=bool(event_types),
+            has_end=up_to is not None,
+            archived=archived,
+            among=bool(among),
+            by_stream_type=stream_type is not None,
+            unless=unless is not None,
         )
-        return select, {**values, **parameters, "up_to": up_to, "among": list(among)}
+        if stream_type is not None:
+            values |= self._context.only_streams_of(stream_type)[1]
+        if unless is not None:
+            keys = list(unless)
+            known = self._key_values(keys)
+            values |= {"known_tables": known["tables"], "known_values": known["values"]}
+            values |= {"known_versions": list(unless.values()), "known_count": len(keys)}
+        return self._text_of(selection, stream_type), values
 
-    def _changed_since(self, versions: Mapping[VersionKey, int], values: Values) -> sql.Composable:
-        """Whether a tag has another version. PostgreSQL finds this out once, before it looks for any event."""
-        keys = list(versions)
-        values |= {f"known_{name}": listed for name, listed in self._key_values(keys).items() if name != "tenant"}
-        values |= {"known_versions": list(versions.values()), "known_count": len(keys)}
-        return sql.SQL(
+    def _text_of(self, selection: Selection, stream_type: type[BaseModel] | None) -> bytes:
+        kept = self._context.tag_selections
+        if (text := kept.get(selection)) is None:
+            text = self._compose(selection, stream_type).as_bytes()
+            if len(selection.shape) <= _LONGEST_KEPT and len(kept) < _MOST_KEPT:
+                kept[selection] = text
+        return text
+
+    def _compose(self, selection: Selection, stream_type: type[BaseModel] | None) -> sql.Composed:
+        """The stream type only decides whether there is a condition for it. Its name is a parameter."""
+        # PostgreSQL finds out once whether a tag has another version, before it looks for any event.
+        changed = sql.SQL(
             " and (select count(*) from {} where tenant_id = %(tenant)s and (tag_table, tag_value, version) in"
             " (select * from unnest(%(known_tables)s::text[], %(known_values)s::text[], %(known_versions)s::bigint[])))"
             " < %(known_count)s"
         ).format(self._versions)
+        return sql.SQL("select e.*, e.data::text as json from {} e where {}{}{}{}{} order by e.seq_id").format(
+            self._context.table("mt_events"),
+            self._where(selection.shape, by_event_type=selection.by_event_type, archived=selection.archived),
+            sql.SQL(" and e.seq_id <= %(up_to)s" if selection.has_end else ""),
+            sql.SQL(" and e.seq_id = any(%(among)s)" if selection.among else ""),
+            self._context.only_streams_of(stream_type)[0],
+            changed if selection.unless else sql.SQL(""),
+        )
 
     async def exists(self, cursor: AsyncCursor[Any], query: TagQuery) -> bool:
-        values: Values = {}
+        values: Values = {"tenant": self._tenant}
         select = sql.SQL("select 1 from {} e where {} limit 1").format(
-            self._context.table("mt_events"), self._where(query, values, (), only_first=True)
+            self._context.table("mt_events"), self._where(self._shape_of(query, values), only_first=True)
         )
         await cursor.execute(select, values)
         return await cursor.fetchone() is not None
@@ -472,10 +516,15 @@ class TagStore:
 
         This is adding events, and archiving streams.
         """
-        values: Values = {"own": list(own), "archived": list(archived)}
+        values: Values = {
+            "own": list(own),
+            "archived": list(archived),
+            "tenant": self._tenant,
+            "only": list(read.event_types),
+        }
         select = sql.SQL("select count(*) from {} e where {}{} and e.seq_id <> all(%(own)s)").format(
             self._context.table("mt_events"),
-            self._where(read.query, values, read.event_types, archived=True),
+            self._where(self._shape_of(read.query, values), by_event_type=bool(read.event_types), archived=True),
             sql.SQL(
                 " and (not e.is_archived or e.stream_id = any(%(archived)s))" if archived else " and not e.is_archived"
             ),
@@ -496,10 +545,11 @@ class TagStore:
         if not moved:
             return [], None, None
         values: Values = {"own": list(own), "last": known.last_sequence, "tenant": self._tenant}
+        matching = self._matching(self._shape_of(_query_of(moved), values))
         select = sql.SQL(
             "select e.seq_id, e.type from {} e where {}{} and not e.is_archived and e.seq_id > %(last)s"
             " and e.seq_id <> all(%(own)s) order by e.seq_id limit 1"
-        ).format(self._context.table("mt_events"), self.matching(_query_of(moved), values), self._own("e"))
+        ).format(self._context.table("mt_events"), matching, self._own("e"))
         await cursor.execute(select, values)
         sequence, event_type = await cursor.fetchone() or (None, None)
         tags: list[Tag] = []

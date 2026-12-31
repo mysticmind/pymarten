@@ -9,6 +9,7 @@ import logging
 import os
 import socket
 from contextlib import suppress
+from dataclasses import dataclass
 from datetime import timedelta
 from math import ceil
 from types import TracebackType
@@ -78,50 +79,76 @@ class OwnConnection(AsyncConnection[Any]):
             raise
 
 
+@dataclass(slots=True)
+class _Waiting:
+    """One wait for an answer."""
+
+    since: float
+    checking: asyncio.Task[None] | None = None
+    is_lost: bool = False
+
+
 class CheckedConnection(OwnConnection):
     """Fails like a connection that breaks if the database is done, but its answer never arrives."""
 
     lifeline: Lifeline | None = None
     key: str = ""
+    _waiting: _Waiting | None = None
+    _timer: asyncio.TimerHandle | None = None
+    """Looks at whatever is `_waiting` when it is due. Most answers come long before, so they share one timer."""
+    _loop: asyncio.AbstractEventLoop | None = None
+    """That of the timer, which is of no use to another one."""
 
     @override
     async def wait(self, *args: Any, **settings: Any) -> Any:
         lifeline = self.lifeline
         if lifeline is None:
             return await super().wait(*args, **settings)
-        checking: asyncio.Task[None] | None = None
-        is_lost = False
-
-        async def check() -> None:
-            nonlocal is_lost
-            while await lifeline.is_working(self):  # noqa: ASYNC110
-                await asyncio.sleep(lifeline.check_after)
-            logger.warning("%s", LOST)
-            is_lost = True
-            self._hang_up()
-
-        def begin() -> None:
-            nonlocal checking
-            checking = loop.create_task(check())
-
         loop = asyncio.get_running_loop()
-        timer = loop.call_later(lifeline.check_after, begin)
+        waiting = self._waiting = _Waiting(loop.time())
+        if self._timer is None or self._loop is not loop:
+            self._loop = loop
+            self._timer = loop.call_at(waiting.since + lifeline.check_after, self._look, lifeline, loop)
         answer = None
         try:
             answer = await super().wait(*args, **settings)
         except Exception:
-            if not is_lost:
+            if not waiting.is_lost:
                 raise
         finally:
-            timer.cancel()
-            if checking is not None:
-                checking.cancel()
-        if is_lost:
+            self._waiting = None
+            if waiting.checking is not None:
+                waiting.checking.cancel()
+        if waiting.is_lost:
             await lifeline.replace_others()
             raise psycopg.OperationalError(LOST)
-        if checking is not None:
+        if waiting.checking is not None:
             lifeline.keep(self.key)
         return answer
+
+    def _look(self, lifeline: Lifeline, loop: asyncio.AbstractEventLoop) -> None:
+        """Begin to check if the current wait takes too long. If it is a later one, look again when that is due."""
+        self._timer = None
+        if (waiting := self._waiting) is None:
+            return  # The next wait starts the timer again.
+        if (due := waiting.since + lifeline.check_after) > loop.time():
+            self._timer = loop.call_at(due, self._look, lifeline, loop)
+        else:
+            waiting.checking = loop.create_task(self._check(lifeline, waiting))
+
+    async def _check(self, lifeline: Lifeline, waiting: _Waiting) -> None:
+        while await lifeline.is_working(self):  # noqa: ASYNC110
+            await asyncio.sleep(lifeline.check_after)
+        logger.warning("%s", LOST)
+        waiting.is_lost = True
+        self._hang_up()
+
+    @override
+    async def close(self) -> None:
+        if self._timer is not None:
+            self._timer.cancel()
+            self._timer = None
+        await super().close()
 
     def _hang_up(self) -> None:
         """End what waits for an answer at once. To cancel it would mean asking the database, and waiting again."""

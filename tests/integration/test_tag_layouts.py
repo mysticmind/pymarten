@@ -563,6 +563,58 @@ async def test_events_are_found_by_index_without_statistics(conninfo: str, tenan
                     " from {events} where seq_id >= 1000"
                 ).format(tags=tags, events=events, owner=sql.SQL(", tenant_id" if tenant else ""))
             )
-            cursor = await connection.execute(sql.SQL("explain ") + statement, values)
+            cursor = await connection.execute(b"explain " + statement, values)
             plan = "\n".join(line for (line,) in await cursor.fetchall())
     assert "Seq Scan on mt_events" not in plan, plan
+
+
+@pytest.mark.parametrize(("storage", "tenancy"), list(product(TagStorage, TenancyStyle)))
+async def test_a_remembered_query_finds_what_a_new_one_does(
+    conninfo: str, storage: TagStorage, tenancy: TenancyStyle
+) -> None:
+    """Queries that differ only in their values share a text, and all others have their own."""
+    student, other, course = StudentId(uuid4()), StudentId(uuid4()), CourseId(uuid4())
+    tenant = "berlin" if tenancy is TenancyStyle.CONJOINED else None
+    async with open_store(conninfo, options(tag_storage=storage, tenancy=tenancy)) as store:
+        await start(store, NewEvent(Enrolled(name="Alice"), tags=[student, course]), tenant=tenant)
+        await start(store, NewEvent(Graded(score=1), tags=[student]), tenant=tenant)
+        await start(store, NewEvent(Enrolled(name="Bob"), tags=[other]), tenant=tenant)
+        queries = [
+            TagQuery(student),
+            TagQuery(other),
+            TagQuery(course),
+            TagQuery(student, types=[Enrolled]),
+            TagQuery(student, types=[Graded]),
+            TagQuery(other, types=[Graded]),
+            TagQuery(other) | TagQuery(student, types=[Graded]),
+            TagQuery(student, types=[Graded]) | TagQuery(other),
+            TagQuery(course, other),
+            TagQuery(*[other] * 11, student),
+        ]
+        async with store.query_session(tenant=tenant) as session:
+            tags = session.events._tags
+            kept = session.events._context.tag_selections
+            known: list[dict[Any, int]] = [dict.fromkeys(tags.keys(query), 0) for query in queries]
+            ways: list[dict[str, Any]] = [
+                {"event_types": types, "up_to": up_to, "archived": archived, "among": among, "stream_type": kind}
+                for types, up_to, archived, among, kind in product(
+                    ((), ("enrolled",)), (None, 2), (False, True), ((), (1, 3)), (None, Load)
+                )
+            ]
+            cases: list[tuple[TagQuery, dict[str, Any]]] = [
+                (query, way | {"unless": unless})
+                for query, versions in zip(queries, known, strict=True)
+                for way in ways
+                for unless in (None, versions)
+            ]
+            new = []
+            for query, way in cases:
+                kept.clear()
+                new.append(tags._selecting(query, **way))
+            kept.clear()
+            for _ in range(2):
+                assert [tags._selecting(query, **way) for query, way in cases] == new
+            assert 0 < len(kept) <= 200
+            assert not [selection for selection in kept if len(selection.shape) > 10]
+            found = [[event.sequence for event in await session.events.query_by_tags(query)] for query in queries]
+    assert found == [[1, 2], [3], [1], [1], [2], [], [2, 3], [2, 3], [1, 3], [1, 2, 3]]

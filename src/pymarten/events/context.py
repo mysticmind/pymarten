@@ -40,6 +40,7 @@ from pymarten.serialization import JsonSerializer
 
 if TYPE_CHECKING:
     from pymarten.events.definition_tracking import DefinitionTracker
+    from pymarten.events.tag_storage import Selection
 
 
 def find_tag_types(options: StoreOptions, registry: EventRegistry, projections: ProjectionRegistry) -> TagTypes:
@@ -101,6 +102,8 @@ class EventStoreContext:
     """The statement that appends events, by the parameters it has."""
     tag_queries: dict[str, bytes] = field(default_factory=dict, init=False)
     """Statements for the versions of tags, by their text before the names of this store were filled in."""
+    tag_selections: dict[Selection, bytes] = field(default_factory=dict, init=False)
+    """Queries for events by tags, by all that their text depends on."""
     _tag_types: tuple[object, TagTypes] | None = None
 
     @cached_property

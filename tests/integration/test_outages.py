@@ -259,6 +259,65 @@ async def test_an_answer_that_takes_long_still_counts(world: World) -> None:
         assert await cursor.fetchall() == [(1,)]
 
 
+async def test_waits_share_a_timer_but_not_their_time(
+    marten_databases: MartenDatabases, proxy: Proxy, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each wait has all of it, however long ago the timer was started for another one."""
+    through = make_conninfo(marten_databases.empty(), host="127.0.0.1", port=proxy.port)
+    lifeline, loop = Lifeline(through, timedelta(seconds=1)), asyncio.get_running_loop()
+    connection = await lifeline.connect(autocommit=True)
+    assert isinstance(connection, CheckedConnection)
+    await connection.execute("select 1")
+    timer = connection._timer
+    assert timer is not None
+    for _ in range(3):
+        await connection.execute("select 1")
+        assert connection._timer is timer
+    await asyncio.sleep(0.6)
+    proxy.swallow()
+    proxy.is_down = True
+    start, checked = loop.time(), list[float]()
+
+    async def is_working(_: CheckedConnection) -> bool:
+        checked.append(loop.time() - start)
+        return False
+
+    monkeypatch.setattr(lifeline, "is_working", is_working)
+    async with asyncio.timeout(10):
+        with pytest.raises(psycopg.OperationalError, match=LOST):
+            await connection.execute("select 1")
+    assert len(checked) == 1
+    assert 0.95 < checked[0] < 1.5
+    await connection.close()
+
+
+async def test_a_wait_after_a_pause_is_looked_after(marten_databases: MartenDatabases, proxy: Proxy) -> None:
+    """The timer ends when nothing waits, and the next wait starts it again."""
+    through = make_conninfo(marten_databases.empty(), host="127.0.0.1", port=proxy.port)
+    connection = await Lifeline(through, timedelta(seconds=0.5)).connect(autocommit=True)
+    assert isinstance(connection, CheckedConnection)
+    await asyncio.sleep(0.7)
+    assert connection._timer is None
+    await connection.execute("select 1")
+    assert connection._timer is not None
+    proxy.swallow()
+    async with asyncio.timeout(10):
+        with pytest.raises(psycopg.OperationalError, match=LOST):
+            await connection.execute("select 1")
+    await connection.close()
+
+
+async def test_a_closed_connection_leaves_no_timer(marten_databases: MartenDatabases) -> None:
+    connection = await Lifeline(marten_databases.empty(), timedelta(hours=1)).connect()
+    assert isinstance(connection, CheckedConnection)
+    await connection.execute("select 1")
+    timer = connection._timer
+    assert timer is not None
+    await connection.close()
+    assert timer.cancelled()
+    assert connection._timer is None
+
+
 async def test_a_pooler_hides_whose_session_it_is(marten_databases: MartenDatabases) -> None:
     """Its connections have process ids of their own, and share the sessions of the database."""
     lifeline = Lifeline(marten_databases.empty(), timedelta(seconds=1))
