@@ -19,6 +19,9 @@ can change from one version to the next.
   events are read as before, and the log says why.
 - Several events for the same row of a flat table are written at once. Saving 200 events for 20 rows takes less than half
   as long, and so does the daemon's work. Set `event_by_event = True` if a trigger has to see every event.
+- Finding events by tag no longer reads the whole event table while PostgreSQL has no statistics about it, such as just
+  after an import. With 42,000 events, that took 24 ms, and now takes less than one. With statistics, the query takes
+  about 0.3 ms instead of 0.5. This is for `TagStorage.TABLES`, the default; `HSTORE` did not have this problem.
 
 ## 0.1.0a6 (2026-12-30)
 

@@ -120,8 +120,11 @@ class TagStore:
 
     # Reading
 
-    def matching(self, query: TagQuery, values: Values) -> sql.Composable:
-        """The condition that finds the events of the query in ``mt_events as e``. Adds its parameters to `values`."""
+    def matching(self, query: TagQuery, values: Values, *, only_first: bool = False) -> sql.Composable:
+        """The condition that finds the events of the query in ``mt_events as e``. Adds its parameters to `values`.
+
+        With `only_first`, PostgreSQL need not find them all before it returns one.
+        """
         found = []
         for i, condition in enumerate(query.conditions):
             tag_type = self._context.tag_types.of(condition.tag)
@@ -148,14 +151,23 @@ class TagStore:
             found.append(clause)
         if self._hstore:
             return sql.SQL("({})").format(sql.SQL(" or ").join(found))
-        return sql.SQL("e.seq_id in ({})").format(sql.SQL(" union all ").join(found))
+        # An array is made first, and then looked up by the key of the events. With `in`, PostgreSQL may read all events
+        # and look for each of them, which it does as long as it has no statistics about the tables.
+        found_by: LiteralString = "e.seq_id in ({})" if only_first else "e.seq_id = any(array({}))"
+        return sql.SQL(found_by).format(sql.SQL(" union all ").join(found))
 
     def _where(
-        self, query: TagQuery, values: Values, event_types: Sequence[str], *, archived: bool = False
+        self,
+        query: TagQuery,
+        values: Values,
+        event_types: Sequence[str],
+        *,
+        archived: bool = False,
+        only_first: bool = False,
     ) -> sql.Composable:
         values |= {"tenant": self._tenant, "only": list(event_types)}
         return sql.SQL("{}{}{} and not coalesce(e.is_skipped, false){}").format(
-            self.matching(query, values),
+            self.matching(query, values, only_first=only_first),
             self._own("e"),
             sql.SQL("" if archived else " and not e.is_archived"),
             sql.SQL(" and e.type = any(%(only)s)" if event_types else ""),
@@ -197,7 +209,7 @@ class TagStore:
     async def exists(self, cursor: AsyncCursor[Any], query: TagQuery) -> bool:
         values: Values = {}
         select = sql.SQL("select 1 from {} e where {} limit 1").format(
-            self._context.table("mt_events"), self._where(query, values, ())
+            self._context.table("mt_events"), self._where(query, values, (), only_first=True)
         )
         await cursor.execute(select, values)
         return await cursor.fetchone() is not None

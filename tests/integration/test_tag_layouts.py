@@ -9,6 +9,7 @@ from uuid import UUID, uuid4
 
 import psycopg
 import pytest
+from psycopg import sql
 from pydantic import BaseModel, RootModel
 
 from pymarten import (
@@ -519,3 +520,34 @@ async def test_tenants_that_share_their_events(conninfo: str, storage: TagStorag
             boundary = await session.events.fetch_for_writing_by_tags(Load, TagQuery(student))
             boundary.append(NewEvent(Enrolled(name="Dave"), tags=[student]))
             await session.save_changes()
+
+
+@pytest.mark.parametrize("tenancy", TenancyStyle)
+async def test_events_are_found_by_index_without_statistics(conninfo: str, tenancy: TenancyStyle) -> None:
+    student, settings = StudentId(uuid4()), options(tenancy=tenancy)
+    tenant = "berlin" if tenancy is TenancyStyle.CONJOINED else None
+    async with open_store(conninfo, settings) as store:
+        await start(store, NewEvent(Enrolled(name="Alice"), tags=[student]), tenant=tenant)
+        async with store.query_session(tenant=tenant) as session:
+            [event] = await session.events.query_by_tags(TagQuery(student))
+            statement, values = session.events._tags._selecting(TagQuery(student), ["enrolled"])
+        assert event.data == Enrolled(name="Alice")
+        async with await psycopg.AsyncConnection.connect(conninfo) as connection:
+            # Many more events of others. The transaction stays open, so nothing collects statistics about them.
+            events, tags = (sql.Identifier(settings.schema, name) for name in ("mt_events", "mt_event_tag_student"))
+            await connection.execute(
+                sql.SQL(
+                    "insert into {events} (seq_id, id, stream_id, version, data, type, tenant_id)"
+                    " select n, gen_random_uuid(), stream_id, n, data, type, tenant_id"
+                    " from {events}, generate_series(1000, 61000) n"
+                ).format(events=events)
+            )
+            await connection.execute(
+                sql.SQL(
+                    "insert into {tags} (value, seq_id{owner}) select md5((seq_id / 20)::text)::uuid, seq_id{owner}"
+                    " from {events} where seq_id >= 1000"
+                ).format(tags=tags, events=events, owner=sql.SQL(", tenant_id" if tenant else ""))
+            )
+            cursor = await connection.execute(sql.SQL("explain ") + statement, values)
+            plan = "\n".join(line for (line,) in await cursor.fetchall())
+    assert "Seq Scan on mt_events" not in plan, plan
